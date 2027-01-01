@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 // Synthetic Stash Web editor values and the SceneFilterType JSON sent over the wire.
 // A nil expectation requires sceneInput() itself to reject the decoded condition.

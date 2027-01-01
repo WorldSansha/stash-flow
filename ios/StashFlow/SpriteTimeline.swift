@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 struct SpriteTimeline {
     struct Cue {
@@ -78,6 +79,6 @@ struct SpriteTimeline {
         guard coords.count == 4,
               let x = Int(coords[0]), x >= 0, let y = Int(coords[1]), y >= 0,
               let width = Int(coords[2]), width > 0, let height = Int(coords[3]), height > 0 else { return nil }
-        return CGRect(x: x, y: y, width: width, height: height)
+        return CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(width), height: CGFloat(height))
     }
 }
