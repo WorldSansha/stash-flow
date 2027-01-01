@@ -12,7 +12,7 @@ struct SpotlightHeroView: View {
     @State private var autoAdvanceTask: Task<Void, Never>?
 
     private var heroHeight: CGFloat {
-        sizeClass == .regular ? 390 : 285
+        sizeClass == .regular ? 500 : 380
     }
 
     var body: some View {
@@ -23,7 +23,12 @@ struct SpotlightHeroView: View {
                         scene: scene,
                         heroHeight: heroHeight,
                         isWide: sizeClass == .regular,
-                        onPlay: onPlay
+                        onPlay: onPlay,
+                        onShuffle: {
+                            onShuffle()
+                            currentIndex = 0
+                            restartAutoAdvance()
+                        }
                     )
                     .tag(idx)
                 }
@@ -31,57 +36,12 @@ struct SpotlightHeroView: View {
             .tabViewStyle(.page(indexDisplayMode: .never))
             .frame(height: heroHeight)
 
-            // Bottom-Right Pagination Pills + Quick Arrows + Shuffle
-            HStack(spacing: 10) {
-                Spacer()
-
-                if sizeClass == .regular && scenes.count > 1 {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.35)) {
-                            currentIndex = (currentIndex - 1 + scenes.count) % scenes.count
-                        }
-                        restartAutoAdvance()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.caption.weight(.bold))
-                            .foregroundColor(.white)
-                            .frame(width: 28, height: 28)
-                            .background(.black.opacity(0.5))
-                            .clipShape(Circle())
-                    }
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.35)) {
-                            currentIndex = (currentIndex + 1) % scenes.count
-                        }
-                        restartAutoAdvance()
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.bold))
-                            .foregroundColor(.white)
-                            .frame(width: 28, height: 28)
-                            .background(.black.opacity(0.5))
-                            .clipShape(Circle())
-                    }
-                }
-
-                Button {
-                    onShuffle()
-                    currentIndex = 0
-                    restartAutoAdvance()
-                } label: {
-                    Image(systemName: "shuffle")
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(.white)
-                        .frame(width: 28, height: 28)
-                        .background(.black.opacity(0.5))
-                        .clipShape(Circle())
-                }
-
-                HStack(spacing: 6) {
+            // Centered Pagination Indicator Dots at Very Bottom
+            if scenes.count > 1 {
+                HStack(spacing: 7) {
                     ForEach(0..<scenes.count, id: \.self) { idx in
                         Capsule()
-                            .fill(idx == currentIndex ? settings.accentColor : Color.white.opacity(0.38))
+                            .fill(idx == currentIndex ? Color.white : Color.white.opacity(0.35))
                             .frame(width: idx == currentIndex ? 22 : 7, height: 7)
                             .animation(.spring(response: 0.3, dampingFraction: 0.8), value: currentIndex)
                             .onTapGesture {
@@ -92,20 +52,15 @@ struct SpotlightHeroView: View {
                             }
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(.black.opacity(0.45))
-                .clipShape(Capsule())
+                .padding(.bottom, 16)
             }
-            .padding(.horizontal, 22)
-            .padding(.bottom, 18)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(SFTheme.border, lineWidth: 1)
         )
-        .shadow(color: .black.opacity(0.45), radius: 16, x: 0, y: 8)
+        .shadow(color: .black.opacity(0.45), radius: 18, x: 0, y: 10)
         .padding(.horizontal, 20)
         .onAppear {
             restartAutoAdvance()
@@ -144,12 +99,13 @@ private struct SpotlightSlideView: View {
     let heroHeight: CGFloat
     let isWide: Bool
     let onPlay: (StashScene, PlaybackMode?) -> Void
+    let onShuffle: () -> Void
 
     @EnvironmentObject private var settings: AppSettings
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            // Strictly bounded backdrop image
+        ZStack(alignment: .bottom) {
+            // Strictly bounded full-bleed backdrop image
             SFTheme.surfaceElevated
                 .frame(maxWidth: .infinity)
                 .frame(height: heroHeight)
@@ -166,113 +122,79 @@ private struct SpotlightSlideView: View {
                 }
                 .clipped()
 
-            // Cinematic multi-stop vignette scrim
+            // Balanced bottom-up cinema gradient for crisp centered typography
             LinearGradient(
                 stops: [
-                    .init(color: .black.opacity(0.12), location: 0.0),
-                    .init(color: .black.opacity(0.42), location: 0.48),
-                    .init(color: SFTheme.canvas.opacity(0.95), location: 1.0)
+                    .init(color: .black.opacity(0.08), location: 0.0),
+                    .init(color: .black.opacity(0.30), location: 0.42),
+                    .init(color: .black.opacity(0.76), location: 0.76),
+                    .init(color: SFTheme.canvas.opacity(0.96), location: 1.0)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
 
-            LinearGradient(
-                colors: [.black.opacity(0.72), .clear],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-
-            // Foreground Content
-            VStack(alignment: .leading, spacing: 10) {
-                // Eyebrow + Metadata Pills
+            // All-Centered Foreground Stack
+            VStack(spacing: 12) {
+                // Centered Metadata Row
                 HStack(spacing: 8) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 10, weight: .bold))
-                        Text("SPOTLIGHT")
-                            .font(.caption2.weight(.heavy))
-                            .tracking(1.1)
+                    if let studio = scene.studio?.name, !studio.isEmpty {
+                        Text(studio)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(settings.accentColor)
                     }
-                    .foregroundColor(.black)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(settings.accentColor)
-                    .clipShape(Capsule())
-
                     if let spec = scene.specBadge {
                         Text(spec)
                             .font(.caption2.weight(.semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(.white.opacity(0.9))
                             .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(.black.opacity(0.58))
+                            .padding(.vertical, 3)
+                            .background(.white.opacity(0.16))
                             .clipShape(Capsule())
                     }
-
                     if scene.durationSeconds > 0 {
                         Text(scene.formattedDuration)
                             .font(.caption2.monospacedDigit().weight(.semibold))
                             .foregroundColor(.white.opacity(0.9))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(.black.opacity(0.58))
-                            .clipShape(Capsule())
                     }
-
                     if let star = scene.starRating {
-                        HStack(spacing: 3) {
+                        HStack(spacing: 2) {
                             Image(systemName: "star.fill")
-                                .font(.system(size: 9))
+                                .font(.system(size: 10))
                                 .foregroundColor(.yellow)
                             Text(String(format: "%.1f", star))
                                 .font(.caption2.monospacedDigit().weight(.semibold))
                                 .foregroundColor(.white)
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(.black.opacity(0.58))
-                        .clipShape(Capsule())
                     }
                 }
 
-                // Title
+                // Centered Bold Title
                 Text(scene.displayTitle)
-                    .font(isWide ? .title.bold() : .title3.bold())
+                    .font(isWide ? .largeTitle.bold() : .title2.bold())
                     .foregroundColor(.white)
+                    .multilineTextAlignment(.center)
                     .lineLimit(2)
-                    .shadow(color: .black.opacity(0.65), radius: 6, x: 0, y: 2)
-                    .frame(maxWidth: isWide ? 620 : .infinity, alignment: .leading)
+                    .shadow(color: .black.opacity(0.7), radius: 8, x: 0, y: 2)
+                    .frame(maxWidth: isWide ? 680 : .infinity)
 
-                // Performers / Studio / Tags row
-                HStack(spacing: 8) {
-                    if let studio = scene.studio?.name, !studio.isEmpty {
-                        Label(studio, systemImage: "building.2.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(settings.accentColor)
-                    }
-                    if let performers = scene.performers, !performers.isEmpty {
-                        let names = performers.prefix(3).map(\.name).joined(separator: " · ")
-                        Label(names, systemImage: "person.fill")
-                            .font(.caption.weight(.medium))
-                            .foregroundColor(.white.opacity(0.9))
-                            .lineLimit(1)
-                    }
-                    if isWide, let tags = scene.tags, !tags.isEmpty {
-                        ForEach(tags.prefix(3)) { tag in
-                            Text("#\(tag.name)")
-                                .font(.caption2.weight(.medium))
-                                .foregroundColor(.white.opacity(0.85))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(.white.opacity(0.14))
-                                .clipShape(Capsule())
-                        }
-                    }
+                // Centered Performers / Tags Subtitle
+                if let performers = scene.performers, !performers.isEmpty {
+                    Text(performers.prefix(4).map(\.name).joined(separator: "  ·  "))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.white.opacity(0.85))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(1)
+                } else if let tags = scene.tags, !tags.isEmpty {
+                    Text(tags.prefix(5).map { "#\($0.name)" }.joined(separator: "   "))
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.white.opacity(0.78))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(1)
                 }
 
-                // Action Buttons
-                HStack(spacing: 10) {
+                // Centered Action Buttons (Play + Shuffle + Details)
+                HStack(spacing: 12) {
                     Button {
                         onPlay(scene, nil)
                     } label: {
@@ -280,38 +202,52 @@ private struct SpotlightSlideView: View {
                             if let r = scene.resumeTime, scene.resumeProgress != nil {
                                 return "继续播放 \(formatTime(r))"
                             }
-                            return "立即播放"
+                            return "播放"
                         }()
                         Label(playLabel, systemImage: "play.fill")
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(.black)
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 10)
-                            .background(settings.accentColor)
+                            .padding(.horizontal, 26)
+                            .padding(.vertical, 12)
+                            .background(Color.white)
                             .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(action: onShuffle) {
+                        Label("随机", systemImage: "shuffle")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 12)
+                            .background(.ultraThinMaterial)
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule().stroke(Color.white.opacity(0.25), lineWidth: 1)
+                            )
                     }
                     .buttonStyle(.plain)
 
                     NavigationLink {
                         SceneDetailView(scene: scene)
                     } label: {
-                        Label("查看详情", systemImage: "info.circle")
-                            .font(.subheadline.weight(.semibold))
+                        Image(systemName: "info.circle")
+                            .font(.title3)
                             .foregroundColor(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
+                            .frame(width: 44, height: 44)
                             .background(.ultraThinMaterial)
-                            .clipShape(Capsule())
+                            .clipShape(Circle())
                             .overlay(
-                                Capsule().stroke(Color.white.opacity(0.24), lineWidth: 1)
+                                Circle().stroke(Color.white.opacity(0.25), lineWidth: 1)
                             )
                     }
                     .buttonStyle(.plain)
                 }
                 .padding(.top, 4)
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, isWide ? 24 : 52)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 28)
+            .padding(.bottom, 44)
         }
         .frame(height: heroHeight)
         .clipped()
