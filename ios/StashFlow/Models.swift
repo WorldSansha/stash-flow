@@ -24,6 +24,24 @@ enum PlaybackMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum EnhanceMode: String, CaseIterable, Identifiable {
+    case off = "off"
+    case denoise = "denoise"
+    case denoiseStrong = "denoise_strong"
+    case superres = "superres"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: return "关闭"
+        case .denoise: return "RTX AI 去噪"
+        case .denoiseStrong: return "RTX AI 强力去噪"
+        case .superres: return "RTX AI 超分+去噪"
+        }
+    }
+}
+
 enum SceneSortField: String, CaseIterable, Identifiable {
     case createdAt = "created_at"
     case date = "date"
@@ -512,6 +530,8 @@ struct GatewaySessionResponse: Codable {
     let outFps: Double
     let startSec: Double
     let multiplier: Int
+    let enhance: String?
+    let enhanceLabel: String?
 
     enum CodingKeys: String, CodingKey {
         case sessionId = "session_id"
@@ -525,6 +545,8 @@ struct GatewaySessionResponse: Codable {
         case outFps = "out_fps"
         case startSec = "start_sec"
         case multiplier
+        case enhance
+        case enhanceLabel = "enhance_label"
     }
 }
 
@@ -538,6 +560,8 @@ struct GatewaySessionTelemetry: Codable {
     let outWidth: Int
     let outHeight: Int
     let outFps: Double
+    let enhance: String?
+    let enhanceLabel: String?
 
     enum CodingKeys: String, CodingKey {
         case sessionId = "session_id"
@@ -549,6 +573,8 @@ struct GatewaySessionTelemetry: Codable {
         case outWidth = "out_width"
         case outHeight = "out_height"
         case outFps = "out_fps"
+        case enhance
+        case enhanceLabel = "enhance_label"
     }
 }
 
@@ -559,6 +585,7 @@ struct GatewayHealthResponse: Codable {
     let vramMb: Int
     let rifeLoaded: Bool
     let rifeVersion: Double?
+    let nvvfxAvailable: Bool?
 
     enum CodingKeys: String, CodingKey {
         case ok
@@ -567,6 +594,7 @@ struct GatewayHealthResponse: Codable {
         case vramMb = "vram_mb"
         case rifeLoaded = "rife_loaded"
         case rifeVersion = "rife_version"
+        case nvvfxAvailable = "nvvfx_available"
     }
 }
 

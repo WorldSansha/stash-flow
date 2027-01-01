@@ -1776,7 +1776,8 @@ private final class PlayerViewModel: ObservableObject {
                     startSec: startSec,
                     multiplier: mode.multiplier,
                     maxHeight: settings.rifeMaxHeight,
-                    bitrateMbps: settings.rifeBitrateMbps
+                    bitrateMbps: settings.rifeBitrateMbps,
+                    enhance: settings.rifeEnhanceMode.rawValue
                 )
                 guard !Task.isCancelled else {
                     await gateway.stopSession(baseURL: settings.normalizedGatewayURL, sessionId: res.sessionId)
@@ -1849,10 +1850,17 @@ private final class PlayerViewModel: ObservableObject {
         telemetryTask = Task {
             while !Task.isCancelled {
                 if let t = try? await gateway.fetchTelemetry(baseURL: gatewayURL, sessionId: sessionId) {
+                    let fxSuffix: String = {
+                        if let label = t.enhanceLabel, !label.isEmpty {
+                            return " · \(label)"
+                        }
+                        return ""
+                    }()
                     telemetryLine = String(
-                        format: "RIFE %@ · %.0ffps (实时生成 %.1f fps)",
+                        format: "RIFE %@ · %.0ffps%@ (实时生成 %.1f fps)",
                         outRes,
                         outFps,
+                        fxSuffix,
                         t.avgOutFps
                     )
                     if let err = t.error, !err.isEmpty {

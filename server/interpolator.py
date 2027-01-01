@@ -9,6 +9,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from nvvfx_enhancer import NvVfxEnhancer
 from rife.model import RIFEModel
 
 
@@ -35,6 +36,9 @@ class RifeInterpolator:
         scale: float = 1.0,
         cut_mad_threshold: float = 0.24,
         cut_hist_threshold: float = 0.52,
+        in_width: int | None = None,
+        in_height: int | None = None,
+        enhancer: NvVfxEnhancer | None = None,
     ) -> None:
         if multiplier not in (2, 4):
             raise ValueError(f"Unsupported multiplier={multiplier}; expected 2 or 4")
@@ -44,7 +48,11 @@ class RifeInterpolator:
         self.dtype = torch.float16 if model.fp16 else torch.float32
         self.width = width
         self.height = height
+        self.in_width = in_width if in_width is not None else width
+        self.in_height = in_height if in_height is not None else height
+        self.in_frame_bytes = self.in_width * self.in_height * 3
         self.frame_bytes = width * height * 3
+        self.enhancer = enhancer
         self.multiplier = multiplier
         self.scale = scale
         self.cut_mad_threshold = cut_mad_threshold
@@ -58,14 +66,20 @@ class RifeInterpolator:
         self.stats = InterpStats()
         self._timesteps = [(i + 1) / multiplier for i in range(multiplier - 1)]
 
-    def _bytes_to_gpu(self, raw: bytes) -> torch.Tensor:
-        arr = np.frombuffer(raw, dtype=np.uint8).reshape(self.height, self.width, 3)
-        # Transfer uint8 first (4x less PCIe traffic than float32), normalize & pad on GPU
+    def _bytes_to_gpu(self, raw: bytes) -> tuple[torch.Tensor, bytes]:
+        arr = np.frombuffer(raw, dtype=np.uint8).reshape(self.in_height, self.in_width, 3)
+        # Transfer uint8 first (4x less PCIe traffic than float32), normalize on GPU
         t_u8 = torch.from_numpy(arr.copy()).to(self.device, non_blocking=True)
-        t = t_u8.permute(2, 0, 1).unsqueeze(0).to(dtype=self.dtype) * (1.0 / 255.0)
+        if self.enhancer is not None:
+            rgb_chw = t_u8.permute(2, 0, 1).to(dtype=torch.float32) * (1.0 / 255.0)
+            t = self.enhancer.process_rgb_chw(rgb_chw, out_dtype=self.dtype)
+            out_bytes = self._gpu_to_bytes(t)
+        else:
+            t = t_u8.permute(2, 0, 1).unsqueeze(0).to(dtype=self.dtype) * (1.0 / 255.0)
+            out_bytes = raw
         if self.padding[1] > 0 or self.padding[3] > 0:
             t = F.pad(t, self.padding)
-        return t
+        return t, out_bytes
 
     def _gpu_to_bytes(self, tensor: torch.Tensor) -> bytes:
         cropped = tensor[0, :, : self.height, : self.width]
@@ -107,8 +121,8 @@ class RifeInterpolator:
         def reader_loop() -> None:
             try:
                 while not stop_event.is_set():
-                    buf = raw_stdout.read(self.frame_bytes)
-                    if not buf or len(buf) < self.frame_bytes:
+                    buf = raw_stdout.read(self.in_frame_bytes)
+                    if not buf or len(buf) < self.in_frame_bytes:
                         break
                     while not stop_event.is_set():
                         try:
@@ -177,7 +191,7 @@ class RifeInterpolator:
             if prev_bytes is not None and not stop_event.is_set():
                 self.stats.started_at = time.perf_counter()
                 self.stats.frames_in = 1
-                i1 = self._bytes_to_gpu(prev_bytes)
+                i1, prev_out_bytes = self._bytes_to_gpu(prev_bytes)
 
                 while not stop_event.is_set():
                     try:
@@ -189,21 +203,21 @@ class RifeInterpolator:
 
                     self.stats.frames_in += 1
                     i0 = i1
-                    if not put_write(prev_bytes):
+                    if not put_write(prev_out_bytes):
                         break
 
-                    i1 = self._bytes_to_gpu(cur_bytes)
+                    i1, cur_out_bytes = self._bytes_to_gpu(cur_bytes)
                     action = self._classify_pair(i0, i1)
 
                     if action == "duplicate":
                         self.stats.dups_skipped += 1
                         for _ in self._timesteps:
-                            if not put_write(prev_bytes):
+                            if not put_write(prev_out_bytes):
                                 break
                     elif action == "cut":
                         self.stats.cuts_skipped += 1
                         for _ in self._timesteps:
-                            if not put_write(prev_bytes):
+                            if not put_write(prev_out_bytes):
                                 break
                     else:
                         for t_val in self._timesteps:
@@ -212,10 +226,10 @@ class RifeInterpolator:
                             if not put_write(mid_bytes):
                                 break
 
-                    prev_bytes = cur_bytes
+                    prev_out_bytes = cur_out_bytes
 
                 if not stop_event.is_set() and prev_bytes is not None:
-                    put_write(prev_bytes)
+                    put_write(prev_out_bytes)
         except Exception as exc:
             if on_error and not stop_event.is_set():
                 on_error(f"RIFE worker error: {exc}")
@@ -226,5 +240,8 @@ class RifeInterpolator:
                 pass
             reader_t.join(timeout=2.0)
             writer_t.join(timeout=3.0)
+            if self.enhancer is not None:
+                self.enhancer.close()
+                self.enhancer = None
             if self.device.type == "cuda":
                 torch.cuda.empty_cache()

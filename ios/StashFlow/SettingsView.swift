@@ -100,6 +100,12 @@ struct SettingsView: View {
                     Text("原画分辨率 (4K 负载高)").tag(0)
                 }
 
+                Picker("RTX AI 画质增强", selection: $settings.rifeEnhanceModeRaw) {
+                    ForEach(EnhanceMode.allCases) { mode in
+                        Text(mode.title).tag(mode.rawValue)
+                    }
+                }
+
                 Picker("NVENC 推流码率", selection: $settings.rifeBitrateMbps) {
                     Text("10 Mbps").tag(10)
                     Text("16 Mbps (推荐)").tag(16)
@@ -142,7 +148,7 @@ struct SettingsView: View {
                 HStack {
                     Text("版本")
                     Spacer()
-                    Text("1.5.0 (iPadOS 16+)")
+                    Text("1.6.0 (iPadOS 16+)")
                         .foregroundColor(.secondary)
                 }
             }
@@ -173,7 +179,8 @@ struct SettingsView: View {
             do {
                 let h = try await gatewayClient.fetchHealth(baseURL: settings.normalizedGatewayURL)
                 let ver = h.rifeVersion.map { String(format: "v%.2f", $0) } ?? ""
-                return "✓ 已连接网关 | \(h.gpu) | RIFE \(ver) \(h.rifeLoaded ? "就绪" : "未加载")"
+                let vfxTag = (h.nvvfxAvailable == true) ? " | RTX VFX 就绪" : ""
+                return "✓ 已连接网关 | \(h.gpu) | RIFE \(ver) \(h.rifeLoaded ? "就绪" : "未加载")\(vfxTag)"
             } catch {
                 return "✗ 连接失败: \(error.localizedDescription)"
             }

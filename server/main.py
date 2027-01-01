@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
+from nvvfx_enhancer import EnhanceMode, is_nvvfx_available
 from pipeline import TranscodeSession, probe_video, rewrite_to_local_stash
 from rife.model import RIFEModel
 
@@ -65,6 +66,7 @@ class StartSessionRequest(BaseModel):
     max_height: int = Field(default=1080, ge=0)
     bitrate_mbps: int = Field(default=16, ge=2, le=80)
     scale: float | None = Field(default=None)
+    enhance: EnhanceMode = "off"
 
 
 @app.get("/health")
@@ -82,6 +84,7 @@ def health():
         "vram_mb": vram_mb,
         "rife_loaded": rife_model is not None,
         "rife_version": rife_model.version if rife_model else None,
+        "nvvfx_available": is_nvvfx_available(),
         "active_session": active_session.telemetry() if active_session else None,
     }
 
@@ -115,6 +118,7 @@ def start_session(req: StartSessionRequest, request: Request):
             max_height=req.max_height,
             bitrate_mbps=req.bitrate_mbps,
             scale=effective_scale,
+            enhance=req.enhance,
         )
         active_session = session
         session.start()
@@ -140,6 +144,8 @@ def start_session(req: StartSessionRequest, request: Request):
         "out_fps": session.out_fps,
         "start_sec": clamped_start,
         "multiplier": req.multiplier,
+        "enhance": session.enhance,
+        "enhance_label": session.vfx_plan.label,
     }
 
 
@@ -217,6 +223,14 @@ def test_player():
         <option value="0">原画分辨率</option>
       </select>
     </label>
+    <label>RTX 增强
+      <select id="enhance">
+        <option value="off" selected>关闭</option>
+        <option value="denoise">RTX AI 去噪</option>
+        <option value="denoise_strong">RTX AI 强力去噪</option>
+        <option value="superres">RTX AI 超分+去噪</option>
+      </select>
+    </label>
     <button onclick="startStream()">启动补帧播放</button>
     <button class="stop" onclick="stopStream()">停止并释放 GPU</button>
   </div>
@@ -233,13 +247,14 @@ async function startStream() {
   const startSec = Number(document.getElementById('startSec').value) || 0;
   const multiplier = Number(document.getElementById('mult').value);
   const maxHeight = Number(document.getElementById('maxH').value);
+  const enhance = document.getElementById('enhance').value;
   const statusEl = document.getElementById('status');
-  statusEl.textContent = '正在启动 FFmpeg + RIFE CUDA FP16 管线...';
+  statusEl.textContent = '正在启动 FFmpeg + RTX VFX + RIFE CUDA FP16 管线...';
 
   const res = await fetch('/api/sessions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scene_id: sceneId, start_sec: startSec, multiplier, max_height: maxHeight })
+    body: JSON.stringify({ scene_id: sceneId, start_sec: startSec, multiplier, max_height: maxHeight, enhance })
   });
   const data = await res.json();
   if (!res.ok) {
@@ -264,7 +279,8 @@ async function startStream() {
     const r = await fetch('/api/sessions/' + currentSessionId);
     if (!r.ok) return;
     const t = await r.json();
-    statusEl.textContent = `Session ${t.session_id} | 状态: ${t.status} | 输出: ${t.out_width}x${t.out_height} @ ${t.out_fps}fps | 实时推流速度: ${t.avg_out_fps} fps | 已处理输入帧: ${t.frames_in} (切镜跳过: ${t.cuts_skipped}, 重复帧跳过: ${t.dups_skipped})`;
+    const fxTag = t.enhance_label ? ` | ${t.enhance_label}` : '';
+    statusEl.textContent = `Session ${t.session_id} | 状态: ${t.status}${fxTag} | 输出: ${t.out_width}x${t.out_height} @ ${t.out_fps}fps | 实时推流速度: ${t.avg_out_fps} fps | 已处理输入帧: ${t.frames_in} (切镜跳过: ${t.cuts_skipped}, 重复帧跳过: ${t.dups_skipped})`;
   }, 1000);
 }
 

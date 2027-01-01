@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
 from interpolator import RifeInterpolator
+from nvvfx_enhancer import EnhanceMode, NvVfxEnhancer, plan_vfx_geometry
 from rife.model import RIFEModel
 
 
@@ -112,6 +113,7 @@ class TranscodeSession:
         max_height: int,
         bitrate_mbps: int,
         scale: float = 1.0,
+        enhance: EnhanceMode = "off",
     ) -> None:
         self.session_id = uuid.uuid4().hex[:12]
         self.stream_url = stream_url
@@ -124,9 +126,16 @@ class TranscodeSession:
         self.max_height = max_height
         self.bitrate_mbps = bitrate_mbps
         self.scale = scale
+        self.enhance = enhance
 
-        self.out_w, self.out_h = compute_output_size(video_info.width, video_info.height, max_height)
+        self.vfx_plan = plan_vfx_geometry(video_info.width, video_info.height, max_height, enhance)
+        self.dec_w, self.dec_h = self.vfx_plan.dec_w, self.vfx_plan.dec_h
+        self.out_w, self.out_h = self.vfx_plan.out_w, self.vfx_plan.out_h
         self.out_fps = round(video_info.fps * multiplier, 3)
+
+        enhancer: NvVfxEnhancer | None = None
+        if self.vfx_plan.effect_name is not None:
+            enhancer = NvVfxEnhancer(self.vfx_plan, device=model.device)
 
         self.stop_event = threading.Event()
         self.status = "starting"
@@ -136,6 +145,9 @@ class TranscodeSession:
             model=model,
             width=self.out_w,
             height=self.out_h,
+            in_width=self.dec_w,
+            in_height=self.dec_h,
+            enhancer=enhancer,
             multiplier=multiplier,
             scale=scale,
         )
@@ -180,7 +192,7 @@ class TranscodeSession:
             "-sn",
             "-dn",
             "-vf",
-            f"scale={self.out_w}:{self.out_h}:flags=lanczos",
+            f"scale={self.dec_w}:{self.dec_h}:flags=lanczos",
             "-pix_fmt",
             "rgb24",
             "-f",
@@ -271,7 +283,7 @@ class TranscodeSession:
             decoder_cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            bufsize=self.out_w * self.out_h * 3 * 4,
+            bufsize=self.dec_w * self.dec_h * 3 * 4,
         )
         self._encoder_proc = subprocess.Popen(
             encoder_cmd,
@@ -336,6 +348,8 @@ class TranscodeSession:
             "out_width": self.out_w,
             "out_height": self.out_h,
             "out_fps": self.out_fps,
+            "enhance": self.enhance,
+            "enhance_label": self.vfx_plan.label,
         }
 
     def stop(self, cleanup_dir: bool = True) -> None:

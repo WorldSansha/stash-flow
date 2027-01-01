@@ -21,6 +21,7 @@ private struct StartSessionPayload: Encodable {
     let multiplier: Int
     let maxHeight: Int
     let bitrateMbps: Int
+    let enhance: String
 
     enum CodingKeys: String, CodingKey {
         case sceneId = "scene_id"
@@ -29,6 +30,7 @@ private struct StartSessionPayload: Encodable {
         case multiplier
         case maxHeight = "max_height"
         case bitrateMbps = "bitrate_mbps"
+        case enhance
     }
 }
 
@@ -60,7 +62,8 @@ final class RifeGatewayClient {
         startSec: Double,
         multiplier: Int,
         maxHeight: Int,
-        bitrateMbps: Int
+        bitrateMbps: Int,
+        enhance: String = "off"
     ) async throws -> GatewaySessionResponse {
         guard !baseURL.isEmpty, let url = URL(string: "\(baseURL)/api/sessions") else {
             throw GatewayError.invalidURL
@@ -76,7 +79,8 @@ final class RifeGatewayClient {
                 startSec: max(0, startSec),
                 multiplier: multiplier,
                 maxHeight: maxHeight,
-                bitrateMbps: bitrateMbps
+                bitrateMbps: bitrateMbps,
+                enhance: enhance
             )
         )
 

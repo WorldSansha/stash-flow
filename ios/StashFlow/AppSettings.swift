@@ -8,6 +8,7 @@ final class AppSettings: ObservableObject {
     @AppStorage("gatewayURL") var gatewayURL: String = ""
     @AppStorage("rifeMaxHeight") var rifeMaxHeight: Int = 1080
     @AppStorage("rifeBitrateMbps") var rifeBitrateMbps: Int = 16
+    @AppStorage("rifeEnhanceMode") var rifeEnhanceModeRaw: String = EnhanceMode.off.rawValue
     @AppStorage("defaultPlaybackMode") var defaultPlaybackModeRaw: String = PlaybackMode.original.rawValue
     @AppStorage("tapCardOpensDetail") var tapCardOpensDetail: Bool = true
     @AppStorage("accentPreset") var accentPresetRaw: String = AccentPreset.cyan.rawValue
@@ -36,6 +37,11 @@ final class AppSettings: ObservableObject {
     var defaultPlaybackMode: PlaybackMode {
         get { PlaybackMode(rawValue: defaultPlaybackModeRaw) ?? .rife2x }
         set { defaultPlaybackModeRaw = newValue.rawValue }
+    }
+
+    var rifeEnhanceMode: EnhanceMode {
+        get { EnhanceMode(rawValue: rifeEnhanceModeRaw) ?? .off }
+        set { rifeEnhanceModeRaw = newValue.rawValue }
     }
 
     static func normalizeBaseURL(_ raw: String) -> String {
