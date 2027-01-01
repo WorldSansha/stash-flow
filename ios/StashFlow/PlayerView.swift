@@ -2017,6 +2017,13 @@ final class PlayerViewModel: ObservableObject {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         attachObservers()
         let center = NotificationCenter.default
+        center.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)
+            .sink { [weak self] _ in
+                guard let self, self.localFile != nil, !self.hasCleanedUp else { return }
+                self.pauseForInterruption()
+                self.reportActivity(isFinal: true)
+                self.dropStream()
+            }.store(in: &interruptionObservers)
         center.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] note in
@@ -2047,20 +2054,23 @@ final class PlayerViewModel: ObservableObject {
         guard !allowed, !hasCleanedUp else { return }
         pauseForInterruption()
         if lostFocus { reportActivity(isFinal: true) }
-        // A gateway stream can expire while iOS suspends the app. Reopen it at
-        // the saved position on an explicit play, just like a protected local file.
-        if background && (mode != .original || localFile != nil) {
-            activeTask?.cancel()
-            telemetryTask?.cancel()
-            releaseGateway()
-            statusCancellable?.cancel()
-            removeEndObserver()
-            player.replaceCurrentItem(with: nil)
-            isOpening = false
-            isStartingGateway = false
-            statusMessage = nil
-            telemetryLine = nil
-        }
+        // Keep an ordinary paused AVPlayerItem attached on app switches. Only
+        // a device lock invalidates protected local files. A gateway stream
+        // may expire in the background, so release it on suspension.
+        if background && mode != .original { dropStream() }
+    }
+
+    private func dropStream() {
+        activeTask?.cancel()
+        telemetryTask?.cancel()
+        releaseGateway()
+        statusCancellable?.cancel()
+        removeEndObserver()
+        player.replaceCurrentItem(with: nil)
+        isOpening = false
+        isStartingGateway = false
+        statusMessage = nil
+        telemetryLine = nil
     }
 
     private func releaseGateway() {

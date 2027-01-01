@@ -24,10 +24,13 @@ struct LifecycleProbe: App {
 }
 
 private struct ProbeRoot: View {
+    @Environment(\.scenePhase) var phase
+    @Environment(\.stashMediaAllowed) var allowed
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var downloads: OfflineDownloads
     @StateObject var vm = PlayerViewModel()
     @State var playing = false
+    @State var events = ""
     let url = Bundle.main.url(forResource: "clip", withExtension: "mp4")!
     let scene = try! JSONDecoder().decode(StashScene.self, from: Data(
         #"{"id":"1","title":"Fixture","files":[{"path":"clip.mp4"}],"paths":{"stream":"/clip.mp4"}}"#.utf8
@@ -41,9 +44,14 @@ private struct ProbeRoot: View {
                         Text(vm.isPlaying ? "Running" : "Stopped")
                         if vm.currentTime >= 9 { Text("Seeked") }
                         if vm.waitingForPlay && vm.player.rate == 0 { Text("Waiting for tap") }
+                        Text("state \(String(describing: phase)) allowed=\(allowed) requested=\(vm.wantsPlayback) item=\(vm.player.currentItem?.status.rawValue ?? -1) rate=\(vm.player.rate) events=\(events)")
+                            .font(.caption2).accessibilityIdentifier("probe-state")
                     }
                     .allowsHitTesting(false)
                 }
+                .onChange(of: phase) { events += $0 == .active ? "A" : ($0 == .background ? "B" : "I") }
+                .onChange(of: vm.waitingForPlay) { events += $0 ? "W" : "T" }
+                .onChange(of: vm.isPlaying) { events += $0 ? "P" : "S" }
         } else {
             VStack(spacing: 24) {
                 Button("Local player") { playing = true }

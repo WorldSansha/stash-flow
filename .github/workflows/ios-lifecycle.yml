@@ -29,7 +29,6 @@ jobs:
           brew install xcodegen
           swift movie.swift
           xcodegen generate
-          xcrun simctl bootstatus "$device"
       - name: Test AVPlayer, privacy cover and background URLSession
         run: |
           python3 -u - <<'PY' &
