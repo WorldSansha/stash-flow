@@ -32,8 +32,12 @@ struct OfflineVideo: Codable, Identifiable {
         return candidates.count == 1 ? candidates[0] : nil
     }
 
-    func validFile(at url: URL) throws -> Bool {
+    func validFile(at url: URL, protect: Bool = false) throws -> Bool {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        // Legacy files and locked-session deliveries need protection before use.
+        if protect, (attributes[.protectionKey] as? FileProtectionType) != .complete {
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
+        }
         guard let bytes = (attributes[.size] as? NSNumber)?.int64Value else { throw CocoaError(.fileReadUnknown) }
         return OfflineTransferPolicy.complete(bytes: bytes, expected: size)
     }
@@ -51,6 +55,7 @@ struct DownloadTransfer: Identifiable {
 }
 
 private enum OfflineFiles {
+    enum Failure: Error { case missingIndex }
     static let index = OfflineVideo.directory.appendingPathComponent("Downloads.json")
     static let pendingExtension = "stashflow-incoming"
 
@@ -67,13 +72,23 @@ private enum OfflineFiles {
         try JSONEncoder().encode(records).write(to: index, options: [.atomic, .completeFileProtection])
     }
 
-    static func load() throws -> [OfflineVideo] {
+    static func load(hasTasks: Bool) throws -> [OfflineVideo] {
         let defaults = UserDefaults.standard
         let manager = FileManager.default
         let legacy = !manager.fileExists(atPath: index.path)
         let data: Data
         if legacy {
-            guard let existing = defaults.data(forKey: "offlineVideos") else { return [] }
+            // The legacy defaults predate background tasks and cannot own any of them.
+            guard !hasTasks, let existing = defaults.data(forKey: "offlineVideos") else {
+                var files: [URL] = []
+                if manager.fileExists(atPath: OfflineVideo.directory.path) {
+                    files = try manager.contentsOfDirectory(at: OfflineVideo.directory, includingPropertiesForKeys: nil)
+                }
+                guard OfflineTransferPolicy.canStartEmpty(hasTasks: hasTasks, files: files) else {
+                    throw Failure.missingIndex
+                }
+                return []
+            }
             data = existing
         } else {
             data = try Data(contentsOf: index)
@@ -83,9 +98,6 @@ private enum OfflineFiles {
               records.allSatisfy({ !$0.fileExtension.isEmpty && $0.fileExtension.allSatisfy { $0.isLetter || $0.isNumber } })
         else { throw CocoaError(.fileReadCorruptFile) }
         if legacy {
-            for video in records where manager.fileExists(atPath: video.fileURL.path) {
-                try manager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: video.fileURL.path)
-            }
             try store(records)
             defaults.removeObject(forKey: "offlineVideos")
         }
@@ -108,24 +120,16 @@ private enum OfflineFiles {
         try manager.moveItem(at: location, to: target)
     }
 
-    // Only consume incoming files after a successful, unlocked index read.
-    static func finishPending(_ indexed: [UUID: OfflineVideo]) throws {
+    // A cancelled task may still deliver a file. Cleanup must not block other downloads.
+    static func discardCancelled(_ indexed: [UUID: OfflineVideo]) {
         let manager = FileManager.default
-        guard manager.fileExists(atPath: index.path) else { return }
-        let files = try manager.contentsOfDirectory(at: OfflineVideo.directory, includingPropertiesForKeys: nil)
+        guard manager.fileExists(atPath: index.path),
+              let files = try? manager.contentsOfDirectory(at: OfflineVideo.directory, includingPropertiesForKeys: nil)
+        else { return }
         for file in files where file.pathExtension == pendingExtension {
-            guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { continue }
-            guard let video = indexed[id], !manager.fileExists(atPath: video.fileURL.path) else {
-                // An explicit cancellation may race a completed system delivery.
-                try manager.removeItem(at: file)
-                continue
-            }
-            guard try video.validFile(at: file) else {
-                try manager.removeItem(at: file)
-                continue
-            }
-            try manager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: file.path)
-            try manager.moveItem(at: file, to: video.fileURL)
+            guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
+                  indexed[id] == nil else { continue }
+            try? manager.removeItem(at: file)
         }
     }
 }
@@ -138,7 +142,9 @@ final class OfflineDownloads: NSObject, ObservableObject, URLSessionDownloadDele
     @Published private(set) var transfers: [DownloadTransfer] = []
     @Published private(set) var saved: [OfflineVideo] = []
     @Published private(set) var interrupted: [OfflineVideo] = []
-    @Published private(set) var unavailable = false
+    @Published private(set) var unavailableReason: String?
+    @Published private(set) var recoveryFailures: Set<UUID> = []
+    var unavailable: Bool { unavailableReason != nil }
     @Published private(set) var restoring = true
     var activeTransferCount: Int { transfers.filter { !$0.paused }.count }
     var savedCount: Int { saved.count }
@@ -217,7 +223,8 @@ final class OfflineDownloads: NSObject, ObservableObject, URLSessionDownloadDele
 
     private func lockIndex() {
         restoreID = UUID()
-        unavailable = true
+        unavailableReason = "设备已锁定，请解锁后重试。"
+        recoveryFailures = []
         restoring = false
         saved = []
         interrupted = []
@@ -235,9 +242,11 @@ final class OfflineDownloads: NSObject, ObservableObject, URLSessionDownloadDele
                 guard UIApplication.shared.isProtectedDataAvailable else { self.lockIndex(); return }
                 do {
                     try self.reconcile(tasks)
-                    self.unavailable = false
+                    self.unavailableReason = nil
+                } catch OfflineFiles.Failure.missingIndex {
+                    self.unavailableReason = "找不到下载记录，已保留本地文件和后台任务。请稍后重试。"
                 } catch {
-                    self.unavailable = true
+                    self.unavailableReason = "无法读取本机下载记录，请解锁设备并检查可用空间后重试。"
                 }
                 self.restoring = false
             }
@@ -245,9 +254,9 @@ final class OfflineDownloads: NSObject, ObservableObject, URLSessionDownloadDele
     }
 
     private func reconcile(_ tasks: [URLSessionTask]) throws {
-        let records = try OfflineFiles.load()
+        let records = try OfflineFiles.load(hasTasks: !tasks.isEmpty)
         let indexed = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
-        try OfflineFiles.finishPending(indexed)
+        OfflineFiles.discardCancelled(indexed)
         var live: [UUID: URLSessionDownloadTask] = [:]
         for case let task as URLSessionDownloadTask in tasks where task.state == .running || task.state == .suspended {
             guard let id = UUID(uuidString: task.taskDescription ?? ""), live[id] == nil else {
@@ -257,9 +266,18 @@ final class OfflineDownloads: NSObject, ObservableObject, URLSessionDownloadDele
             live[id] = task
         }
         var valid = Set<UUID>()
-        for video in records where FileManager.default.fileExists(atPath: video.fileURL.path) {
-            if try video.validFile(at: video.fileURL) { valid.insert(video.id) }
+        var failures = Set<UUID>()
+        for video in records {
+            do {
+                let complete = try OfflineTransferPolicy.recoverFile(
+                    at: video.fileURL, incoming: OfflineFiles.pending(video.id)
+                ) { try video.validFile(at: $0, protect: true) }
+                if complete { valid.insert(video.id) }
+            } catch {
+                failures.insert(video.id)
+            }
         }
+        recoveryFailures = failures
         let plan = OfflineRecoveryPlan(records: records.map(\.id), complete: valid, tasks: Set(live.keys))
         for id in plan.orphaned { live[id]?.cancel() }
         transfers = plan.attached.compactMap { id in
@@ -326,6 +344,10 @@ final class OfflineDownloads: NSObject, ObservableObject, URLSessionDownloadDele
         }
         guard !saved.contains(where: matches), !transfers.contains(where: { matches($0.video) }) else { return }
         let previous = interrupted.first(where: matches)
+        if let previous, recoveryFailures.contains(previous.id) {
+            errorMessage = "本地文件暂时不可用，请在离线下载中重新检查。"
+            return
+        }
         if let previous, FileManager.default.fileExists(atPath: previous.fileURL.path) {
             errorMessage = "本地副本不完整，请在离线下载中移除该副本后重新下载。"
             return

@@ -158,11 +158,15 @@ struct PlayerView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
 
+                let turned = rotationDegrees % 180 != 0
                 FullPlayerSurface(player: vm.player, gravity: aspectMode.gravity, pip: pip)
+                .frame(width: turned ? geo.size.height : geo.size.width,
+                       height: turned ? geo.size.width : geo.size.height)
                 .scaleEffect(x: (isMirrored ? -1 : 1) * zoomScale, y: zoomScale)
                 .rotationEffect(.degrees(Double(rotationDegrees)))
                 .offset(panOffset)
-                .ignoresSafeArea()
+                .frame(width: geo.size.width, height: geo.size.height)
+                .allowsHitTesting(false)
 
                 // Hidden MPVolumeView for smooth programmatic system volume control
                 SystemVolumeBridge()
@@ -220,6 +224,7 @@ struct PlayerView: View {
                             .background(.black.opacity(0.65))
                             .clipShape(Capsule())
                     }
+                    .offset(y: showControls && !isLocked ? -78 : 0)
                     .allowsHitTesting(false)
                 }
 
@@ -353,6 +358,10 @@ struct PlayerView: View {
                                 }
                                 .buttonStyle(.borderedProminent)
                             }
+                            Button("重试") {
+                                vm.togglePlayPause(rate: playbackRate, scene: currentScene, settings: settings)
+                            }
+                            .buttonStyle(.bordered)
                             Button("关闭") {
                                 dismissPlayer()
                             }
@@ -365,12 +374,12 @@ struct PlayerView: View {
                 }
 
                 // Controls Overlay (or Lock Button Only)
-                if showControls && !showSettingsDrawer && !showQueueDrawer {
+                if showControls && !showSettingsDrawer && !showQueueDrawer && vm.errorMessage == nil {
                     if isLocked {
                         lockedOverlay
                             .transition(.opacity)
                     } else {
-                        controlsOverlay
+                        controlsOverlay(width: geo.size.width)
                             .transition(.opacity)
                     }
                 }
@@ -431,7 +440,7 @@ struct PlayerView: View {
         .onChange(of: vm.currentTime) { now in
             // Enforce A-B Loop
             if let a = loopStartA, let b = loopEndB, b > a + 0.5, !vm.isDraggingSlider {
-                if now >= b {
+                if now >= b && vm.wantsPlayback {
                     vm.seek(to: a, scene: currentScene, settings: settings)
                 }
             }
@@ -445,10 +454,10 @@ struct PlayerView: View {
         .onChange(of: loopSingleScene) { if $0 { autoPlayNext = false } }
         .onChange(of: autoPlayNext) { if $0 { loopSingleScene = false } }
         .onChange(of: vm.didReachEndTick) { _ in
-            guard access.canPlay, !pip.active else { return }
+            guard access.canPlay, vm.wantsPlayback else { return }
             if loopSingleScene {
                 vm.seek(to: 0, scene: currentScene, settings: settings)
-                if vm.mode == .original { vm.player.playImmediately(atRate: playbackRate) }
+                if vm.mode == .original { vm.playWhenReady(rate: playbackRate) }
             } else if autoPlayNext && hasNextScene && !showAddMarkerSheet {
                 switchToPlaylistOffset(1)
             }
@@ -456,7 +465,7 @@ struct PlayerView: View {
         .task {
             vm.updateAccess(allowed: access.canPlay, background: false)
             if let localFileURL {
-                vm.startLocalFile(url: localFileURL, startAt: initialStartTime)
+                vm.startLocalFile(url: localFileURL, startAt: initialStartTime > 0 ? initialStartTime : nil)
             } else if continuingPlayback {
                 isMuted = vm.player.isMuted
                 configureOverlays(for: currentScene)
@@ -512,7 +521,7 @@ struct PlayerView: View {
     // MARK: - Gesture Layer
 
     private var gestureBlocked: Bool {
-        showSettingsDrawer || showQueueDrawer || showAddMarkerSheet
+        showSettingsDrawer || showQueueDrawer || showAddMarkerSheet || vm.errorMessage != nil
     }
 
     private func gestureLayer(in size: CGSize) -> some View {
@@ -522,6 +531,7 @@ struct PlayerView: View {
                     .onTapGesture { toggleControlsVisibility() }
             } else {
                 PlayerGestureSurface(action: handleGesture)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .id(gestureGeneration)
                     .allowsHitTesting(!gestureBlocked && !vm.isDraggingSlider)
             }
@@ -542,15 +552,15 @@ struct PlayerView: View {
         case .tap:
             toggleControlsVisibility()
         case .doubleTap(let x):
-            guard vm.hasStartedPlaying, !vm.isStartingGateway else { return }
             triggerHaptic(.light)
             if x < size.width / 3 || x > size.width * 2 / 3 {
+                guard vm.hasStartedPlaying, !vm.isStartingGateway else { return }
                 let forward = x > size.width / 2
                 vm.jump(by: forward ? seekStepSeconds : -seekStepSeconds, scene: currentScene, settings: settings)
                 let sign = forward ? "+" : "-"
                 showHUD(icon: seekIconName(forward: forward), text: "\(sign)\(Int(seekStepSeconds)) 秒")
             } else {
-                let wasPlaying = vm.player.timeControlStatus == .playing
+                let wasPlaying = vm.showsPause
                 vm.togglePlayPause(rate: vm.mode == .original ? playbackRate : 1, scene: currentScene, settings: settings)
                 showHUD(icon: wasPlaying ? "pause.fill" : "play.fill", text: wasPlaying ? "已暂停" : "继续播放")
             }
@@ -558,7 +568,7 @@ struct PlayerView: View {
 
         case .hold(let began):
             if began {
-                guard vm.mode == .original, vm.player.timeControlStatus == .playing,
+                guard vm.mode == .original, vm.wantsPlayback, vm.player.timeControlStatus == .playing,
                       vm.player.rate > 0, vm.player.rate < 2 else { return }
                 hideControlsTask?.cancel()
                 triggerHaptic(.medium)
@@ -664,7 +674,7 @@ struct PlayerView: View {
     private func finishSurfaceGesture(scheduleHide: Bool = true) {
         // The published playback flag can lag behind pause(), especially when
         // locking the device. Assigning a nonzero rate would restart playback.
-        if isLongPressSpeedBoost, vm.mode == .original,
+        if isLongPressSpeedBoost, vm.mode == .original, vm.wantsPlayback,
            vm.player.timeControlStatus != .paused, vm.player.rate == 2 {
             vm.player.rate = playbackRate
         }
@@ -806,7 +816,26 @@ struct PlayerView: View {
         }
     }
 
-    private var controlsOverlay: some View {
+    private var lockButton: some View {
+        Button {
+            triggerHaptic(.light)
+            isLocked = true
+            scheduleAutoHide()
+        } label: {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(SFTheme.ink)
+                .frame(width: 44, height: 44)
+                .background(Color(white: 0.18).opacity(0.58))
+                .background(.ultraThinMaterial)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+        }
+        .buttonStyle(TactilePressStyle())
+        .accessibilityLabel("锁定手势")
+    }
+
+    private func controlsOverlay(width: CGFloat) -> some View {
         VStack {
             // Top bar
             HStack(spacing: 12) {
@@ -935,111 +964,98 @@ struct PlayerView: View {
 
             // Center transport + side lock button (AbyssStash frosted circular buttons with instant press scale + haptics)
             ZStack {
-                HStack {
+                if width >= 540 {
+                    HStack {
+                        lockButton.padding(.leading, 22)
+                        Spacer()
+                    }
+                }
+                HStack(spacing: width < 380 ? 8 : (width < 540 ? 16 : 26)) {
+                    if hasPreviousScene {
+                        Button {
+                            triggerHaptic(.light)
+                            switchToPlaylistOffset(-1)
+                        } label: {
+                            Image(systemName: "backward.end.fill")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundColor(SFTheme.ink)
+                                .frame(width: 46, height: 46)
+                                .background(Color(white: 0.18).opacity(0.58))
+                                .background(.ultraThinMaterial)
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                        }
+                        .buttonStyle(TactilePressStyle())
+                    }
+
                     Button {
                         triggerHaptic(.light)
-                        isLocked = true
+                        vm.jump(by: -seekStepSeconds, scene: currentScene, settings: settings)
+                        showHUD(icon: seekIconName(forward: false), text: "-\(Int(seekStepSeconds)) 秒")
                         scheduleAutoHide()
                     } label: {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 15, weight: .semibold))
+                        Image(systemName: seekIconName(forward: false))
+                            .font(.system(size: 21, weight: .semibold))
                             .foregroundColor(SFTheme.ink)
-                            .frame(width: 44, height: 44)
+                            .frame(width: 54, height: 54)
                             .background(Color(white: 0.18).opacity(0.58))
                             .background(.ultraThinMaterial)
                             .clipShape(Circle())
-                            .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                            .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
                     }
                     .buttonStyle(TactilePressStyle())
-                    .padding(.leading, 22)
-                    Spacer()
-                }
+                    .disabled(!vm.hasStartedPlaying || vm.isStartingGateway)
 
-                if !vm.isStartingGateway {
-                    HStack(spacing: 26) {
-                        if hasPreviousScene {
-                            Button {
-                                triggerHaptic(.light)
-                                switchToPlaylistOffset(-1)
-                            } label: {
-                                Image(systemName: "backward.end.fill")
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .foregroundColor(SFTheme.ink)
-                                    .frame(width: 46, height: 46)
-                                    .background(Color(white: 0.18).opacity(0.58))
-                                    .background(.ultraThinMaterial)
-                                    .clipShape(Circle())
-                                    .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
-                            }
-                            .buttonStyle(TactilePressStyle())
-                        }
+                    Button {
+                        triggerHaptic(.medium)
+                        vm.togglePlayPause(rate: vm.mode == .original ? playbackRate : 1.0, scene: currentScene, settings: settings)
+                        scheduleAutoHide()
+                    } label: {
+                        Image(systemName: vm.showsPause ? "pause.fill" : "play.fill")
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundColor(SFTheme.accentInk)
+                            .offset(x: vm.showsPause ? 0 : 2)
+                            .frame(width: 68, height: 68)
+                            .background(SFTheme.accent)
+                            .clipShape(Circle())
+                            .shadow(color: .black.opacity(0.45), radius: 14, x: 0, y: 6)
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .accessibilityLabel(vm.showsPause ? "暂停" : "播放")
 
+                    Button {
+                        triggerHaptic(.light)
+                        vm.jump(by: seekStepSeconds, scene: currentScene, settings: settings)
+                        showHUD(icon: seekIconName(forward: true), text: "+\(Int(seekStepSeconds)) 秒")
+                        scheduleAutoHide()
+                    } label: {
+                        Image(systemName: seekIconName(forward: true))
+                            .font(.system(size: 21, weight: .semibold))
+                            .foregroundColor(SFTheme.ink)
+                            .frame(width: 54, height: 54)
+                            .background(Color(white: 0.18).opacity(0.58))
+                            .background(.ultraThinMaterial)
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .disabled(!vm.hasStartedPlaying || vm.isStartingGateway)
+
+                    if hasNextScene {
                         Button {
                             triggerHaptic(.light)
-                            vm.jump(by: -seekStepSeconds, scene: currentScene, settings: settings)
-                            showHUD(icon: seekIconName(forward: false), text: "-\(Int(seekStepSeconds)) 秒")
-                            scheduleAutoHide()
+                            switchToPlaylistOffset(1)
                         } label: {
-                            Image(systemName: seekIconName(forward: false))
-                                .font(.system(size: 21, weight: .semibold))
+                            Image(systemName: "forward.end.fill")
+                                .font(.system(size: 17, weight: .semibold))
                                 .foregroundColor(SFTheme.ink)
-                                .frame(width: 54, height: 54)
+                                .frame(width: 46, height: 46)
                                 .background(Color(white: 0.18).opacity(0.58))
                                 .background(.ultraThinMaterial)
                                 .clipShape(Circle())
-                                .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                                .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
                         }
                         .buttonStyle(TactilePressStyle())
-
-                        Button {
-                            triggerHaptic(.medium)
-                            vm.togglePlayPause(rate: vm.mode == .original ? playbackRate : 1.0, scene: currentScene, settings: settings)
-                            scheduleAutoHide()
-                        } label: {
-                            Image(systemName: vm.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 28, weight: .bold))
-                                .foregroundColor(SFTheme.accentInk)
-                                .offset(x: vm.isPlaying ? 0 : 2)
-                                .frame(width: 68, height: 68)
-                                .background(SFTheme.accent)
-                                .clipShape(Circle())
-                                .shadow(color: .black.opacity(0.45), radius: 14, x: 0, y: 6)
-                        }
-                        .buttonStyle(TactilePressStyle())
-
-                        Button {
-                            triggerHaptic(.light)
-                            vm.jump(by: seekStepSeconds, scene: currentScene, settings: settings)
-                            showHUD(icon: seekIconName(forward: true), text: "+\(Int(seekStepSeconds)) 秒")
-                            scheduleAutoHide()
-                        } label: {
-                            Image(systemName: seekIconName(forward: true))
-                                .font(.system(size: 21, weight: .semibold))
-                                .foregroundColor(SFTheme.ink)
-                                .frame(width: 54, height: 54)
-                                .background(Color(white: 0.18).opacity(0.58))
-                                .background(.ultraThinMaterial)
-                                .clipShape(Circle())
-                                .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
-                        }
-                        .buttonStyle(TactilePressStyle())
-
-                        if hasNextScene {
-                            Button {
-                                triggerHaptic(.light)
-                                switchToPlaylistOffset(1)
-                            } label: {
-                                Image(systemName: "forward.end.fill")
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .foregroundColor(SFTheme.ink)
-                                    .frame(width: 46, height: 46)
-                                    .background(Color(white: 0.18).opacity(0.58))
-                                    .background(.ultraThinMaterial)
-                                    .clipShape(Circle())
-                                    .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
-                            }
-                            .buttonStyle(TactilePressStyle())
-                        }
                     }
                 }
             }
@@ -1053,6 +1069,7 @@ struct PlayerView: View {
                 // Bottom Pro Controls Bar
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
+                        if width < 540 { lockButton }
                         // Quick A-B Loop Button
                         Button {
                             handleQuickABTap()
@@ -1136,9 +1153,7 @@ struct PlayerView: View {
                                 ForEach(rateOptions, id: \.self) { rate in
                                     Button {
                                         playbackRate = rate
-                                        if vm.isPlaying {
-                                            vm.player.rate = rate
-                                        }
+                                        vm.changeRate(rate)
                                         scheduleAutoHide()
                                     } label: {
                                         if abs(playbackRate - rate) < 0.01 {
@@ -1158,7 +1173,7 @@ struct PlayerView: View {
                             }
 
                             // Frame step when paused
-                            if !vm.isPlaying {
+                            if !vm.showsPause {
                                 Button {
                                     vm.player.currentItem?.step(byCount: -1)
                                     scheduleAutoHide()
@@ -1952,6 +1967,16 @@ final class PlayerViewModel: ObservableObject {
     @Published var hasStartedPlaying: Bool = false
     @Published private(set) var waitingForPlay = false
     private var intent = PlaybackIntent()
+    @Published private(set) var isOpening = false
+    var wantsPlayback: Bool { intent.wantsPlayback && !hasCleanedUp }
+    var showsPause: Bool {
+        wantsPlayback && !hasReachedEnd && errorMessage == nil &&
+            (isOpening || isStartingGateway || isPlaying || isBuffering)
+    }
+    private var requestedRate: Float = 1
+    // The single-stream gateway can replace a newer stream when a slow probe
+    // finishes late. Wait for the previous start even when its owner cancelled.
+    private static var gatewayStart: Task<Void, Never>?
     private var localFile: URL?
     private var interruptionObservers = Set<AnyCancellable>()
     @Published var isStartingGateway: Bool = false
@@ -1986,11 +2011,10 @@ final class PlayerViewModel: ObservableObject {
     private var trackingStashAPIKey: String?
     private var trackingGatewayURL = ""
     private var hasCleanedUp: Bool = false
-    private var hasReachedEnd: Bool = false
+    @Published private var hasReachedEnd: Bool = false
 
     init() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
         attachObservers()
         let center = NotificationCenter.default
         center.publisher(for: AVAudioSession.interruptionNotification)
@@ -2032,6 +2056,7 @@ final class PlayerViewModel: ObservableObject {
             statusCancellable?.cancel()
             removeEndObserver()
             player.replaceCurrentItem(with: nil)
+            isOpening = false
             isStartingGateway = false
             statusMessage = nil
             telemetryLine = nil
@@ -2045,8 +2070,14 @@ final class PlayerViewModel: ObservableObject {
         Task { [gateway] in await gateway.stopSession(baseURL: base, sessionId: id) }
     }
 
-    private func playWhenReady(rate: Float = 1) {
-        guard !hasCleanedUp, intent.wantsPlayback else { return }
+    func changeRate(_ rate: Float) {
+        requestedRate = rate
+        if wantsPlayback && player.timeControlStatus != .paused { player.rate = rate }
+    }
+
+    func playWhenReady(rate: Float? = nil) {
+        guard wantsPlayback else { return }
+        let rate = rate ?? requestedRate
         waitingForPlay = false
         try? AVAudioSession.sharedInstance().setActive(true)
         if rate == 1 { player.play() }
@@ -2061,8 +2092,9 @@ final class PlayerViewModel: ObservableObject {
                 guard sec.isFinite && sec >= 0 else { return }
                 Task { @MainActor [weak self] in
                     guard let self, !self.hasCleanedUp, self.player.currentItem != nil,
-                          self.intent.allowed else { return }
-                    self.currentTime = min(self.totalDuration, self.streamStartOffset + sec)
+                          self.intent.allowed, !self.isOpening else { return }
+                    let position = self.streamStartOffset + sec
+                    self.currentTime = self.totalDuration > 0 ? min(self.totalDuration, position) : position
                 }
             }
         }
@@ -2071,7 +2103,7 @@ final class PlayerViewModel: ObservableObject {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] status in
                     guard let self, !self.hasCleanedUp else { return }
-                    if status == .playing && !self.intent.allowed {
+                    if status == .playing && !self.intent.wantsPlayback {
                         self.player.pause()
                         return
                     }
@@ -2094,9 +2126,10 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    func startLocalFile(url: URL, startAt: Double = 0.0) {
+    func startLocalFile(url: URL, startAt: Double? = nil) {
         localFile = url
-        let resume = startAt > 0 ? startAt : UserDefaults.standard.double(forKey: "offline.position." + url.lastPathComponent)
+        isOpening = true
+        let resume = startAt ?? UserDefaults.standard.double(forKey: "offline.position." + url.lastPathComponent)
         intent.play()
         waitingForPlay = !intent.wantsPlayback
         currentTime = resume
@@ -2114,6 +2147,7 @@ final class PlayerViewModel: ObservableObject {
         streamStartOffset = 0.0
         errorMessage = nil
         statusMessage = "正在打开本地原片..."
+        startActivityReportLoop()
 
         let item = AVPlayerItem(url: url)
         statusCancellable = item.publisher(for: \.status)
@@ -2126,12 +2160,16 @@ final class PlayerViewModel: ObservableObject {
                     if dur.isFinite && dur > 0 {
                         self.totalDuration = dur
                     }
+                    guard self.isOpening else { return }
+                    self.isOpening = false
                     self.statusMessage = nil
-                    if resume > 1 && resume < self.totalDuration {
-                        self.player.seek(to: CMTime(seconds: resume, preferredTimescale: 600))
+                    if resume > 0 && resume < self.totalDuration {
+                        self.player.seek(to: CMTime(seconds: resume, preferredTimescale: 600),
+                                         toleranceBefore: .zero, toleranceAfter: .zero)
                     }
                     self.playWhenReady()
                 case .failed:
+                    self.isOpening = false
                     self.errorMessage = item.error?.localizedDescription ?? "无法播放本地原片"
                 default:
                     break
@@ -2175,8 +2213,9 @@ final class PlayerViewModel: ObservableObject {
         trackingStashBaseURL = settings.normalizedStashURL
         trackingStashAPIKey = settings.stashAPIKey
         trackingGatewayURL = settings.normalizedGatewayURL
-        totalDuration = max(1.0, scene.durationSeconds)
-        let clampedStart = max(0.0, min(startAt, max(0.0, totalDuration - 2.0)))
+        requestedRate = 1
+        totalDuration = max(0, scene.durationSeconds)
+        let clampedStart = PlaybackProgress.start(time: startAt, duration: totalDuration)
         currentTime = clampedStart
         let initialMode = preferredMode ?? settings.defaultPlaybackMode
         mode = initialMode
@@ -2246,8 +2285,8 @@ final class PlayerViewModel: ObservableObject {
 
     func switchMode(to newMode: PlaybackMode, scene: StashScene, settings: AppSettings) {
         guard newMode != mode, intent.allowed, localFile == nil else { return }
-        intent.play()
-        waitingForPlay = false
+        waitingForPlay = !intent.wantsPlayback
+        requestedRate = 1
         let targetTime = currentTime
         mode = newMode
         startPlayback(mode: newMode, at: targetTime, scene: scene, settings: settings)
@@ -2272,17 +2311,18 @@ final class PlayerViewModel: ObservableObject {
 
     func togglePlayPause(rate: Float = 1.0, scene: StashScene, settings: AppSettings) {
         guard intent.allowed, !hasCleanedUp else { return }
-        if player.timeControlStatus == .playing ||
-            (intent.wantsPlayback && (player.timeControlStatus == .waitingToPlayAtSpecifiedRate || isStartingGateway)) {
+        if showsPause {
             pauseForInterruption()
             return
         }
         intent.play()
+        requestedRate = rate
         waitingForPlay = false
+        if isStartingGateway || isOpening { return }
         let replay = hasReachedEnd || (totalDuration > 2 && currentTime >= totalDuration - 0.5)
         hasReachedEnd = false
         if replay { currentTime = 0 }
-        if player.currentItem == nil || player.currentItem?.status == .failed || (replay && mode != .original) {
+        if errorMessage != nil || player.currentItem == nil || player.currentItem?.status == .failed || (replay && mode != .original) {
             if let localFile { startLocalFile(url: localFile, startAt: currentTime) }
             else { startPlayback(mode: mode, at: currentTime, scene: scene, settings: settings) }
         } else {
@@ -2304,6 +2344,7 @@ final class PlayerViewModel: ObservableObject {
         player.pause()
         player.replaceCurrentItem(with: nil)
         currentTime = startSec
+        isOpening = mode == .original
 
         if mode == .original {
             isStartingGateway = false
@@ -2314,6 +2355,7 @@ final class PlayerViewModel: ObservableObject {
                 guard !Task.isCancelled else { return }
                 guard let url = settings.resolveStashMediaURL(scene.paths.stream)
                         ?? URL(string: "\(settings.normalizedStashURL)/scene/\(scene.id)/stream") else {
+                    isOpening = false
                     errorMessage = "无法解析原画播放地址"
                     return
                 }
@@ -2324,8 +2366,9 @@ final class PlayerViewModel: ObservableObject {
                 if startSec > 0.5 {
                     await player.seek(to: CMTime(seconds: startSec, preferredTimescale: 600))
                 }
-                guard !Task.isCancelled else { return }
-                playWhenReady()
+                guard !Task.isCancelled, player.currentItem === item else { return }
+                isOpening = false
+                if item.status != .failed { playWhenReady() }
             }
             return
         }
@@ -2335,7 +2378,9 @@ final class PlayerViewModel: ObservableObject {
         statusMessage = startSec > 0.5 ? "RIFE 跳帧重起流中..." : "正在启动 RIFE \(mode.multiplier)x 补帧..."
         player.pause()
 
+        let previousStart = Self.gatewayStart
         activeTask = Task {
+            await previousStart?.value
             guard !Task.isCancelled else { return }
 
             do {
@@ -2386,6 +2431,7 @@ final class PlayerViewModel: ObservableObject {
                 errorMessage = "RIFE 启动失败: \(error.localizedDescription)"
             }
         }
+        Self.gatewayStart = activeTask
     }
 
     private func observeItem(_ item: AVPlayerItem) {
@@ -2393,7 +2439,11 @@ final class PlayerViewModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in
                 guard let self, self.player.currentItem === item, !self.hasCleanedUp else { return }
-                if status == .failed {
+                if status == .readyToPlay, self.mode == .original {
+                    let duration = item.duration.seconds
+                    if duration.isFinite && duration > 0 { self.totalDuration = duration }
+                } else if status == .failed {
+                    self.isOpening = false
                     self.errorMessage = item.error?.localizedDescription ?? "播放器加载流失败"
                     self.isStartingGateway = false
                 }
@@ -2458,6 +2508,7 @@ final class PlayerViewModel: ObservableObject {
 
         reportActivity(isFinal: true)
         isPlaying = false
+        isOpening = false
         isBuffering = false
         isDraggingSlider = false
 

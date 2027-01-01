@@ -17,6 +17,32 @@ struct OfflineRecoveryPlan {
 }
 
 enum OfflineTransferPolicy {
+    static func canStartEmpty(hasTasks: Bool, files: [URL]) -> Bool {
+        !hasTasks && !files.contains { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil }
+    }
+
+    // Keep the good copy if both names survived an interruption. Never unlink
+    // a damaged destination until the replacement has passed validation.
+    static func recoverFile(at destination: URL, incoming: URL, validate: (URL) throws -> Bool) throws -> Bool {
+        let manager = FileManager.default
+        let exists = manager.fileExists(atPath: destination.path)
+        if exists, try validate(destination) {
+            if manager.fileExists(atPath: incoming.path) { try? manager.removeItem(at: incoming) }
+            return true
+        }
+        guard manager.fileExists(atPath: incoming.path) else { return false }
+        guard try validate(incoming) else {
+            try manager.removeItem(at: incoming)
+            return false
+        }
+        if exists {
+            _ = try manager.replaceItemAt(destination, withItemAt: incoming, options: .usingNewMetadataOnly)
+        } else {
+            try manager.moveItem(at: incoming, to: destination)
+        }
+        return true
+    }
+
     static func accepts(status: Int, mime: String?, contentRange: String? = nil, fileSize: Int64? = nil) -> Bool {
         let type = (mime ?? "").lowercased()
         guard !type.hasPrefix("text/"), !type.contains("json"),

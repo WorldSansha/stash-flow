@@ -137,6 +137,9 @@ let queue = try list.scenes(in: response)
 precondition(queue.map(\.id) == ["2", "1"])
 precondition(list.variables["id1"] as? String == "99999" && !list.document.contains("99999"))
 precondition((try? list.scenes(in: [:])) == nil)
+precondition(PlaybackProgress.start(time: 75, duration: 0) == 75)
+precondition(PlaybackProgress.start(time: 75, duration: 20) == 18)
+precondition(PlaybackProgress.start(time: -1, duration: 0) == 0)
 precondition(PlaybackProgress.position(time: 6.3, duration: 12, ended: false) == 6.3)
 precondition(PlaybackProgress.position(time: 0, duration: 4, ended: true) == 0)
 precondition(PlaybackProgress.position(time: 11.9, duration: 12, ended: false) == 0)
@@ -266,6 +269,10 @@ let pan = PlayerGestureMath.boundedPan(CGSize(width: 999, height: 999), zoom: 2,
                                       viewport: CGSize(width: 400, height: 400),
                                       video: CGSize(width: 1600, height: 800), fit: true, quarterTurn: false)
 precondition(pan == CGSize(width: 200, height: 0))
+let rotatedPan = PlayerGestureMath.boundedPan(CGSize(width: 999, height: 999), zoom: 2,
+                                             viewport: CGSize(width: 400, height: 800),
+                                             video: CGSize(width: 1600, height: 800), fit: true, quarterTurn: true)
+precondition(rotatedPan == CGSize(width: 200, height: 400))
 print("Passed gesture direction, seek sensitivity, scrub and zoom boundary checks.")
 
 let (a,b,c,d) = (UUID(), UUID(), UUID(), UUID())
@@ -282,7 +289,26 @@ precondition(!OfflineTransferPolicy.complete(bytes: 5, expected: 6))
 precondition(OfflineTransferPolicy.complete(bytes: 5, expected: nil))
 precondition(!OfflineTransferPolicy.hasCapacity(free: 100, requested: 60, remaining: [41]))
 precondition(OfflineTransferPolicy.hasCapacity(free: 100, requested: 60, remaining: [40]))
-print("Passed download recovery, truncated response, partial content and storage reservation checks.")
+precondition(OfflineTransferPolicy.canStartEmpty(hasTasks: false, files: []))
+precondition(!OfflineTransferPolicy.canStartEmpty(hasTasks: true, files: []))
+do {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let output = folder.appendingPathComponent(a.uuidString + ".mp4")
+    let incoming = folder.appendingPathComponent(a.uuidString + ".stashflow-incoming")
+    precondition(!OfflineTransferPolicy.canStartEmpty(hasTasks: false, files: [incoming]))
+    try Data([1]).write(to: output)
+    try Data([2,3]).write(to: incoming)
+    let recovered = try OfflineTransferPolicy.recoverFile(at: output, incoming: incoming) { try Data(contentsOf: $0).count == 2 }
+    let contents = try Data(contentsOf: output)
+    precondition(recovered && contents == Data([2,3]) && !FileManager.default.fileExists(atPath: incoming.path))
+    try Data([4,5]).write(to: incoming)
+    let kept = try OfflineTransferPolicy.recoverFile(at: output, incoming: incoming) { try Data(contentsOf: $0).count == 2 }
+    let original = try Data(contentsOf: output)
+    precondition(kept && original == contents && !FileManager.default.fileExists(atPath: incoming.path))
+}
+print("Passed download recovery with real files, truncated response, partial content and storage reservation checks.")
 
 let times = LibraryActivity.events([
     .init(id: "1", play_history: ["2025-10-01T02:00:00Z", "invalid"], o_history: nil),

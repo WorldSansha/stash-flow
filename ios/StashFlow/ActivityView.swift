@@ -90,6 +90,9 @@ struct ActivityView: View {
     private var shortcuts: some View {
         FlowLayout(spacing: 10) {
             NavigationLink {
+                QuickRatingView()
+            } label: { Label("连续评分", systemImage: "star.leadinghalf.filled") }
+            NavigationLink {
                 LibraryView(title: "待评分", initialFilter: SceneQueryFilter(unratedOnly: true),
                             initialSort: .random, isRootTab: false)
             } label: { Label("随机待评分", systemImage: "star") }

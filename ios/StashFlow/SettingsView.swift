@@ -7,6 +7,7 @@ struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettings
 
     @State private var cacheClearedNotice: Bool = false
+    @State private var showingWeb = false
 
     var body: some View {
         Group {
@@ -32,6 +33,21 @@ struct SettingsView: View {
             ServersSection()
             PrivacyLockSection()
 
+            if settings.activeServer.normalized.validAddresses, let home = URL(string: settings.normalizedStashURL + "/") {
+                Section {
+                    Button { showingWeb = true } label: {
+                        Label("打开 Stash 网页", systemImage: "globe")
+                    }
+                    .fullScreenCover(isPresented: $showingWeb, onDismiss: {
+                        settings.mediaRevision += 1
+                    }) {
+                        StashWebView(home: home)
+                    }
+                } footer: {
+                    Text("可使用当前服务器的插件和管理页。如需登录，请在网页内登录，关闭窗口后不保留登录状态。")
+                }
+            }
+
             Section("外观与布局") {
                 Picker("主题强调色", selection: $settings.accentPresetRaw) {
                     ForEach(AccentPreset.allCases) { preset in
@@ -53,6 +69,11 @@ struct SettingsView: View {
             }
 
             Section("浏览与播放偏好") {
+                DisclosureGroup("全屏手势与后台播放") {
+                    Text("轻点显示控制栏。双击中间播放或暂停，双击左右两侧后退或快进，横向拖动定位。")
+                    Text("左侧上下滑调亮度，右侧调音量。原画播放时长按可临时加速至 2 倍。双指缩放后可拖动画面。")
+                    Text("离开应用或拔出耳机后，点播放继续。关闭隐私锁后，可在全屏原画的设置中手动开启画中画。")
+                }
                 Toggle("首页推荐自动静音预览", isOn: $settings.spotlightPreviewEnabled)
                 Toggle("点击视频卡片先进入详情页", isOn: $settings.tapCardOpensDetail)
 

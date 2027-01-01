@@ -65,6 +65,7 @@ jobs:
           assert info["MinimumOSVersion"] == "16.0"
           assert info["NSAppTransportSecurity"]["NSAllowsLocalNetworking"]
           assert info["NSFaceIDUsageDescription"]
+          assert "audio" in info["UIBackgroundModes"]
           assert len(info["UISupportedInterfaceOrientations~ipad"]) == 4
           print("Verified", info["CFBundleIdentifier"], info["CFBundleShortVersionString"], info["CFBundleVersion"])
           PY

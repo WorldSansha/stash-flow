@@ -3,7 +3,7 @@ import Combine
 import SwiftUI
 
 @MainActor
-final class PlayerPictureInPicture: NSObject, ObservableObject, AVPictureInPictureControllerDelegate {
+final class PlayerPictureInPicture: NSObject, ObservableObject, @preconcurrency AVPictureInPictureControllerDelegate {
     @Published private(set) var possible = false
     @Published private(set) var active = false
     @Published var failure: String?

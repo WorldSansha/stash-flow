@@ -4,6 +4,23 @@ import Combine
 import SwiftUI
 import UIKit
 
+// These players don't use PlayerViewModel, so they handle audio interruptions here.
+extension View {
+    func onStashAudioInterruption(_ pause: @escaping () -> Void) -> some View {
+        let center = NotificationCenter.default
+        return onReceive(center.publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: RunLoop.main)) { note in
+            if let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+               AVAudioSession.InterruptionType(rawValue: raw) == .began { pause() }
+        }
+        .onReceive(center.publisher(for: AVAudioSession.routeChangeNotification)
+            .receive(on: RunLoop.main)) { note in
+            if let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+               AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable { pause() }
+        }
+    }
+}
+
 private enum ReelMode: String, CaseIterable {
     case scenes = "随机"
     case vertical = "竖屏"
@@ -98,11 +115,20 @@ private struct ReelFeed: View {
     private let api = StashAPI()
     private let pageSize = 25
 
+    private var canPreview: Bool {
+        mediaAllowed && visible && hasFocus && phase == .active && launchRequest == nil && drilldownFilter == nil
+    }
+
+    private func pausePreview() {
+        paused = true
+        advanceAfterLoad = false
+    }
+
     var body: some View {
         ZStack {
             if entries.indices.contains(index) {
                 let entry = entries[index]
-                if mediaAllowed, visible, hasFocus, phase == .active, launchRequest == nil, drilldownFilter == nil {
+                if canPreview {
                     ZStack {
                         BoundedAsyncImage(
                             url: settings.resolveStashMediaURL(entry.highlight?.marker.screenshot ?? entry.scene.paths.screenshot),
@@ -134,7 +160,10 @@ private struct ReelFeed: View {
 
                 Color.clear
                     .contentShape(Rectangle())
-                    .onTapGesture { paused.toggle() }
+                    .onTapGesture {
+                        guard canPreview else { return }
+                        if paused { paused = false } else { pausePreview() }
+                    }
                     .gesture(
                         DragGesture(minimumDistance: 30)
                             .updating($dragOffsetY) { value, offset, _ in
@@ -197,7 +226,12 @@ private struct ReelFeed: View {
         .foregroundColor(SFTheme.ink)
         .background(PreviewWindowObserver(hasFocus: $hasFocus))
         .onAppear { visible = true }
-        .onDisappear { visible = false }
+        .onDisappear {
+            visible = false
+            pausePreview()
+        }
+        .onChange(of: canPreview) { if !$0 { pausePreview() } }
+        .onStashAudioInterruption { pausePreview() }
         .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
             guard let scene = note.object as? StashScene else { return }
             for position in entries.indices where entries[position].scene.id == scene.id {
@@ -212,7 +246,6 @@ private struct ReelFeed: View {
             index = 0
             isLoading = false
             advanceAfterLoad = false
-            paused = false
             await loadBatch()
         }
         .alert("未能更新计数，请稍后重试。", isPresented: $counterError) {
@@ -408,7 +441,7 @@ private struct ReelFeed: View {
             let existing = Set(entries.map(\.id))
             entries.append(contentsOf: batch.filter { !existing.contains($0.id) })
             total = page * pageSize >= count || batch.isEmpty ? entries.count : count
-            if advanceAfterLoad, !entries.isEmpty {
+            if advanceAfterLoad, canPreview, !entries.isEmpty {
                 index = (index + 1) % entries.count
                 paused = false
             }
@@ -419,6 +452,7 @@ private struct ReelFeed: View {
     }
 
     private func goNext() {
+        guard canPreview else { return }
         if index + 1 < entries.count {
             index += 1
             paused = false
@@ -435,7 +469,7 @@ private struct ReelFeed: View {
     }
 
     private func goPrevious() {
-        guard index > 0 else { return }
+        guard canPreview, index > 0 else { return }
         advanceAfterLoad = false
         index -= 1
         paused = false
@@ -497,7 +531,7 @@ private struct ReelPlayback: View {
                             started = true
                             if start == .zero {
                                 readyForDisplay = true
-                                if !paused { player.play() }
+                                playIfReady()
                             } else {
                                 restart()
                             }
@@ -513,15 +547,16 @@ private struct ReelPlayback: View {
             }
         }
         .onAppear {
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-            try? AVAudioSession.sharedInstance().setActive(true)
             failed = false
             fallback = false
             configure()
         }
-        .onChange(of: isMuted) { player.isMuted = $0 }
+        .onChange(of: isMuted) { muted in
+            player.isMuted = muted
+            if !muted { playIfReady() }
+        }
         .onChange(of: paused) { paused in
-            if paused { player.pause() } else if readyForDisplay && !seeking { player.play() }
+            if paused { player.pause() } else { playIfReady() }
         }
         .onDisappear {
             player.pause()
@@ -529,6 +564,16 @@ private struct ReelPlayback: View {
             item = nil
             readyForDisplay = false
         }
+    }
+
+    private func playIfReady() {
+        guard !paused, readyForDisplay, !seeking, let item, player.currentItem === item else { return }
+        if !player.isMuted {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback, mode: .moviePlayback)
+            try? session.setActive(true)
+        }
+        player.play()
     }
 
     private func configure() {
@@ -578,7 +623,7 @@ private struct ReelPlayback: View {
                     return
                 }
                 readyForDisplay = true
-                if !paused { player.play() }
+                playIfReady()
             }
         }
     }

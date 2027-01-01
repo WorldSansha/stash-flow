@@ -122,11 +122,12 @@ struct DownloadsView: View {
             if downloads.restoring {
                 ProgressView("正在恢复下载…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if downloads.unavailable {
+            } else if let reason = downloads.unavailableReason {
                 VStack(spacing: 12) {
-                    Text("无法读取本机下载记录，请解锁设备后重试。")
+                    Text(reason).multilineTextAlignment(.center)
                     Button("重试") { downloads.restore() }
                 }
+                .padding()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if saved.isEmpty && transfers.isEmpty && interrupted.isEmpty {
                 VStack(spacing: 12) {
@@ -261,10 +262,18 @@ struct DownloadsView: View {
     }
 
     private func interruptedRow(_ video: OfflineVideo) -> some View {
-        HStack(spacing: 12) {
-            videoInfo(video)
+        let needsCheck = downloads.recoveryFailures.contains(video.id)
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                videoInfo(video)
+                if needsCheck {
+                    Text("本地文件暂时不可用").font(.caption).foregroundColor(SFTheme.gold)
+                }
+            }
             Spacer()
-            if current(video) {
+            if needsCheck {
+                Button("重新检查") { downloads.restore() }
+            } else if current(video) {
                 if retrying == video.id {
                     ProgressView()
                 } else {

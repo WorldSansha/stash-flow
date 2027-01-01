@@ -45,10 +45,10 @@ enum PlayerGestureMath {
         guard zoom > 1.02 else { return .zero }
         var rendered = viewport
         if fit, video.width > 0, video.height > 0 {
-            let scale = min(viewport.width / video.width, viewport.height / video.height)
-            rendered = CGSize(width: video.width * scale, height: video.height * scale)
+            let oriented = quarterTurn ? CGSize(width: video.height, height: video.width) : video
+            let scale = min(viewport.width / oriented.width, viewport.height / oriented.height)
+            rendered = CGSize(width: oriented.width * scale, height: oriented.height * scale)
         }
-        if quarterTurn { rendered = CGSize(width: rendered.height, height: rendered.width) }
         let dx = max(0, (rendered.width * zoom - viewport.width) / 2)
         let dy = max(0, (rendered.height * zoom - viewport.height) / 2)
         return CGSize(width: min(max(offset.width, -dx), dx), height: min(max(offset.height, -dy), dy))

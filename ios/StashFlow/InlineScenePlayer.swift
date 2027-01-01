@@ -104,13 +104,13 @@ struct InlineScenePlayer: View {
                 player.togglePlayPause(scene: scene, settings: settings)
                 scheduleAutoHide()
             } label: {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                Image(systemName: player.showsPause ? "pause.fill" : "play.fill")
                     .frame(width: 32, height: 40)
             }
-            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+            .accessibilityLabel(player.showsPause ? "暂停" : "播放")
             Text(formatTime(scrub ?? player.currentTime)).font(.caption.monospacedDigit())
             Slider(value: Binding(get: { scrub ?? player.currentTime }, set: { scrub = $0 }),
-                   in: 0...player.totalDuration, onEditingChanged: { dragging in
+                   in: 0...max(1, player.totalDuration), onEditingChanged: { dragging in
                 if dragging {
                     autoHideTask?.cancel()
                 } else if let position = scrub {

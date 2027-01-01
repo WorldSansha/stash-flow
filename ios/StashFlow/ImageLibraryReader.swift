@@ -232,16 +232,19 @@ private struct ImageLibraryMovie: View {
     @State private var player = AVPlayer()
     @State private var media: AVPlayerItem?
     @State private var source: URL?
+    @State private var mayAutoplay = true
+
+    private var canPlay: Bool { mediaAllowed && phase == .active }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let media {
-                VideoPlayer(player: player)
+                ImageMovieSurface(player: player)
                     .onReceive(media.publisher(for: \.status).receive(on: RunLoop.main)) { status in
                         guard status == .failed, player.currentItem === media else { return }
                         if let preview = settings.resolveStashMediaURL(item.paths.preview), preview != source {
-                            play(preview)
+                            load(preview)
                         } else {
                             player.replaceCurrentItem(with: nil)
                             self.media = nil
@@ -251,7 +254,7 @@ private struct ImageLibraryMovie: View {
                 Text("此视频暂时无法播放").foregroundColor(SFTheme.muted)
             }
         }
-        .overlay(alignment: .topLeading) {
+        .overlay(alignment: .top) {
             Button { dismiss() } label: {
                 Image(systemName: "xmark").frame(width: 44, height: 44)
                     .background(.ultraThinMaterial, in: Circle())
@@ -260,24 +263,58 @@ private struct ImageLibraryMovie: View {
             .padding(14)
         }
         .onAppear {
+            if !canPlay { mayAutoplay = false }
             if let url = settings.resolveStashMediaURL(item.paths.image) ?? settings.resolveStashMediaURL(item.paths.preview) {
-                play(url)
+                load(url)
             }
         }
-        .onChange(of: phase) { if $0 != .active { player.pause() } }
-        .onChange(of: mediaAllowed) { if !$0 { player.pause() } }
+        .onChange(of: canPlay) { if !$0 { interrupt() } }
+        .onStashAudioInterruption { interrupt() }
+        .onReceive(player.publisher(for: \.timeControlStatus).receive(on: RunLoop.main)) { status in
+            guard status != .paused else { return }
+            if !canPlay { interrupt() }
+            // A fallback can start automatically only during uninterrupted initial loading.
+            if status == .playing { mayAutoplay = false }
+        }
         .onDisappear {
-            player.pause()
+            interrupt()
             player.replaceCurrentItem(with: nil)
         }
     }
 
-    private func play(_ url: URL) {
+    private func interrupt() {
+        mayAutoplay = false
+        player.pause()
+    }
+
+    private func load(_ url: URL) {
         let video = settings.mediaItem(for: url)
+        player.pause()
         source = url
         media = video
         player.replaceCurrentItem(with: video)
-        if mediaAllowed && phase == .active { player.play() }
+        if canPlay && mayAutoplay { player.play() }
+    }
+}
+
+private struct ImageMovieSurface: UIViewControllerRepresentable {
+    let player: AVPlayer
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.showsPlaybackControls = true
+        controller.allowsPictureInPicturePlayback = false
+        controller.updatesNowPlayingInfoCenter = false
+        controller.player = player
+        return controller
+    }
+
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        if controller.player !== player { controller.player = player }
+    }
+
+    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: ()) {
+        controller.player = nil
     }
 }
 
