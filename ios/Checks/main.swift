@@ -239,9 +239,8 @@ precondition(!access.canPlay)
 access.protectedPlayer = false
 access.original = false
 precondition(!access.canPlay)
-access.foreground = true
-access.allowed = false
-precondition(!access.canPlay)
+precondition(!PlaybackAccess(foreground: true, allowed: false).canPlay)
+precondition(PlaybackAccess(foreground: true, allowed: true).canPlay)
 var intent = PlaybackIntent()
 intent.update(allowed: false)
 intent.play()

@@ -516,7 +516,7 @@ struct PlayerView: View {
     }
 
     private func gestureLayer(in size: CGSize) -> some View {
-        Group {
+        ZStack {
             if isLocked {
                 Color.clear.contentShape(Rectangle())
                     .onTapGesture { toggleControlsVisibility() }
