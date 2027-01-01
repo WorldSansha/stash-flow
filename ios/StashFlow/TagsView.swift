@@ -84,11 +84,11 @@ struct TagsView: View {
                                 }
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 12)
-                                .background(Color(white: 0.13))
+                                .background(SFTheme.surface)
                                 .cornerRadius(11)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 11)
-                                        .stroke(Color.white.opacity(0.07), lineWidth: 1)
+                                        .stroke(SFTheme.border, lineWidth: 1)
                                 )
                             }
                             .buttonStyle(.plain)
@@ -107,6 +107,7 @@ struct TagsView: View {
                             .padding(.vertical, 20)
                     }
                 }
+                .background(SFTheme.canvas)
                 .refreshable {
                     await reload()
                 }

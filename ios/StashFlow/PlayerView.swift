@@ -5,6 +5,40 @@ import MediaPlayer
 import SwiftUI
 import UIKit
 
+enum VideoAspectMode: String, CaseIterable, Identifiable {
+    case fit = "适应"
+    case fill = "铺满"
+    case stretch = "拉伸"
+
+    var id: String { rawValue }
+
+    var gravity: AVLayerVideoGravity {
+        switch self {
+        case .fit: return .resizeAspect
+        case .fill: return .resizeAspectFill
+        case .stretch: return .resize
+        }
+    }
+}
+
+enum SleepTimerOption: Int, CaseIterable, Identifiable {
+    case off = 0
+    case min15 = 15
+    case min30 = 30
+    case min60 = 60
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .off: return "关闭"
+        case .min15: return "15 分钟"
+        case .min30: return "30 分钟"
+        case .min60: return "60 分钟"
+        }
+    }
+}
+
 struct PlayerView: View {
     let initialScene: StashScene
     var initialStartTime: Double = 0
@@ -16,14 +50,29 @@ struct PlayerView: View {
 
     @StateObject private var vm = PlayerViewModel()
     @StateObject private var spriteManager = SpritePreviewManager()
+    @StateObject private var subtitleManager = SubtitleManager()
 
     @State private var currentScene: StashScene
     @State private var showControls: Bool = true
+    @State private var showSettingsDrawer: Bool = false
     @State private var isLocked: Bool = false
-    @State private var isAspectFill: Bool = false
+    @State private var aspectMode: VideoAspectMode = .fit
+    @State private var isMirrored: Bool = false
+    @State private var rotationDegrees: Int = 0
     @State private var playbackRate: Float = 1.0
+    @State private var seekStepSeconds: Double = 10
     @State private var isLongPressSpeedBoost: Bool = false
     @State private var hideControlsTask: Task<Void, Never>?
+
+    // A-B Loop & Loop / Auto-Next
+    @State private var loopStartA: Double? = nil
+    @State private var loopEndB: Double? = nil
+    @State private var loopSingleScene: Bool = false
+    @State private var autoPlayNext: Bool = false
+
+    // Sleep timer
+    @State private var sleepTimerOption: SleepTimerOption = .off
+    @State private var sleepTimerTask: Task<Void, Never>?
 
     // Gesture HUD state
     @State private var hudIcon: String?
@@ -37,7 +86,8 @@ struct PlayerView: View {
     @State private var showAddMarkerSheet: Bool = false
     @State private var markerTimestamp: Double = 0
 
-    private let rateOptions: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+    private let rateOptions: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
+    private let seekStepOptions: [Double] = [5, 10, 15, 30]
 
     private enum VerticalDragMode {
         case none, brightness, volume
@@ -70,6 +120,11 @@ struct PlayerView: View {
         return idx + 1 < playlist.count
     }
 
+    private var isABLoopActive: Bool {
+        guard let a = loopStartA, let b = loopEndB else { return false }
+        return b > a + 0.5
+    }
+
     var body: some View {
         GeometryReader { geo in
             ZStack {
@@ -77,9 +132,11 @@ struct PlayerView: View {
 
                 VideoSurfaceView(
                     player: vm.player,
-                    videoGravity: isAspectFill ? .resizeAspectFill : .resizeAspect,
+                    videoGravity: aspectMode.gravity,
                     allowsPiP: vm.mode == .original
                 )
+                .scaleEffect(x: isMirrored ? -1 : 1, y: 1)
+                .rotationEffect(.degrees(Double(rotationDegrees)))
                 .ignoresSafeArea()
 
                 // Hidden MPVolumeView for smooth programmatic system volume control
@@ -90,6 +147,24 @@ struct PlayerView: View {
 
                 // Gesture capture layer
                 gestureLayer(in: geo.size)
+
+                // Live Subtitle Overlay (works in BOTH Original & RIFE modes!)
+                if let subText = subtitleManager.activeText(at: vm.currentTime) {
+                    VStack {
+                        Spacer()
+                        Text(subText)
+                            .font(.system(size: subtitleManager.fontSize.pointSize, weight: .semibold))
+                            .foregroundColor(.white)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(Color.black.opacity(0.68))
+                            .cornerRadius(8)
+                            .padding(.horizontal, 40)
+                            .padding(.bottom, showControls ? 132 : 34)
+                    }
+                    .allowsHitTesting(false)
+                }
 
                 // Buffering / RIFE Startup Overlay
                 if vm.isBuffering || vm.isStartingGateway {
@@ -127,7 +202,7 @@ struct PlayerView: View {
                     .allowsHitTesting(false)
                 }
 
-                // Center Gesture HUD (Brightness / Volume / ±10s / O+1)
+                // Center Gesture HUD
                 if let icon = hudIcon, let text = hudText {
                     VStack(spacing: 10) {
                         Image(systemName: icon)
@@ -144,7 +219,7 @@ struct PlayerView: View {
                     }
                     .padding(.horizontal, 22)
                     .padding(.vertical, 16)
-                    .background(.black.opacity(0.72))
+                    .background(.black.opacity(0.75))
                     .cornerRadius(14)
                     .allowsHitTesting(false)
                 }
@@ -177,7 +252,7 @@ struct PlayerView: View {
                 }
 
                 // Controls Overlay (or Lock Button Only)
-                if showControls {
+                if showControls && !showSettingsDrawer {
                     if isLocked {
                         lockedOverlay
                             .transition(.opacity)
@@ -186,9 +261,47 @@ struct PlayerView: View {
                             .transition(.opacity)
                     }
                 }
+
+                // Right-Side Frosted Glass Settings Drawer
+                if showSettingsDrawer {
+                    Color.black.opacity(0.38)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            withAnimation(.easeInOut(duration: 0.22)) {
+                                showSettingsDrawer = false
+                            }
+                            scheduleAutoHide()
+                        }
+
+                    HStack {
+                        Spacer()
+                        settingsDrawer
+                            .frame(width: min(360, geo.size.width * 0.85))
+                            .transition(.move(edge: .trailing))
+                    }
+                }
             }
         }
         .statusBarHidden(true)
+        .onChange(of: vm.currentTime) { now in
+            // Enforce A-B Loop
+            if let a = loopStartA, let b = loopEndB, b > a + 0.5, !vm.isDraggingSlider {
+                if now >= b {
+                    vm.seek(to: a, scene: currentScene, settings: settings)
+                }
+            }
+        }
+        .onChange(of: vm.didReachEndTick) { _ in
+            if loopSingleScene {
+                vm.seek(to: 0, scene: currentScene, settings: settings)
+                vm.player.play()
+                if vm.mode == .original && abs(playbackRate - 1.0) > 0.01 {
+                    vm.player.rate = playbackRate
+                }
+            } else if autoPlayNext && hasNextScene {
+                switchToPlaylistOffset(1)
+            }
+        }
         .task {
             startScene(currentScene, startAt: initialStartTime, preferredMode: initialMode)
             scheduleAutoHide()
@@ -196,7 +309,9 @@ struct PlayerView: View {
         .onDisappear {
             hideControlsTask?.cancel()
             hudDismissTask?.cancel()
+            sleepTimerTask?.cancel()
             spriteManager.cancel()
+            subtitleManager.cancel()
             vm.cleanup(
                 gatewayBaseURL: settings.normalizedGatewayURL,
                 stashBaseURL: settings.normalizedStashURL,
@@ -209,28 +324,27 @@ struct PlayerView: View {
                 sceneId: currentScene.id,
                 seconds: markerTimestamp,
                 onCreated: { newMarker in
-                    var updated = currentScene
-                    var existing = updated.sceneMarkers ?? []
+                    var existing = currentScene.sceneMarkers ?? []
                     existing.append(newMarker)
-                    updated = StashScene(
-                        id: updated.id,
-                        title: updated.title,
-                        date: updated.date,
-                        details: updated.details,
-                        rating100: updated.rating100,
-                        oCounter: updated.oCounter,
-                        organized: updated.organized,
-                        playCount: updated.playCount,
-                        resumeTime: updated.resumeTime,
-                        createdAt: updated.createdAt,
-                        files: updated.files,
-                        paths: updated.paths,
-                        studio: updated.studio,
-                        performers: updated.performers,
-                        tags: updated.tags,
-                        sceneMarkers: existing
+                    currentScene = StashScene(
+                        id: currentScene.id,
+                        title: currentScene.title,
+                        date: currentScene.date,
+                        details: currentScene.details,
+                        rating100: currentScene.rating100,
+                        oCounter: currentScene.oCounter,
+                        organized: currentScene.organized,
+                        playCount: currentScene.playCount,
+                        resumeTime: currentScene.resumeTime,
+                        createdAt: currentScene.createdAt,
+                        files: currentScene.files,
+                        paths: currentScene.paths,
+                        studio: currentScene.studio,
+                        performers: currentScene.performers,
+                        tags: currentScene.tags,
+                        sceneMarkers: existing,
+                        captions: currentScene.captions
                     )
-                    currentScene = updated
                     showHUD(icon: "bookmark.fill", text: "已添加标记 \(formatTime(newMarker.seconds))")
                 }
             )
@@ -242,24 +356,22 @@ struct PlayerView: View {
 
     private func gestureLayer(in size: CGSize) -> some View {
         HStack(spacing: 0) {
-            // Left zone (double tap -10s)
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
                     guard !isLocked else { return }
-                    vm.jump(by: -10, scene: currentScene, settings: settings)
-                    showHUD(icon: "gobackward.10", text: "-10 秒")
+                    vm.jump(by: -seekStepSeconds, scene: currentScene, settings: settings)
+                    showHUD(icon: "gobackward", text: "-\(Int(seekStepSeconds)) 秒")
                 }
                 .onTapGesture(count: 1) {
                     toggleControlsVisibility()
                 }
 
-            // Center zone (single tap toggle)
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
                     guard !isLocked else { return }
-                    vm.togglePlayPause()
+                    vm.togglePlayPause(rate: vm.mode == .original ? playbackRate : 1.0)
                     showHUD(
                         icon: vm.isPlaying ? "pause.fill" : "play.fill",
                         text: vm.isPlaying ? "已暂停" : "继续播放"
@@ -269,13 +381,12 @@ struct PlayerView: View {
                     toggleControlsVisibility()
                 }
 
-            // Right zone (double tap +10s)
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
                     guard !isLocked else { return }
-                    vm.jump(by: 10, scene: currentScene, settings: settings)
-                    showHUD(icon: "goforward.10", text: "+10 秒")
+                    vm.jump(by: seekStepSeconds, scene: currentScene, settings: settings)
+                    showHUD(icon: "goforward", text: "+\(Int(seekStepSeconds)) 秒")
                 }
                 .onTapGesture(count: 1) {
                     toggleControlsVisibility()
@@ -285,7 +396,7 @@ struct PlayerView: View {
         .simultaneousGesture(
             DragGesture(minimumDistance: 24)
                 .onChanged { value in
-                    guard !isLocked, !vm.isDraggingSlider else { return }
+                    guard !isLocked, !vm.isDraggingSlider, !showSettingsDrawer else { return }
                     let dx = abs(value.translation.width)
                     let dy = abs(value.translation.height)
                     if dragMode == .none {
@@ -324,7 +435,7 @@ struct PlayerView: View {
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.45)
                 .onEnded { _ in
-                    guard !isLocked, vm.mode == .original, vm.isPlaying else { return }
+                    guard !isLocked, !showSettingsDrawer, vm.mode == .original, vm.isPlaying else { return }
                     isLongPressSpeedBoost = true
                     vm.player.rate = 2.0
                 }
@@ -367,7 +478,7 @@ struct PlayerView: View {
         }
     }
 
-    // MARK: - Controls Overlay
+    // MARK: - Main Controls Overlay
 
     private var controlsOverlay: some View {
         VStack {
@@ -420,7 +531,7 @@ struct PlayerView: View {
                     .clipShape(Capsule())
                 }
 
-                // Add Marker at current timestamp
+                // Add Marker
                 Button {
                     markerTimestamp = vm.currentTime
                     vm.player.pause()
@@ -448,13 +559,28 @@ struct PlayerView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 270)
+                .frame(maxWidth: 250)
+
+                // Settings Drawer Toggle
+                Button {
+                    hideControlsTask?.cancel()
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        showSettingsDrawer = true
+                    }
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 38, height: 38)
+                        .background(.black.opacity(0.55))
+                        .clipShape(Circle())
+                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 14)
             .padding(.bottom, 18)
             .background(
-                LinearGradient(colors: [.black.opacity(0.78), .clear], startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom)
                     .ignoresSafeArea(edges: .top)
             )
 
@@ -479,7 +605,7 @@ struct PlayerView: View {
                 }
 
                 if !vm.isStartingGateway {
-                    HStack(spacing: 34) {
+                    HStack(spacing: 32) {
                         if hasPreviousScene {
                             Button {
                                 switchToPlaylistOffset(-1)
@@ -491,11 +617,11 @@ struct PlayerView: View {
                         }
 
                         Button {
-                            vm.jump(by: -15, scene: currentScene, settings: settings)
+                            vm.jump(by: -seekStepSeconds, scene: currentScene, settings: settings)
                             scheduleAutoHide()
                         } label: {
-                            Image(systemName: "gobackward.15")
-                                .font(.system(size: 30))
+                            Image(systemName: "gobackward")
+                                .font(.system(size: 28))
                                 .foregroundColor(.white)
                         }
 
@@ -509,11 +635,11 @@ struct PlayerView: View {
                         }
 
                         Button {
-                            vm.jump(by: 15, scene: currentScene, settings: settings)
+                            vm.jump(by: seekStepSeconds, scene: currentScene, settings: settings)
                             scheduleAutoHide()
                         } label: {
-                            Image(systemName: "goforward.15")
-                                .font(.system(size: 30))
+                            Image(systemName: "goforward")
+                                .font(.system(size: 28))
                                 .foregroundColor(.white)
                         }
 
@@ -567,6 +693,26 @@ struct PlayerView: View {
                         .frame(width: 64, alignment: .leading)
 
                     ZStack {
+                        // A-B Loop Range Highlight
+                        if let a = loopStartA, vm.totalDuration > 1 {
+                            GeometryReader { sliderGeo in
+                                let startX = sliderGeo.size.width * min(max(a / vm.totalDuration, 0), 1)
+                                if let b = loopEndB, b > a {
+                                    let endX = sliderGeo.size.width * min(max(b / vm.totalDuration, 0), 1)
+                                    Capsule()
+                                        .fill(Color.cyan.opacity(0.75))
+                                        .frame(width: max(4, endX - startX), height: 6)
+                                        .position(x: (startX + endX) / 2, y: sliderGeo.size.height / 2)
+                                } else {
+                                    Circle()
+                                        .fill(Color.cyan)
+                                        .frame(width: 10, height: 10)
+                                        .position(x: startX, y: sliderGeo.size.height / 2)
+                                }
+                            }
+                            .allowsHitTesting(false)
+                        }
+
                         Slider(
                             value: Binding(
                                 get: { vm.isDraggingSlider ? vm.sliderTime : vm.currentTime },
@@ -611,60 +757,160 @@ struct PlayerView: View {
                 }
 
                 // Bottom Pro Controls Bar
-                HStack(spacing: 16) {
-                    // Aspect Fit / Fill
-                    Button {
-                        isAspectFill.toggle()
-                        showHUD(
-                            icon: isAspectFill ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left",
-                            text: isAspectFill ? "铺满屏幕" : "适应屏幕"
-                        )
-                        scheduleAutoHide()
-                    } label: {
-                        Label(isAspectFill ? "铺满" : "适应", systemImage: isAspectFill ? "rectangle.arrowtriangle.2.inward" : "rectangle.arrowtriangle.2.outward")
-                            .font(.caption.weight(.medium))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(.white.opacity(0.14))
-                            .clipShape(Capsule())
-                    }
-
-                    // Playback Speed (original mode)
-                    if vm.mode == .original {
-                        Menu {
-                            ForEach(rateOptions, id: \.self) { rate in
-                                Button {
-                                    playbackRate = rate
-                                    if vm.isPlaying {
-                                        vm.player.rate = rate
-                                    }
-                                    scheduleAutoHide()
-                                } label: {
-                                    if abs(playbackRate - rate) < 0.01 {
-                                        Label(String(format: "%.2gx", rate), systemImage: "checkmark")
-                                    } else {
-                                        Text(String(format: "%.2gx", rate))
-                                    }
-                                }
-                            }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        // Quick A-B Loop Button
+                        Button {
+                            handleQuickABTap()
+                            scheduleAutoHide()
                         } label: {
-                            Label(String(format: "%.2gx", playbackRate), systemImage: "gauge.medium")
-                                .font(.caption.weight(.medium))
-                                .foregroundColor(abs(playbackRate - 1.0) > 0.01 ? .cyan : .white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(.white.opacity(0.14))
+                            let labelText: String = {
+                                if let a = loopStartA, let b = loopEndB {
+                                    return "A-B \(formatTime(a))-\(formatTime(b))"
+                                } else if let a = loopStartA {
+                                    return "A \(formatTime(a)) · 点设B"
+                                }
+                                return "A-B 循环"
+                            }()
+                            Label(labelText, systemImage: "repeat")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(loopStartA != nil ? .black : .white)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(loopStartA != nil ? Color.cyan : Color.white.opacity(0.15))
                                 .clipShape(Capsule())
                         }
-                    }
 
-                    Spacer()
+                        // Quick Subtitle Menu (if tracks exist)
+                        if !subtitleManager.availableTracks.isEmpty {
+                            Menu {
+                                Button {
+                                    subtitleManager.selectTrack(nil, scene: currentScene, settings: settings)
+                                } label: {
+                                    if subtitleManager.selectedTrackId == nil {
+                                        Label("关闭字幕", systemImage: "checkmark")
+                                    } else {
+                                        Text("关闭字幕")
+                                    }
+                                }
+                                ForEach(subtitleManager.availableTracks) { track in
+                                    Button {
+                                        subtitleManager.selectTrack(track, scene: currentScene, settings: settings)
+                                    } label: {
+                                        if subtitleManager.selectedTrackId == track.id {
+                                            Label(track.displayLabel, systemImage: "checkmark")
+                                        } else {
+                                            Text(track.displayLabel)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Label(
+                                    subtitleManager.selectedTrackId == nil ? "字幕关" : "字幕开",
+                                    systemImage: subtitleManager.selectedTrackId == nil ? "captions.bubble" : "captions.bubble.fill"
+                                )
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(subtitleManager.selectedTrackId != nil ? .cyan : .white)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(.white.opacity(0.15))
+                                .clipShape(Capsule())
+                            }
+                        }
 
-                    if spriteManager.isReady {
-                        Text("雪碧图预览就绪")
-                            .font(.caption2)
-                            .foregroundColor(.white.opacity(0.55))
+                        // Aspect Mode Cycle
+                        Button {
+                            let all = VideoAspectMode.allCases
+                            if let idx = all.firstIndex(of: aspectMode) {
+                                aspectMode = all[(idx + 1) % all.count]
+                            }
+                            showHUD(icon: "aspectratio", text: "画面：\(aspectMode.rawValue)")
+                            scheduleAutoHide()
+                        } label: {
+                            Label(aspectMode.rawValue, systemImage: "aspectratio")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(.white.opacity(0.15))
+                                .clipShape(Capsule())
+                        }
+
+                        // Playback Speed (original mode)
+                        if vm.mode == .original {
+                            Menu {
+                                ForEach(rateOptions, id: \.self) { rate in
+                                    Button {
+                                        playbackRate = rate
+                                        if vm.isPlaying {
+                                            vm.player.rate = rate
+                                        }
+                                        scheduleAutoHide()
+                                    } label: {
+                                        if abs(playbackRate - rate) < 0.01 {
+                                            Label(String(format: "%.2gx", rate), systemImage: "checkmark")
+                                        } else {
+                                            Text(String(format: "%.2gx", rate))
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Label(String(format: "%.2gx", playbackRate), systemImage: "gauge.medium")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(abs(playbackRate - 1.0) > 0.01 ? .cyan : .white)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(.white.opacity(0.15))
+                                    .clipShape(Capsule())
+                            }
+
+                            // Frame step when paused
+                            if !vm.isPlaying {
+                                Button {
+                                    vm.player.currentItem?.step(byCount: -1)
+                                    scheduleAutoHide()
+                                } label: {
+                                    Label("-1帧", systemImage: "backward.frame")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(.white.opacity(0.15))
+                                        .clipShape(Capsule())
+                                }
+
+                                Button {
+                                    vm.player.currentItem?.step(byCount: 1)
+                                    scheduleAutoHide()
+                                } label: {
+                                    Label("+1帧", systemImage: "forward.frame")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(.white.opacity(0.15))
+                                        .clipShape(Capsule())
+                                }
+                            }
+                        }
+
+                        // Single Loop Toggle
+                        Button {
+                            loopSingleScene.toggle()
+                            showHUD(
+                                icon: "repeat.1",
+                                text: loopSingleScene ? "单集循环已开启" : "单集循环已关闭"
+                            )
+                            scheduleAutoHide()
+                        } label: {
+                            Label("单集循环", systemImage: "repeat.1")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(loopSingleScene ? .cyan : .white)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(.white.opacity(0.15))
+                                .clipShape(Capsule())
+                        }
                     }
                 }
             }
@@ -672,22 +918,255 @@ struct PlayerView: View {
             .padding(.top, 16)
             .padding(.bottom, 18)
             .background(
-                LinearGradient(colors: [.clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: [.clear, .black.opacity(0.86)], startPoint: .top, endPoint: .bottom)
                     .ignoresSafeArea(edges: .bottom)
             )
         }
     }
 
+    // MARK: - Right-Side Frosted Glass Settings Drawer
+
+    private var settingsDrawer: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("播放器设置")
+                    .font(.headline)
+                    .foregroundColor(.white)
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        showSettingsDrawer = false
+                    }
+                    scheduleAutoHide()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+
+            Divider().background(Color.white.opacity(0.12))
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    // 1. Subtitles Section
+                    drawerSection("字幕设置") {
+                        if subtitleManager.availableTracks.isEmpty {
+                            Text("该视频暂无外挂字幕轨道（支持 Stash .vtt / .srt 字幕）")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        } else {
+                            Picker("字幕轨道", selection: Binding(
+                                get: { subtitleManager.selectedTrackId ?? "" },
+                                set: { newId in
+                                    let track = subtitleManager.availableTracks.first(where: { $0.id == newId })
+                                    subtitleManager.selectTrack(track, scene: currentScene, settings: settings)
+                                }
+                            )) {
+                                Text("关闭").tag("")
+                                ForEach(subtitleManager.availableTracks) { t in
+                                    Text(t.displayLabel).tag(t.id)
+                                }
+                            }
+                            .pickerStyle(.menu)
+
+                            Picker("字幕大小", selection: $subtitleManager.fontSize) {
+                                ForEach(SubtitleFontSize.allCases) { sz in
+                                    Text(sz.rawValue).tag(sz)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+
+                            HStack {
+                                Text("字幕延迟")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                Spacer()
+                                Button("-0.5s") { subtitleManager.timeOffset -= 0.5 }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                Text(String(format: "%+.1fs", subtitleManager.timeOffset))
+                                    .font(.caption.monospacedDigit())
+                                    .frame(width: 48)
+                                Button("+0.5s") { subtitleManager.timeOffset += 0.5 }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                            }
+                        }
+                    }
+
+                    // 2. A-B Loop Section
+                    drawerSection("A-B 区间循环") {
+                        HStack(spacing: 8) {
+                            Button("设 A 点") {
+                                loopStartA = vm.currentTime
+                                if let b = loopEndB, b <= vm.currentTime { loopEndB = nil }
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.cyan)
+
+                            Button("设 B 点") {
+                                if let a = loopStartA, vm.currentTime > a + 0.5 {
+                                    loopEndB = vm.currentTime
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.cyan)
+                            .disabled(loopStartA == nil)
+
+                            Button("清除") {
+                                loopStartA = nil
+                                loopEndB = nil
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.orange)
+                            .disabled(loopStartA == nil && loopEndB == nil)
+                        }
+                        if let a = loopStartA {
+                            Text("A: \(formatTime(a))   B: \(loopEndB.map(formatTime) ?? "未设置")")
+                                .font(.caption.monospacedDigit())
+                                .foregroundColor(.cyan)
+                        }
+                    }
+
+                    // 3. Video Display Section
+                    drawerSection("画面显示") {
+                        Picker("画面比例", selection: $aspectMode) {
+                            ForEach(VideoAspectMode.allCases) { m in
+                                Text(m.rawValue).tag(m)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Toggle("水平镜像翻转", isOn: $isMirrored)
+                            .tint(.cyan)
+
+                        HStack {
+                            Text("画面旋转")
+                                .font(.subheadline)
+                            Spacer()
+                            Picker("旋转", selection: $rotationDegrees) {
+                                Text("0°").tag(0)
+                                Text("90°").tag(90)
+                                Text("180°").tag(180)
+                                Text("270°").tag(270)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 185)
+                        }
+                    }
+
+                    // 4. Playback & Timer Section
+                    drawerSection("播放与定时") {
+                        HStack {
+                            Text("快进/快退步长")
+                                .font(.subheadline)
+                            Spacer()
+                            Picker("步长", selection: $seekStepSeconds) {
+                                ForEach(seekStepOptions, id: \.self) { s in
+                                    Text("\(Int(s))s").tag(s)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 175)
+                        }
+
+                        Toggle("单集循环播放", isOn: $loopSingleScene)
+                            .tint(.cyan)
+
+                        if !playlist.isEmpty {
+                            Toggle("播完自动播放下一部", isOn: $autoPlayNext)
+                                .tint(.cyan)
+                        }
+
+                        HStack {
+                            Text("睡眠定时暂停")
+                                .font(.subheadline)
+                            Spacer()
+                            Picker("定时", selection: $sleepTimerOption) {
+                                ForEach(SleepTimerOption.allCases) { opt in
+                                    Text(opt.label).tag(opt)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .onChange(of: sleepTimerOption) { newOpt in
+                                configureSleepTimer(newOpt)
+                            }
+                        }
+                    }
+                }
+                .padding(18)
+            }
+        }
+        .background(.ultraThinMaterial)
+        .ignoresSafeArea(edges: .vertical)
+    }
+
+    private func drawerSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.caption.weight(.bold))
+                .foregroundColor(.cyan)
+                .textCase(.uppercase)
+            VStack(alignment: .leading, spacing: 10) {
+                content()
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.black.opacity(0.32))
+            .cornerRadius(12)
+        }
+    }
+
     // MARK: - Helpers
+
+    private func handleQuickABTap() {
+        if loopStartA == nil {
+            loopStartA = vm.currentTime
+            loopEndB = nil
+            showHUD(icon: "repeat", text: "已设 A 点 \(formatTime(vm.currentTime))")
+        } else if loopEndB == nil {
+            if let a = loopStartA, vm.currentTime > a + 0.5 {
+                loopEndB = vm.currentTime
+                showHUD(icon: "repeat", text: "A-B 循环已开启")
+            } else {
+                showHUD(icon: "exclamationmark.circle", text: "B 点需晚于 A 点")
+            }
+        } else {
+            loopStartA = nil
+            loopEndB = nil
+            showHUD(icon: "repeat", text: "A-B 循环已关闭")
+        }
+    }
+
+    private func configureSleepTimer(_ option: SleepTimerOption) {
+        sleepTimerTask?.cancel()
+        sleepTimerTask = nil
+        guard option != .off else { return }
+        let seconds = UInt64(option.rawValue) * 60 * 1_000_000_000
+        showHUD(icon: "moon.zzz.fill", text: "\(option.label)后自动暂停")
+        sleepTimerTask = Task {
+            try? await Task.sleep(nanoseconds: seconds)
+            guard !Task.isCancelled else { return }
+            vm.player.pause()
+            sleepTimerOption = .off
+            showHUD(icon: "moon.zzz.fill", text: "睡眠定时已暂停播放")
+        }
+    }
 
     private func startScene(_ scene: StashScene, startAt: Double, preferredMode: PlaybackMode?) {
         currentScene = scene
         playbackRate = 1.0
+        loopStartA = nil
+        loopEndB = nil
         spriteManager.load(
             vttURL: settings.resolveStashMediaURL(scene.paths.vtt),
             spriteURL: settings.resolveStashMediaURL(scene.paths.sprite),
             apiKey: settings.stashAPIKey
         )
+        subtitleManager.configure(for: scene, settings: settings)
         vm.startInitial(
             scene: scene,
             settings: settings,
@@ -755,7 +1234,7 @@ struct PlayerView: View {
         hideControlsTask?.cancel()
         hideControlsTask = Task {
             try? await Task.sleep(nanoseconds: 4_000_000_000)
-            guard !Task.isCancelled, !vm.isDraggingSlider else { return }
+            guard !Task.isCancelled, !vm.isDraggingSlider, !showSettingsDrawer else { return }
             withAnimation(.easeInOut(duration: 0.25)) {
                 showControls = false
             }
@@ -765,7 +1244,9 @@ struct PlayerView: View {
     private func dismissPlayer() {
         hideControlsTask?.cancel()
         hudDismissTask?.cancel()
+        sleepTimerTask?.cancel()
         spriteManager.cancel()
+        subtitleManager.cancel()
         vm.cleanup(
             gatewayBaseURL: settings.normalizedGatewayURL,
             stashBaseURL: settings.normalizedStashURL,
@@ -961,6 +1442,7 @@ private final class PlayerViewModel: ObservableObject {
     @Published var currentTime: Double = 0.0
     @Published var sliderTime: Double = 0.0
     @Published var isDraggingSlider: Bool = false
+    @Published var didReachEndTick: Int = 0
 
     private let gateway = RifeGatewayClient()
     private let stashAPI = StashAPI()
@@ -969,6 +1451,7 @@ private final class PlayerViewModel: ObservableObject {
     private var timeObserverToken: Any?
     private var statusCancellable: AnyCancellable?
     private var rateCancellable: AnyCancellable?
+    private var endObserver: NSObjectProtocol?
     private var activeTask: Task<Void, Never>?
     private var telemetryTask: Task<Void, Never>?
     private var sessionOpenedAt: Date = Date()
@@ -982,7 +1465,7 @@ private final class PlayerViewModel: ObservableObject {
 
     private func attachObservers() {
         if timeObserverToken == nil {
-            let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+            let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
             timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
                 guard let self else { return }
                 let sec = time.seconds
@@ -1034,7 +1517,7 @@ private final class PlayerViewModel: ObservableObject {
     }
 
     func seek(to target: Double, scene: StashScene, settings: AppSettings) {
-        let clamped = max(0.0, min(target, max(0.0, totalDuration - 1.0)))
+        let clamped = max(0.0, min(target, max(0.0, totalDuration - 0.5)))
         currentTime = clamped
         if mode == .original {
             let cm = CMTime(seconds: clamped, preferredTimescale: 600)
@@ -1062,6 +1545,7 @@ private final class PlayerViewModel: ObservableObject {
     private func startPlayback(mode: PlaybackMode, at startSec: Double, scene: StashScene, settings: AppSettings) {
         activeTask?.cancel()
         telemetryTask?.cancel()
+        removeEndObserver()
         errorMessage = nil
         telemetryLine = nil
 
@@ -1085,7 +1569,7 @@ private final class PlayerViewModel: ObservableObject {
                 }
                 streamStartOffset = 0.0
                 let item = AVPlayerItem(url: url)
-                observeItemErrors(item)
+                observeItem(item)
                 player.replaceCurrentItem(with: item)
                 if startSec > 0.5 {
                     await player.seek(to: CMTime(seconds: startSec, preferredTimescale: 600))
@@ -1133,7 +1617,7 @@ private final class PlayerViewModel: ObservableObject {
                 }
                 let item = AVPlayerItem(url: hlsURL)
                 item.preferredForwardBufferDuration = 4.0
-                observeItemErrors(item)
+                observeItem(item)
                 player.replaceCurrentItem(with: item)
                 player.play()
                 isStartingGateway = false
@@ -1154,7 +1638,7 @@ private final class PlayerViewModel: ObservableObject {
         }
     }
 
-    private func observeItemErrors(_ item: AVPlayerItem) {
+    private func observeItem(_ item: AVPlayerItem) {
         statusCancellable = item.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in
@@ -1164,6 +1648,23 @@ private final class PlayerViewModel: ObservableObject {
                     self.isStartingGateway = false
                 }
             }
+        removeEndObserver()
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.didReachEndTick += 1
+            }
+        }
+    }
+
+    private func removeEndObserver() {
+        if let obs = endObserver {
+            NotificationCenter.default.removeObserver(obs)
+            endObserver = nil
+        }
     }
 
     private func startTelemetryLoop(sessionId: String, gatewayURL: String, outRes: String, outFps: Double) {
@@ -1201,6 +1702,7 @@ private final class PlayerViewModel: ObservableObject {
         statusCancellable?.cancel()
         rateCancellable?.cancel()
         rateCancellable = nil
+        removeEndObserver()
         if let token = timeObserverToken {
             player.removeTimeObserver(token)
             timeObserverToken = nil

@@ -74,13 +74,14 @@ struct PerformersView: View {
                         }
                     }
                     .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 14)
 
                     if isLoadingMore {
                         ProgressView()
                             .padding(.vertical, 20)
                     }
                 }
+                .background(SFTheme.canvas)
                 .refreshable {
                     await reload()
                 }
@@ -208,26 +209,25 @@ private struct PerformerCardView: View {
     let apiKey: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ZStack {
-                Rectangle()
-                    .fill(Color(white: 0.14))
-
-                CachedAsyncImage(url: imageURL, apiKey: apiKey, contentMode: .fill) {
-                    Image(systemName: "person.fill")
-                        .font(.system(size: 36))
-                        .foregroundColor(.secondary.opacity(0.6))
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            BoundedAsyncImage(
+                url: imageURL,
+                apiKey: apiKey,
+                aspectRatio: 2 / 3,
+                contentMode: .fill,
+                alignment: .top
+            ) {
+                Image(systemName: "person.fill")
+                    .font(.system(size: 36))
+                    .foregroundColor(.secondary.opacity(0.55))
             }
-            .aspectRatio(2 / 3, contentMode: .fit)
-            .clipped()
             .overlay(alignment: .topTrailing) {
                 if performer.favorite {
                     Image(systemName: "heart.fill")
                         .font(.caption)
                         .foregroundColor(.pink)
                         .padding(6)
-                        .background(.black.opacity(0.65))
+                        .background(.black.opacity(0.68))
                         .clipShape(Circle())
                         .padding(8)
                 }
@@ -235,31 +235,48 @@ private struct PerformerCardView: View {
             .overlay(alignment: .bottomTrailing) {
                 Text("\(performer.sceneCount) 部")
                     .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(.black.opacity(0.76))
                     .foregroundColor(.white)
                     .clipShape(Capsule())
                     .padding(8)
             }
-            .cornerRadius(12)
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
-            )
 
-            Text(performer.name)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-                .foregroundColor(.primary)
-
-            if let country = performer.country, !country.isEmpty {
-                Text(country)
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(performer.name)
+                    .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
+                    .foregroundColor(.primary)
+
+                HStack(spacing: 6) {
+                    if let country = performer.country, !country.isEmpty {
+                        Text(country)
+                    } else {
+                        Text("演员")
+                    }
+                    if let r = performer.rating100, r > 0 {
+                        Spacer(minLength: 2)
+                        HStack(spacing: 2) {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 9))
+                                .foregroundColor(.yellow)
+                            Text(String(format: "%.1f", Double(r) / 20.0))
+                        }
+                    }
+                }
+                .font(.caption2)
+                .foregroundColor(.secondary)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
         }
+        .background(SFTheme.surface)
+        .cornerRadius(13)
+        .overlay(
+            RoundedRectangle(cornerRadius: 13)
+                .stroke(SFTheme.border, lineWidth: 1)
+        )
         .contentShape(Rectangle())
     }
 }
@@ -295,23 +312,26 @@ struct PerformerDetailView: View {
     }
 
     private var performerHeader: some View {
-        HStack(alignment: .top, spacing: 16) {
-            ZStack {
-                Rectangle()
-                    .fill(Color(white: 0.14))
-                CachedAsyncImage(
-                    url: settings.resolveStashMediaURL(performer.imagePath),
-                    apiKey: settings.stashAPIKey,
-                    contentMode: .fill
-                ) {
-                    Image(systemName: "person.fill")
-                        .font(.largeTitle)
-                        .foregroundColor(.secondary)
+        HStack(alignment: .top, spacing: 18) {
+            SFTheme.surfaceElevated
+                .frame(width: 108, height: 152)
+                .overlay(alignment: .top) {
+                    CachedAsyncImage(
+                        url: settings.resolveStashMediaURL(performer.imagePath),
+                        apiKey: settings.stashAPIKey,
+                        contentMode: .fill
+                    ) {
+                        Image(systemName: "person.fill")
+                            .font(.largeTitle)
+                            .foregroundColor(.secondary)
+                    }
                 }
-            }
-            .frame(width: 96, height: 136)
-            .clipped()
-            .cornerRadius(12)
+                .clipped()
+                .cornerRadius(12)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(SFTheme.border, lineWidth: 1)
+                )
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {

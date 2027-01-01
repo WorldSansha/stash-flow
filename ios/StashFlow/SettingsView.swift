@@ -122,7 +122,7 @@ struct SettingsView: View {
                 HStack {
                     Text("版本")
                     Spacer()
-                    Text("1.2.0 (iPadOS 16+)")
+                    Text("1.3.0 (iPadOS 16+)")
                         .foregroundColor(.secondary)
                 }
             }

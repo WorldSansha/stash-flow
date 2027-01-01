@@ -127,6 +127,7 @@ struct LibraryView: View {
                         }
                     }
                 }
+                .background(SFTheme.canvas)
                 .refreshable {
                     await reload()
                 }
@@ -643,19 +644,17 @@ struct SceneCardView: View {
     let onQuickPlay: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ZStack {
-                Rectangle()
-                    .fill(Color(white: 0.14))
-
-                CachedAsyncImage(url: thumbnailURL, apiKey: apiKey, contentMode: .fill) {
-                    Image(systemName: "film")
-                        .font(.title2)
-                        .foregroundColor(.secondary.opacity(0.6))
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            BoundedAsyncImage(
+                url: thumbnailURL,
+                apiKey: apiKey,
+                aspectRatio: 16 / 9,
+                contentMode: .fill
+            ) {
+                Image(systemName: "film")
+                    .font(.title2)
+                    .foregroundColor(.secondary.opacity(0.55))
             }
-            .aspectRatio(16 / 9, contentMode: .fit)
-            .clipped()
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 5) {
                     if let star = scene.starRating {
@@ -700,7 +699,7 @@ struct SceneCardView: View {
                     Image(systemName: "play.fill")
                         .font(.caption2)
                         .foregroundColor(.white)
-                        .frame(width: 28, height: 28)
+                        .frame(width: 30, height: 30)
                         .background(.black.opacity(0.72))
                         .clipShape(Circle())
                         .overlay(
@@ -736,40 +735,50 @@ struct SceneCardView: View {
                     .frame(height: 3)
                 }
             }
-            .cornerRadius(11)
-            .overlay(
-                RoundedRectangle(cornerRadius: 11)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
-            )
 
-            Text(scene.displayTitle)
-                .font(.subheadline.weight(.medium))
-                .lineLimit(2)
-                .foregroundColor(.primary)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(scene.displayTitle)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .foregroundColor(.primary)
 
-            HStack(spacing: 8) {
-                if let studio = scene.studio?.name, !studio.isEmpty {
-                    Text(studio)
-                        .lineLimit(1)
-                } else if let firstPerf = scene.performers?.first?.name, !firstPerf.isEmpty {
-                    Text(firstPerf)
-                        .lineLimit(1)
+                HStack(spacing: 8) {
+                    if let studio = scene.studio?.name, !studio.isEmpty {
+                        Text(studio)
+                            .lineLimit(1)
+                    } else if let firstPerf = scene.performers?.first?.name, !firstPerf.isEmpty {
+                        Text(firstPerf)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if let captions = scene.captions, !captions.isEmpty {
+                        Image(systemName: "captions.bubble.fill")
+                            .foregroundColor(.cyan.opacity(0.85))
+                    }
+                    if let plays = scene.playCount, plays > 0 {
+                        Label("\(plays)", systemImage: "play.circle")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    if let o = scene.oCounter, o > 0 {
+                        Label("\(o)", systemImage: "flame.fill")
+                            .foregroundColor(.orange.opacity(0.9))
+                    }
                 }
-
-                Spacer(minLength: 4)
-
-                if let plays = scene.playCount, plays > 0 {
-                    Label("\(plays)", systemImage: "play.circle")
-                        .labelStyle(.titleAndIcon)
-                }
-                if let o = scene.oCounter, o > 0 {
-                    Label("\(o)", systemImage: "flame.fill")
-                        .foregroundColor(.orange.opacity(0.9))
-                }
+                .font(.caption2)
+                .foregroundColor(.secondary)
             }
-            .font(.caption2)
-            .foregroundColor(.secondary)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 10)
         }
+        .background(SFTheme.surface)
+        .cornerRadius(13)
+        .overlay(
+            RoundedRectangle(cornerRadius: 13)
+                .stroke(SFTheme.border, lineWidth: 1)
+        )
         .contentShape(Rectangle())
     }
 }

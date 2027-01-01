@@ -113,3 +113,39 @@ struct CachedAsyncImage<Placeholder: View>: View {
         }
     }
 }
+
+/// Strictly bounded image container that prevents irregular aspect-ratio images
+/// (ultra-wide banners or tall portraits) from breaking card grid geometry.
+struct BoundedAsyncImage<Placeholder: View>: View {
+    let url: URL?
+    let apiKey: String
+    let aspectRatio: CGFloat
+    let contentMode: ContentMode
+    let alignment: Alignment
+    let placeholder: () -> Placeholder
+
+    init(
+        url: URL?,
+        apiKey: String = "",
+        aspectRatio: CGFloat,
+        contentMode: ContentMode = .fill,
+        alignment: Alignment = .center,
+        @ViewBuilder placeholder: @escaping () -> Placeholder
+    ) {
+        self.url = url
+        self.apiKey = apiKey
+        self.aspectRatio = aspectRatio
+        self.contentMode = contentMode
+        self.alignment = alignment
+        self.placeholder = placeholder
+    }
+
+    var body: some View {
+        SFTheme.surfaceElevated
+            .aspectRatio(aspectRatio, contentMode: .fit)
+            .overlay(alignment: alignment) {
+                CachedAsyncImage(url: url, apiKey: apiKey, contentMode: contentMode, placeholder: placeholder)
+            }
+            .clipped()
+    }
+}

@@ -140,6 +140,11 @@ final class StashAPI {
         preview
         vtt
         sprite
+        caption
+      }
+      captions {
+        language_code
+        caption_type
       }
       studio {
         id

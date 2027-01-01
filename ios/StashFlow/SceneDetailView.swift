@@ -3,6 +3,7 @@ import UIKit
 
 struct SceneDetailView: View {
     @EnvironmentObject private var settings: AppSettings
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State var scene: StashScene
     @State private var launchRequest: PlaybackLaunchRequest?
@@ -15,9 +16,30 @@ struct SceneDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                heroSection
-                titleAndActionsSection
+            VStack(alignment: .leading, spacing: 22) {
+                if sizeClass == .regular {
+                    HStack(alignment: .top, spacing: 22) {
+                        heroBanner
+                            .frame(maxWidth: 520)
+                        VStack(alignment: .leading, spacing: 14) {
+                            titleAndActionsSection
+                            playLaunchBar
+                        }
+                    }
+                    .padding(18)
+                    .background(SFTheme.surface)
+                    .cornerRadius(16)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16)
+                            .stroke(SFTheme.border, lineWidth: 1)
+                    )
+                } else {
+                    VStack(spacing: 12) {
+                        heroBanner
+                        playLaunchBar
+                    }
+                    titleAndActionsSection
+                }
                 if let performers = scene.performers, !performers.isEmpty {
                     performersSection(performers)
                 }
@@ -34,6 +56,7 @@ struct SceneDetailView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
         }
+        .background(SFTheme.canvas)
         .navigationTitle("视频详情")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -62,82 +85,78 @@ struct SceneDetailView: View {
 
     // MARK: - Hero Banner & Play Actions
 
-    private var heroSection: some View {
-        VStack(spacing: 12) {
-            ZStack {
-                Rectangle()
-                    .fill(Color(white: 0.12))
-
-                CachedAsyncImage(
-                    url: settings.resolveStashMediaURL(scene.paths.screenshot),
-                    apiKey: settings.stashAPIKey,
-                    contentMode: .fill
-                ) {
-                    Image(systemName: "film")
-                        .font(.largeTitle)
-                        .foregroundColor(.secondary)
-                }
-
-                LinearGradient(
-                    colors: [.clear, .black.opacity(0.65)],
-                    startPoint: .center,
-                    endPoint: .bottom
-                )
-
-                Button {
-                    let start = scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0
-                    launchRequest = PlaybackLaunchRequest(scene: scene, startAt: start, preferredMode: nil)
-                } label: {
-                    Image(systemName: "play.circle.fill")
-                        .font(.system(size: 64))
-                        .foregroundColor(.white)
-                        .shadow(color: .black.opacity(0.6), radius: 10)
-                }
+    private var heroBanner: some View {
+        BoundedAsyncImage(
+            url: settings.resolveStashMediaURL(scene.paths.screenshot),
+            apiKey: settings.stashAPIKey,
+            aspectRatio: 16 / 9,
+            contentMode: .fill
+        ) {
+            Image(systemName: "film")
+                .font(.largeTitle)
+                .foregroundColor(.secondary)
+        }
+        .overlay {
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.65)],
+                startPoint: .center,
+                endPoint: .bottom
+            )
+        }
+        .overlay {
+            Button {
+                let start = scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0
+                launchRequest = PlaybackLaunchRequest(scene: scene, startAt: start, preferredMode: nil)
+            } label: {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 62))
+                    .foregroundColor(.white)
+                    .shadow(color: .black.opacity(0.65), radius: 10)
             }
-            .aspectRatio(16 / 9, contentMode: .fit)
-            .frame(maxHeight: 420)
-            .clipped()
-            .overlay(alignment: .topTrailing) {
-                if let badge = scene.specBadge {
-                    Text(badge)
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.black.opacity(0.75))
-                        .foregroundColor(.white)
-                        .clipShape(Capsule())
-                        .padding(12)
-                }
+        }
+        .overlay(alignment: .topTrailing) {
+            if let badge = scene.specBadge {
+                Text(badge)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.black.opacity(0.75))
+                    .foregroundColor(.white)
+                    .clipShape(Capsule())
+                    .padding(12)
             }
-            .overlay(alignment: .bottomTrailing) {
-                if scene.durationSeconds > 0 {
-                    Text(scene.formattedDuration)
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.black.opacity(0.8))
-                        .foregroundColor(.white)
-                        .cornerRadius(6)
-                        .padding(12)
-                }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if scene.durationSeconds > 0 {
+                Text(scene.formattedDuration)
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.black.opacity(0.8))
+                    .foregroundColor(.white)
+                    .cornerRadius(6)
+                    .padding(12)
             }
-            .overlay(alignment: .bottom) {
-                if let progress = scene.resumeProgress {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Rectangle().fill(Color.white.opacity(0.25))
-                            Rectangle()
-                                .fill(Color.cyan)
-                                .frame(width: geo.size.width * progress)
-                        }
+        }
+        .overlay(alignment: .bottom) {
+            if let progress = scene.resumeProgress {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(Color.white.opacity(0.25))
+                        Rectangle()
+                            .fill(Color.cyan)
+                            .frame(width: geo.size.width * progress)
                     }
-                    .frame(height: 4)
                 }
+                .frame(height: 4)
             }
-            .cornerRadius(14)
+        }
+        .cornerRadius(14)
+    }
 
-            // Play Mode Launch Bar
-            HStack(spacing: 10) {
+    private var playLaunchBar: some View {
+        // Play Mode Launch Bar
+        HStack(spacing: 10) {
                 if let resume = scene.resumeTime, scene.resumeProgress != nil {
                     Button {
                         launchRequest = PlaybackLaunchRequest(scene: scene, startAt: resume, preferredMode: nil)
@@ -190,7 +209,6 @@ struct SceneDetailView: View {
                 .buttonStyle(.bordered)
                 .tint(.purple)
             }
-        }
     }
 
     // MARK: - Title, Studio, Rating, O-Counter, Organized

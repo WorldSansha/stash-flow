@@ -221,12 +221,30 @@ struct StashFile: Codable, Hashable {
     }
 }
 
+struct StashCaption: Codable, Hashable, Identifiable {
+    let languageCode: String
+    let captionType: String
+
+    var id: String { "\(languageCode)_\(captionType)" }
+
+    enum CodingKeys: String, CodingKey {
+        case languageCode = "language_code"
+        case captionType = "caption_type"
+    }
+
+    var displayLabel: String {
+        let lang = Locale.current.localizedString(forLanguageCode: languageCode) ?? languageCode.uppercased()
+        return "\(lang) (\(captionType.uppercased()))"
+    }
+}
+
 struct StashPaths: Codable, Hashable {
     let screenshot: String?
     let stream: String?
     let preview: String?
     let vtt: String?
     let sprite: String?
+    let caption: String?
 }
 
 struct StashNamedEntity: Codable, Hashable, Identifiable {
@@ -302,6 +320,7 @@ struct StashScene: Codable, Identifiable, Hashable {
     let performers: [StashPerformerSummary]?
     var tags: [StashNamedEntity]?
     let sceneMarkers: [StashSceneMarker]?
+    let captions: [StashCaption]?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -320,6 +339,7 @@ struct StashScene: Codable, Identifiable, Hashable {
         case performers
         case tags
         case sceneMarkers = "scene_markers"
+        case captions
     }
 
     var primaryFile: StashFile? { files.first }

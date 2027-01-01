@@ -88,6 +88,7 @@ struct StudiosView: View {
                             .padding(.vertical, 20)
                     }
                 }
+                .background(SFTheme.canvas)
                 .refreshable {
                     await reload()
                 }
@@ -215,52 +216,53 @@ private struct StudioCardView: View {
     let apiKey: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ZStack {
-                Rectangle()
-                    .fill(Color(white: 0.14))
-
-                CachedAsyncImage(url: imageURL, apiKey: apiKey, contentMode: .fit) {
-                    Image(systemName: "building.2.fill")
-                        .font(.title)
-                        .foregroundColor(.secondary.opacity(0.6))
+        VStack(alignment: .leading, spacing: 0) {
+            SFTheme.surfaceElevated
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay {
+                    CachedAsyncImage(url: imageURL, apiKey: apiKey, contentMode: .fit) {
+                        Image(systemName: "building.2.fill")
+                            .font(.title)
+                            .foregroundColor(.secondary.opacity(0.6))
+                    }
+                    .padding(14)
                 }
-                .padding(10)
-            }
-            .aspectRatio(16 / 9, contentMode: .fit)
-            .clipped()
-            .overlay(alignment: .topTrailing) {
-                if studio.favorite {
-                    Image(systemName: "heart.fill")
-                        .font(.caption)
-                        .foregroundColor(.pink)
-                        .padding(6)
-                        .background(.black.opacity(0.65))
-                        .clipShape(Circle())
+                .clipped()
+                .overlay(alignment: .topTrailing) {
+                    if studio.favorite {
+                        Image(systemName: "heart.fill")
+                            .font(.caption)
+                            .foregroundColor(.pink)
+                            .padding(6)
+                            .background(.black.opacity(0.65))
+                            .clipShape(Circle())
+                            .padding(8)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    Text("\(studio.sceneCount) 部")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(.black.opacity(0.76))
+                        .foregroundColor(.white)
+                        .clipShape(Capsule())
                         .padding(8)
                 }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                Text("\(studio.sceneCount) 部")
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.black.opacity(0.76))
-                    .foregroundColor(.white)
-                    .clipShape(Capsule())
-                    .padding(8)
-            }
-            .cornerRadius(12)
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
-            )
 
             Text(studio.name)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
                 .foregroundColor(.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
         }
+        .background(SFTheme.surface)
+        .cornerRadius(13)
+        .overlay(
+            RoundedRectangle(cornerRadius: 13)
+                .stroke(SFTheme.border, lineWidth: 1)
+        )
         .contentShape(Rectangle())
     }
 }
