@@ -42,18 +42,46 @@ enum EnhanceMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum InterpEngine: String, CaseIterable, Identifiable {
+    case rife = "rife"
+    case nvfgLow = "nvfg_low"
+    case nvfgMed = "nvfg_med"
+    case nvfgHigh = "nvfg_high"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .rife: return "RIFE 4.22"
+        case .nvfgLow: return "NV 流畅"
+        case .nvfgMed: return "NV 均衡"
+        case .nvfgHigh: return "NV 极致"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .rife: return "RIFE"
+        case .nvfgLow: return "NV-Low"
+        case .nvfgMed: return "NV-Med"
+        case .nvfgHigh: return "NV-High"
+        }
+    }
+}
+
 struct PlaybackEffects: Equatable {
     var interpolation: PlaybackMode
     var enhancement: EnhanceMode
+    var engine: InterpEngine = .rife
 
-    static let direct = PlaybackEffects(interpolation: .original, enhancement: .off)
-    var usesGateway: Bool { self != .direct }
+    static let direct = PlaybackEffects(interpolation: .original, enhancement: .off, engine: .rife)
+    var usesGateway: Bool { interpolation != .original || enhancement != .off }
 
     var title: String {
         if interpolation == .original {
             return enhancement == .off ? "原画直连" : "RTX \(enhancement.title)"
         }
-        return "RIFE \(interpolation.title)" + (enhancement == .off ? "" : " · RTX")
+        return "\(engine.shortLabel) \(interpolation.title)" + (enhancement == .off ? "" : " · RTX")
     }
 }
 

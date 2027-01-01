@@ -1,1 +1,1 @@
-# RIFE model package (Practical-RIFE v4.25-lite, MIT License)
+"""StashFlow uses RIFE 4.22 Lite for all interpolation sessions."""

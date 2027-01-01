@@ -54,18 +54,17 @@ class IFBlock(nn.Module):
         )
 
     def forward(self, x, flow=None, scale=1):
-        x = F.interpolate(x, scale_factor=1.0 / scale, mode="bilinear", align_corners=False)
+        if scale != 1:
+            x = F.interpolate(x, scale_factor=1.0 / scale, mode="bilinear", align_corners=False)
         if flow is not None:
-            flow = (
-                F.interpolate(flow, scale_factor=1.0 / scale, mode="bilinear", align_corners=False)
-                * 1.0
-                / scale
-            )
+            if scale != 1:
+                flow = F.interpolate(flow, scale_factor=1.0 / scale, mode="bilinear", align_corners=False) / scale
             x = torch.cat((x, flow), 1)
         feat = self.conv0(x)
         feat = self.convblock(feat)
         tmp = self.lastconv(feat)
-        tmp = F.interpolate(tmp, scale_factor=scale, mode="bilinear", align_corners=False)
+        if scale != 1:
+            tmp = F.interpolate(tmp, scale_factor=scale, mode="bilinear", align_corners=False)
         flow = tmp[:, :4] * scale
         mask = tmp[:, 4:5]
         return flow, mask
@@ -81,7 +80,7 @@ class IFNet(nn.Module):
         self.block2 = IFBlock(8 + 4, c=96)
         self.block3 = IFBlock(8 + 4, c=64)
 
-    def forward(self, x, timestep=0.5, scale_list=None):
+    def forward(self, x, timestep=0.5, scale_list=None, *, final_only=False):
         if scale_list is None:
             scale_list = [8, 4, 2, 1]
         channel = x.shape[1] // 2
@@ -100,7 +99,6 @@ class IFNet(nn.Module):
 
         flow_list = []
         merged = []
-        mask_list = []
         warped_img0 = img0
         warped_img1 = img1
         flow = None
@@ -121,12 +119,17 @@ class IFNet(nn.Module):
                 )
                 flow = flow + f0
                 mask = mask + m0
-            mask_list.append(mask)
-            flow_list.append(flow)
+                del f0, m0
+            if not final_only:
+                flow_list.append(flow)
             warped_img0 = warp(img0, flow[:, :2])
             warped_img1 = warp(img1, flow[:, 2:4])
-            merged.append((warped_img0, warped_img1))
+            if not final_only:
+                merged.append((warped_img0, warped_img1))
 
-        mask_out = torch.sigmoid(mask_list[3])
-        merged[3] = merged[3][0] * mask_out + merged[3][1] * (1 - mask_out)
+        mask_out = torch.sigmoid(mask)
+        result = warped_img0 * mask_out + warped_img1 * (1 - mask_out)
+        if final_only:
+            return result
+        merged[3] = result
         return flow_list, mask_out, merged

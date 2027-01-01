@@ -393,25 +393,27 @@ struct PlayerView: View {
                 }
 
                 // Controls Overlay (or Lock Button Only)
-                if !expanded, let presentation, vm.errorMessage == nil {
+                if !expanded, let presentation {
                     InlinePlayerControls(
                         player: vm, scene: currentScene, rate: playbackRate,
-                        showBar: showControls, info: playbackInfo, progress: progressControls,
+                        showBar: showControls || vm.errorMessage != nil, info: playbackInfo, progress: progressControls,
                         scheduleAutoHide: scheduleAutoHide, openSettings: openPlayerSettings,
                         expand: { expanded = true }, close: dismissPlayer,
                         capture: isOfflineMode ? nil : presentation.capture, isMuted: $isMuted
                     )
-                } else if expanded && showControls && !showSettingsDrawer && !showQueueDrawer && vm.errorMessage == nil {
+                } else if expanded && (showControls || vm.errorMessage != nil) && !showSettingsDrawer && !showQueueDrawer {
                     if isLocked {
                         lockedOverlay
                             .transition(.opacity)
                     } else {
                         controlsOverlay(width: geo.size.width)
                             .transition(.opacity)
-                        transport(width: geo.size.width)
-                            .offset(x: (geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading) / 2,
-                                    y: (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
-                            .transition(.opacity)
+                        if vm.errorMessage == nil {
+                            transport(width: geo.size.width)
+                                .offset(x: (geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading) / 2,
+                                        y: (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
+                                .transition(.opacity)
+                        }
                     }
                 }
 
@@ -546,7 +548,8 @@ struct PlayerView: View {
             } else {
                 let effects = PlaybackEffects(
                     interpolation: initialMode ?? settings.defaultPlaybackMode,
-                    enhancement: initialMode == .original ? .off : settings.rifeEnhanceMode
+                    enhancement: initialMode == .original ? .off : settings.rifeEnhanceMode,
+                    engine: settings.interpEngine
                 )
                 startScene(currentScene, startAt: initialStartTime, effects: effects)
             }
@@ -1540,13 +1543,36 @@ struct PlayerView: View {
             }
         )
         return drawerSection("播放画质") {
-            Text("RIFE 补帧").font(.subheadline.weight(.medium))
-            Picker("RIFE 补帧", selection: selection.interpolation) {
+            Text("补帧倍率").font(.subheadline.weight(.medium))
+            Picker("补帧倍率", selection: selection.interpolation) {
                 ForEach(PlaybackMode.allCases) { mode in
                     Text(mode.title).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
+
+            if vm.effects.interpolation != .original {
+                Text("补帧引擎").font(.subheadline.weight(.medium))
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                    ForEach(InterpEngine.allCases) { eng in
+                        let selected = vm.effects.engine == eng
+                        Button {
+                            selection.engine.wrappedValue = eng
+                        } label: {
+                            Text(eng.title)
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                                .frame(maxWidth: .infinity, minHeight: 38)
+                                .foregroundColor(selected ? settings.accentInkColor : SFTheme.ink)
+                                .background(selected ? settings.accentColor : Color.white.opacity(0.09),
+                                            in: RoundedRectangle(cornerRadius: 9))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("player.engine.\(eng.id)")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+            }
 
             Divider()
             Text("RTX 画质增强").font(.subheadline.weight(.medium))
@@ -2463,6 +2489,7 @@ final class PlayerViewModel: ObservableObject {
         effects = next
         settings.defaultPlaybackMode = next.interpolation
         settings.rifeEnhanceMode = next.enhancement
+        settings.interpEngine = next.engine
         startPlayback(at: currentTime, scene: scene, settings: settings, keepLastFrame: true, showStartBanner: true)
     }
 
@@ -2594,6 +2621,7 @@ final class PlayerViewModel: ObservableObject {
         let height = settings.rifeMaxHeight
         let bitrate = settings.rifeBitrateMbps
         let enhance = selection.enhancement.rawValue
+        let interpEngine = selection.engine.rawValue
         activeTask = Task { [weak self] in
             await previousStart?.value
             guard !Task.isCancelled, self != nil else { return }
@@ -2605,7 +2633,8 @@ final class PlayerViewModel: ObservableObject {
                     try await gateway.startSession(
                         baseURL: gatewayURL, sceneId: scene.id, streamUrl: rawStream,
                         startSec: startSec, multiplier: selection.interpolation.multiplier,
-                        maxHeight: height, bitrateMbps: bitrate, enhance: enhance
+                        maxHeight: height, bitrateMbps: bitrate, enhance: enhance,
+                        interpEngine: interpEngine
                     )
                 }
                 let res = try await request.value
@@ -2736,7 +2765,7 @@ final class PlayerViewModel: ObservableObject {
 
     private func outputSummary(height: Int, fps: Double, label: String?) -> String {
         var parts = ["\(height)p", String(format: "%.0f fps", fps)]
-        if effects.interpolation != .original { parts.append("RIFE \(effects.interpolation.title)") }
+        if effects.interpolation != .original { parts.append("\(effects.engine.shortLabel) \(effects.interpolation.title)") }
         // A gateway can deliver interpolated frames without the requested RTX effect.
         if let label, !label.isEmpty { parts.append(label) }
         else if effects.enhancement != .off { parts.append(label == nil ? "网关未确认 RTX" : "RTX 未生效") }

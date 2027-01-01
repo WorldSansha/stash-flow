@@ -2,5 +2,7 @@ fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
 numpy>=1.24.0
 pydantic>=2.0.0
+# Direct CUDA NV12 -> NVENC on the supported Windows runtime.
+PyNvVideoCodec==3.0.0; platform_system == "Windows" and python_version == "3.10"
 # Install PyTorch CUDA separately (e.g. cu124):
 # pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124

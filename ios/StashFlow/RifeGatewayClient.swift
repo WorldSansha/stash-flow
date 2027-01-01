@@ -22,6 +22,7 @@ private struct StartSessionPayload: Encodable {
     let maxHeight: Int
     let bitrateMbps: Int
     let enhance: String
+    let interpEngine: String
 
     enum CodingKeys: String, CodingKey {
         case sceneId = "scene_id"
@@ -31,6 +32,7 @@ private struct StartSessionPayload: Encodable {
         case maxHeight = "max_height"
         case bitrateMbps = "bitrate_mbps"
         case enhance
+        case interpEngine = "interp_engine"
     }
 }
 
@@ -61,7 +63,8 @@ final class RifeGatewayClient {
         multiplier: Int,
         maxHeight: Int,
         bitrateMbps: Int,
-        enhance: String = "off"
+        enhance: String = "off",
+        interpEngine: String = "rife"
     ) async throws -> GatewaySessionResponse {
         guard let url = StashAPI.endpointURL(baseURL: baseURL, path: "/api/sessions") else {
             throw GatewayError.invalidURL
@@ -78,7 +81,8 @@ final class RifeGatewayClient {
                 multiplier: multiplier,
                 maxHeight: maxHeight,
                 bitrateMbps: bitrateMbps,
-                enhance: enhance
+                enhance: enhance,
+                interpEngine: interpEngine
             )
         )
 

@@ -39,8 +39,9 @@ class RIFEModel:
     ) -> torch.Tensor:
         imgs = torch.cat((img0, img1), 1)
         scale_list = [8 / scale, 4 / scale, 2 / scale, 1 / scale]
-        _, _, merged = self.flownet(imgs, timestep, scale_list)
-        return merged[-1]
+        # Release earlier 4K warps and flow fields as soon as the next block
+        # consumes them. All four estimation stages still run on every pair.
+        return self.flownet(imgs, timestep, scale_list, final_only=True)
 
     @torch.inference_mode()
     def warmup(self, height: int = 256, width: int = 256) -> None:

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import gc
+import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -15,24 +18,32 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from nvvfx_enhancer import EnhanceMode, is_nvvfx_available
-from pipeline import TranscodeSession, probe_video, rewrite_to_local_stash
-from rife.model import RIFEModel
+from nvvfx_framegen import InterpEngineMode, is_framegen_available
+from pipeline import ProbeError, TranscodeSession, probe_video, rewrite_to_local_stash
+from rife.lite422 import MotionEngine
 from wireless_debug import router as debug_router
 
 SERVER_DIR = Path(__file__).resolve().parent
 HLS_ROOT = SERVER_DIR / "hls_cache"
 STASH_LOCAL_URL = os.environ.get("STASH_LOCAL_URL", "http://127.0.0.1:9999").rstrip("/")
 
-rife_model: RIFEModel | None = None
+rife_model: MotionEngine | None = None
 session_lock = threading.Lock()
 active_session: TranscodeSession | None = None
+last_probe_error: dict | None = None
 
 
 def _stop_active_session_locked() -> None:
     global active_session
     if active_session is not None:
-        active_session.stop(cleanup_dir=True)
+        old = active_session
         active_session = None
+        old.stop(cleanup_dir=True)
+        del old
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
 
 
 @asynccontextmanager
@@ -44,8 +55,12 @@ async def lifespan(_app: FastAPI):
         if child.is_dir():
             shutil.rmtree(child, ignore_errors=True)
 
-    rife_model = RIFEModel(fp16=True)
-    rife_model.warmup(256, 256)
+    rife_model = MotionEngine()
+    try:
+        rife_model.load()
+    except (RuntimeError, ImportError, OSError, AttributeError) as exc:
+        # Keep independent RTX-only playback available without another RIFE model.
+        logging.getLogger(__name__).error("RIFE 4.22 Lite unavailable: %s", exc)
     yield
     with session_lock:
         _stop_active_session_locked()
@@ -70,65 +85,87 @@ class StartSessionRequest(BaseModel):
     bitrate_mbps: int = Field(default=16, ge=2, le=80)
     scale: float | None = Field(default=None)
     enhance: EnhanceMode = "off"
+    interp_engine: InterpEngineMode = "rife"
+    auto_dedup: bool = True
 
 
 @app.get("/health")
 def health():
     cuda_available = torch.cuda.is_available()
+    session = active_session
     return {
         "ok": True,
         "cuda_available": cuda_available,
         # Older clients require both keys. Report only the backend, with memory undisclosed.
         "gpu": "CUDA" if cuda_available else "CPU",
         "vram_mb": 0,
-        "rife_loaded": rife_model is not None,
-        "rife_version": rife_model.version if rife_model else None,
+        "rife_loaded": rife_model is not None and rife_model.engine is not None,
+        "rife_version": rife_model.version if rife_model and rife_model.engine is not None else None,
         "nvvfx_available": is_nvvfx_available(),
-        "active_session": active_session.telemetry() if active_session else None,
+        "nvfg_available": is_framegen_available(),
+        "last_probe_error": last_probe_error,
+        "active_session": session.telemetry() if session else None,
     }
 
 
 @app.post("/api/sessions")
 def start_session(req: StartSessionRequest, request: Request):
-    global active_session
+    global active_session, last_probe_error
     # The iOS start request times out after 30s, including probe and setup.
     deadline = time.perf_counter() + 25.0
     if req.multiplier == 1 and req.enhance == "off":
         raise HTTPException(status_code=422, detail="关闭补帧时请选择 RTX 画质增强，或直接播放原片")
     if req.enhance != "off" and not is_nvvfx_available():
         raise HTTPException(status_code=503, detail="RTX 画质增强不可用，请检查网关的 NVIDIA Video Effects SDK")
-    if rife_model is None:
-        raise HTTPException(status_code=503, detail="RIFE model not loaded")
+    if req.multiplier > 1 and req.interp_engine != "rife" and not is_framegen_available():
+        raise HTTPException(status_code=503, detail="NVIDIA VideoFrameGeneration 不可用，请检查网关的 VFX SDK 1.3+")
+    if rife_model is None or (req.multiplier > 1 and req.interp_engine == "rife" and rife_model.engine is None):
+        raise HTTPException(status_code=503, detail="RIFE 4.22 Lite 未加载，请检查网关的 TensorRT 引擎")
 
     raw_url = req.stream_url or f"{STASH_LOCAL_URL}/scene/{req.scene_id}/stream"
     local_url = rewrite_to_local_stash(raw_url, STASH_LOCAL_URL)
 
     try:
         info = probe_video(local_url)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Failed to probe source stream: {exc}")
+    except ProbeError as exc:
+        last_probe_error = {"time": int(time.time()), "detail": str(exc)}
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    except (KeyError, ValueError, TypeError, AttributeError):
+        detail = "FFprobe 返回的媒体信息格式异常"
+        last_probe_error = {"time": int(time.time()), "detail": detail}
+        raise HTTPException(status_code=502, detail=detail) from None
 
     clamped_start = min(req.start_sec, max(0.0, info.duration - 1.0)) if info.duration > 1.0 else 0.0
 
     with session_lock:
         _stop_active_session_locked()
-        # Preserve the original 4x preset. 2x always defaults to full-resolution
-        # flow, including when RTX increases the output dimensions.
-        default_scale = 0.5 if req.multiplier == 4 and (req.max_height == 0 or req.max_height >= 1000) else 1.0
-        session = TranscodeSession(
-            model=rife_model,
-            stream_url=local_url,
-            hls_root=HLS_ROOT,
-            video_info=info,
-            start_sec=clamped_start,
-            multiplier=req.multiplier,
-            max_height=req.max_height,
-            bitrate_mbps=req.bitrate_mbps,
-            scale=req.scale if req.scale in (0.5, 1.0) else default_scale,
-            enhance=req.enhance,
-        )
+        try:
+            session = TranscodeSession(
+                model=rife_model,
+                stream_url=local_url,
+                hls_root=HLS_ROOT,
+                video_info=info,
+                start_sec=clamped_start,
+                multiplier=req.multiplier,
+                max_height=req.max_height,
+                bitrate_mbps=req.bitrate_mbps,
+                scale=req.scale if req.scale in (0.5, 1.0) else 1.0,
+                enhance=req.enhance,
+                auto_dedup=req.auto_dedup,
+                interp_engine=req.interp_engine,
+            )
+            session.start()
+        except (RuntimeError, ValueError, OSError) as exc:
+            # Only surface SDK identifiers and status codes, never the media URL.
+            detail = "RIFE 4.22 Lite 视频处理初始化失败" if req.multiplier > 1 else "RTX 视频处理初始化失败"
+            if isinstance(exc, torch.cuda.OutOfMemoryError):
+                detail = "可用显存不足，无法启动视频处理"
+            elif re.fullmatch(r"Nv(?:VFX|CVImage)_\w+(?:\([\w=]+\))? failed: -?\d+", str(exc)):
+                detail = f"RTX 初始化失败（{info.width}×{info.height}） {exc}"
+            elif isinstance(exc, OSError):
+                detail = "无法启动视频处理，请检查网关的 FFmpeg 和缓存目录"
+            raise HTTPException(status_code=503, detail=detail) from exc
         active_session = session
-        session.start()
 
     try:
         # Return the session ID once the encoder works. The manifest request
@@ -150,8 +187,12 @@ def start_session(req: StartSessionRequest, request: Request):
         "out_width": session.out_w,
         "out_height": session.out_h,
         "src_fps": info.fps,
+        "effective_src_fps": round(session.effective_src_fps, 4),
+        "duplicate_cadence": session.cadence.pattern,
         "out_fps": session.out_fps,
-        "flow_scale": session.scale,
+        "flow_scale": session.flow_scale,
+        "rife_version": session.rife_version,
+        "interp_engine": session.interp_engine,
         "start_sec": clamped_start,
         "multiplier": req.multiplier,
         "enhance": session.enhance,
@@ -231,8 +272,9 @@ def test_player():
   <div class="bar">
     <label>Scene ID <input id="sceneId" required style="width:90px" /></label>
     <label>起播秒数 <input id="startSec" type="number" value="0" min="0" style="width:80px" /></label>
-    <label>倍率
+    <label>RIFE 补帧
       <select id="mult">
+        <option value="1">关闭（仅 RTX）</option>
         <option value="2" selected>2x</option>
         <option value="4">4x</option>
       </select>
@@ -244,6 +286,7 @@ def test_player():
         <option value="0">原画分辨率</option>
       </select>
     </label>
+    <label><input id="autoDedup" type="checkbox" checked /> 补帧前自动识别重复帧</label>
     <label>RTX 增强
       <select id="enhance">
         <option value="off" selected>关闭</option>
@@ -252,7 +295,7 @@ def test_player():
         <option value="superres">RTX AI 超分+去噪</option>
       </select>
     </label>
-    <button onclick="startStream()">启动补帧播放</button>
+    <button onclick="startStream()">启动播放</button>
     <button class="stop" onclick="stopStream()">停止并释放 GPU</button>
   </div>
   <video id="video" controls playsinline autoplay></video>
@@ -269,17 +312,18 @@ async function startStream() {
   const multiplier = Number(document.getElementById('mult').value);
   const maxHeight = Number(document.getElementById('maxH').value);
   const enhance = document.getElementById('enhance').value;
+  const auto_dedup = document.getElementById('autoDedup').checked;
   const statusEl = document.getElementById('status');
   if (!sceneId) {
     statusEl.textContent = '请先填写 Scene ID';
     return;
   }
-  statusEl.textContent = '正在启动补帧播放...';
+  statusEl.textContent = '正在启动播放...';
 
   const res = await fetch('/api/sessions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scene_id: sceneId, start_sec: startSec, multiplier, max_height: maxHeight, enhance })
+    body: JSON.stringify({ scene_id: sceneId, start_sec: startSec, multiplier, max_height: maxHeight, enhance, auto_dedup })
   });
   const data = await res.json();
   if (!res.ok) {
@@ -305,7 +349,10 @@ async function startStream() {
     if (!r.ok) return;
     const t = await r.json();
     const fxTag = t.enhance_label ? ` | ${t.enhance_label}` : '';
-    statusEl.textContent = `Session ${t.session_id} | 状态: ${t.status}${fxTag} | 输出: ${t.out_width}x${t.out_height} @ ${t.out_fps}fps | 实时推流速度: ${t.avg_out_fps} fps | 已处理输入帧: ${t.frames_in} (切镜跳过: ${t.cuts_skipped}, 重复帧跳过: ${t.dups_skipped})`;
+    const source = t.duplicate_cadence !== 'none'
+      ? `标称 ${t.src_fps} → 有效 ${t.effective_src_fps} fps（${t.duplicate_cadence}）`
+      : `片源 ${t.src_fps} fps`;
+    statusEl.textContent = `Session ${t.session_id} | 状态: ${t.status}${fxTag} | ${source} | 输出: ${t.out_width}x${t.out_height} @ ${t.out_fps}fps | 实时推流速度: ${t.avg_out_fps} fps | 已处理输入帧: ${t.frames_in} (切镜跳过: ${t.cuts_skipped}, 重复帧跳过: ${t.dups_skipped})`;
   }, 1000);
 }
 

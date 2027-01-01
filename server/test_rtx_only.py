@@ -1,11 +1,15 @@
 """The 1x gateway path must preserve frames without invoking RIFE."""
 
 import io
+import json
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import torch
@@ -65,3 +69,31 @@ class RtxOnlyTests(unittest.TestCase):
         classify.assert_not_called()
         model.inference.assert_not_called()
         effect.close.assert_called_once()
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "Requires FFmpeg")
+    def test_short_audio_does_not_trim_the_last_video_frames(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            audio = root / "audio.wav"
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                "-t", "1.9", str(audio),
+            ], check=True)
+            video = subprocess.check_output([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30",
+                "-frames:v", "60", "-c:v", "libx264", "-bf", "0", "-g", "45", "-f", "h264", "pipe:1",
+            ])
+            session = SimpleNamespace(
+                direct=True, out_fps=29.97, gop=45, hls_dir=root, start_sec=0.0, multiplier=1,
+                video_info=SimpleNamespace(has_audio=True, duration=60 / 29.97), stream_url=str(audio),
+            )
+            timestamp, mux = TranscodeSession._encoder_commands(session)
+            timed = subprocess.check_output(timestamp, input=video, timeout=10)
+            subprocess.run(mux, input=timed, check=True, timeout=10)
+            packets = json.loads(subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_entries", "packet=codec_type,pts_time",
+                "-of", "json", "index.m3u8",
+            ], cwd=root))["packets"]
+            pts = {k: [float(p["pts_time"]) for p in packets if p["codec_type"] == k] for k in ("video", "audio")}
+            self.assertEqual(len(pts["video"]), 60)
+            self.assertLess(abs(pts["video"][-1] - pts["audio"][-1]), 0.06)
