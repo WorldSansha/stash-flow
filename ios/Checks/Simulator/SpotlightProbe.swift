@@ -2,27 +2,32 @@ import SwiftUI
 import AVFoundation
 
 struct SpotlightProbe: View {
-    private let scenes: [StashScene] = (1...8).map { index in
+    @State private var scenes: [StashScene] = (1...8).map { index in
         let title = index == 2 ? String(repeating: "Long title ", count: 9) : "Clip \(index)"
         let details = index == 2 ? String(repeating: "Long description. ", count: 20) : ""
         let data = try! JSONSerialization.data(withJSONObject: [
             "id": String(index), "title": title, "details": details,
             "files": [["path": "clip.mp4", "duration": 60]],
-            "paths": ["preview": "/preview.mp4", "screenshot": "/portrait/spotlight"],
+            "paths": ["preview": "/preview.mp4?clip=\(index)", "screenshot": "/portrait/spotlight"],
             "tags": [["id": "1", "name": "Sample"]]
         ] as [String: Any])
         return try! JSONDecoder().decode(StashScene.self, from: data)
     }
     @State private var ready = false
     @State private var previews = 0
+    @State private var dissolves = 0
+    @State private var gap = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: 26) {
                     if ready {
-                        SpotlightHeroView(scenes: scenes, onPlay: { _, _ in }, onShuffle: {})
+                        SpotlightHeroView(scenes: scenes, onPlay: { _, _ in }, onShuffle: {
+                            scenes.reverse()
+                        })
                         Text("Below Spotlight \(previews)").accessibilityIdentifier("below-spotlight")
+                            .accessibilityValue("Dissolves \(dissolves), gap \(gap ? 1 : 0)")
                         Color.clear.frame(height: 900)
                     }
                 }
@@ -41,15 +46,29 @@ struct SpotlightProbe: View {
             guard (try? await URLSession.shared.upload(for: request, from: jpeg)) != nil else { return }
             ready = true
 
-            // Sample the live player independently of the carousel's SwiftUI state.
+            // Sample actual AVPlayerLayer presentation opacity, without relying on carousel state.
             var previous: AVPlayerItem?
             var start = 0.0
             var counted = false
-            while !Task.isCancelled && previews < 2 {
-                try? await Task.sleep(nanoseconds: 150_000_000)
-                guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
-                      let player = visiblePlayer(in: window.layer), player.isMuted,
-                      player.timeControlStatus == .playing, let item = player.currentItem else { continue }
+            var rising: (item: AVPlayerItem, opacity: Float)?
+            while !Task.isCancelled && previews < 5 {
+                try? await Task.sleep(nanoseconds: 33_000_000)
+                guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { continue }
+                var videos: [(AVPlayerItem, Float)] = []
+                collect(in: window.layer, opacity: 1, videos: &videos)
+                if counted, let previous, videos.count == 2, videos[0].0 === previous,
+                   videos[0].1 >= 0.98, (0.05...0.95).contains(videos[1].1) {
+                    let incoming = videos[1]
+                    if rising?.item !== incoming.0 {
+                        rising = incoming
+                    } else if let observed = rising, incoming.1 > observed.opacity + 0.15, dissolves < previews {
+                        dissolves += 1
+                    }
+                }
+                guard let (item, _) = videos.last(where: { $0.1 >= 0.98 }) else {
+                    if previews > 0 && !gap { gap = true }
+                    continue
+                }
                 if item !== previous {
                     previous = item
                     start = item.currentTime().seconds
@@ -62,13 +81,17 @@ struct SpotlightProbe: View {
         }
     }
 
-    private func visiblePlayer(in layer: CALayer) -> AVPlayer? {
-        guard !layer.isHidden, (layer.presentation() ?? layer).opacity > 0.9 else { return nil }
+    private func collect(in layer: CALayer, opacity: Float, videos: inout [(AVPlayerItem, Float)]) {
+        guard !layer.isHidden else { return }
+        let alpha = opacity * (layer.presentation() ?? layer).opacity
         if let video = layer as? AVPlayerLayer, video.isReadyForDisplay,
-           video.bounds.width > 300, video.bounds.height > 250 { return video.player }
-        for child in layer.sublayers ?? [] {
-            if let player = visiblePlayer(in: child) { return player }
+           video.bounds.width > 300, video.bounds.height > 250, let player = video.player,
+           player.isMuted, player.timeControlStatus == .playing, let item = player.currentItem {
+            videos.append((item, alpha))
+            return
         }
-        return nil
+        for child in layer.sublayers ?? [] {
+            collect(in: child, opacity: alpha, videos: &videos)
+        }
     }
 }

@@ -65,7 +65,7 @@ class StartSessionRequest(BaseModel):
     scene_id: str
     stream_url: str | None = None
     start_sec: float = Field(default=0.0, ge=0.0)
-    multiplier: Literal[2, 4] = 2
+    multiplier: Literal[1, 2, 4] = 2
     max_height: int = Field(default=1080, ge=0)
     bitrate_mbps: int = Field(default=16, ge=2, le=80)
     scale: float | None = Field(default=None)
@@ -93,6 +93,10 @@ def start_session(req: StartSessionRequest, request: Request):
     global active_session
     # The iOS start request times out after 30s, including probe and setup.
     deadline = time.perf_counter() + 25.0
+    if req.multiplier == 1 and req.enhance == "off":
+        raise HTTPException(status_code=422, detail="关闭补帧时请选择 RTX 画质增强，或直接播放原片")
+    if req.enhance != "off" and not is_nvvfx_available():
+        raise HTTPException(status_code=503, detail="RTX 画质增强不可用，请检查网关的 NVIDIA Video Effects SDK")
     if rife_model is None:
         raise HTTPException(status_code=503, detail="RIFE model not loaded")
 

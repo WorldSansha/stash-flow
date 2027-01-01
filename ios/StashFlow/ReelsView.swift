@@ -252,7 +252,7 @@ private struct ReelFeed: View {
         .alert("未能更新计数，请稍后重试。", isPresented: $counterError) {
             Button("好", role: .cancel) {}
         }
-        .fullScreenCover(item: $launchRequest) { request in
+        .playbackDestination(item: $launchRequest) { request in
             PlaybackDetailView(
                 scene: request.scene, initialStartTime: request.startAt,
                 initialMode: request.preferredMode, playlist: request.playlist
@@ -274,6 +274,7 @@ private struct ReelFeed: View {
                     }
                 }
             }
+            .environment(\.stashToggleSidebar, nil)
             .environmentObject(settings)
         }
     }

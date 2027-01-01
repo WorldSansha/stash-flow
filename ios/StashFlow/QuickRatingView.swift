@@ -58,7 +58,7 @@ struct QuickRatingView: View {
         .task(id: needsBatch) {
             if needsBatch { await loadBatch() }
         }
-        .fullScreenCover(item: $launch) { scene in
+        .playbackDestination(item: $launch) { scene in
             PlaybackDetailView(scene: scene, initialStartTime: scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0)
         }
         .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in

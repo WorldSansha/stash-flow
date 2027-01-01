@@ -9,9 +9,9 @@ enum PlaybackMode: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .original: return "原画直连"
-        case .rife2x: return "RIFE 2x"
-        case .rife4x: return "RIFE 4x"
+        case .original: return "关闭"
+        case .rife2x: return "2×"
+        case .rife4x: return "4×"
         }
     }
 
@@ -35,10 +35,25 @@ enum EnhanceMode: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .off: return "关闭"
-        case .denoise: return "RTX AI 去噪"
-        case .denoiseStrong: return "RTX AI 强力去噪"
-        case .superres: return "RTX AI 超分+去噪"
+        case .denoise: return "去噪"
+        case .denoiseStrong: return "强力去噪"
+        case .superres: return "超分＋去噪"
         }
+    }
+}
+
+struct PlaybackEffects: Equatable {
+    var interpolation: PlaybackMode
+    var enhancement: EnhanceMode
+
+    static let direct = PlaybackEffects(interpolation: .original, enhancement: .off)
+    var usesGateway: Bool { self != .direct }
+
+    var title: String {
+        if interpolation == .original {
+            return enhancement == .off ? "原画直连" : "RTX \(enhancement.title)"
+        }
+        return "RIFE \(interpolation.title)" + (enhancement == .off ? "" : " · RTX")
     }
 }
 

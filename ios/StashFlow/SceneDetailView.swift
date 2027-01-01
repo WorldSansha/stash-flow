@@ -23,6 +23,35 @@ private enum DetailAction {
     }
 }
 
+// A fullscreen cover would trap the collapsed player above the split view.
+// On iPad the player stage alone expands over the window while the detail
+// stays in its originating column, with the native sidebar gesture available.
+private struct PlaybackDestination<Item: Identifiable, Destination: View>: ViewModifier {
+    @Environment(\.stashToggleSidebar) private var toggleSidebar
+    @Binding var item: Item?
+    let destination: (Item) -> Destination
+
+    func body(content: Content) -> some View {
+        if toggleSidebar != nil {
+            content.navigationDestination(isPresented: Binding(
+                get: { item != nil }, set: { if !$0 { item = nil } }
+            )) {
+                if let item { destination(item) }
+            }
+        } else {
+            content.fullScreenCover(item: $item, content: destination)
+        }
+    }
+}
+
+extension View {
+    func playbackDestination<Item: Identifiable, Destination: View>(
+        item: Binding<Item?>, @ViewBuilder content: @escaping (Item) -> Destination
+    ) -> some View {
+        modifier(PlaybackDestination(item: item, destination: content))
+    }
+}
+
 // A direct launch starts in the expanded state of the same detail page.
 struct PlaybackDetailView: View {
     let scene: StashScene
@@ -33,23 +62,28 @@ struct PlaybackDetailView: View {
     var localFileURL: URL?
     var returnTitle = "返回"
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.stashToggleSidebar) private var toggleSidebar
 
     var body: some View {
-        NavigationStack {
-            SceneDetailView(
-                scene: scene,
-                launch: PlaybackLaunchRequest(scene: scene, startAt: initialStartTime,
-                                              preferredMode: initialMode, playlist: playlist),
-                autoPlayNext: autoPlayNext, localFileURL: localFileURL,
-                returnTitle: returnTitle,
-                returnToSource: { dismiss() }
-            )
-        }
+        if toggleSidebar != nil { detail }
+        else { NavigationStack { detail } }
+    }
+
+    private var detail: some View {
+        SceneDetailView(
+            scene: scene,
+            launch: PlaybackLaunchRequest(scene: scene, startAt: initialStartTime,
+                                          preferredMode: initialMode, playlist: playlist),
+            autoPlayNext: autoPlayNext, localFileURL: localFileURL,
+            returnTitle: returnTitle,
+            returnToSource: { dismiss() }
+        )
     }
 }
 
 struct SceneDetailView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.stashToggleSidebar) private var toggleSidebar
     @EnvironmentObject private var settings: AppSettings
 
     @State var scene: StashScene
@@ -84,6 +118,28 @@ struct SceneDetailView: View {
     @State private var action: DetailAction?
 
     private let api = StashAPI()
+
+    private var usesPageBar: Bool { toggleSidebar != nil || returnToSource != nil }
+
+    private var detailMenu: some View {
+        Menu {
+            Button { editing = true } label: {
+                Label("编辑视频", systemImage: "pencil")
+            }
+            WatchlistButton(scene: scene)
+            DownloadButton(scene: scene)
+            Button(role: .destructive) { action = .deleteScene } label: {
+                Label("从媒体库删除", systemImage: "trash")
+            }
+        } label: {
+            Group {
+                if isUpdating { ProgressView() } else { Image(systemName: "ellipsis.circle") }
+            }
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("视频操作")
+        .disabled(isUpdating)
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -138,15 +194,21 @@ struct SceneDetailView: View {
         .background {
             ZStack(alignment: .top) {
                 SFTheme.canvas.ignoresSafeArea()
-                CachedAsyncImage(
-                    url: settings.resolveStashMediaURL(scene.paths.screenshot),
-                    apiKey: settings.stashAPIKey,
-                    contentMode: .fill
-                ) {
-                    Color.clear
+                // This backdrop only supplies diffuse color. Blur at quarter
+                // resolution and scale the result, not the full-size screenshot.
+                GeometryReader { area in
+                    CachedAsyncImage(
+                        url: settings.resolveStashMediaURL(scene.paths.screenshot),
+                        apiKey: settings.stashAPIKey,
+                        contentMode: .fill
+                    ) {
+                        Color.clear
+                    }
+                    .frame(width: area.size.width / 4, height: area.size.height / 4)
+                    .blur(radius: 16)
+                    .scaleEffect(4, anchor: .topLeading)
                 }
                 .frame(height: 360)
-                .blur(radius: 64)
                 .opacity(0.12)
                 .mask(
                     LinearGradient(
@@ -162,37 +224,23 @@ struct SceneDetailView: View {
         }
         .navigationTitle("视频详情")
         .navigationBarTitleDisplayMode(.inline)
-        // The fullscreen collapse button occupies the same corner as Back.
-        // Restore the detail bar independently of the player's auto-hiding controls.
-        .toolbar(expanded ? .hidden : .visible, for: .navigationBar)
-        .toolbar {
-            if let returnToSource {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button(action: returnToSource) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.backward").accessibilityHidden(true)
-                            Text(returnTitle)
-                        }
-                    }
-                    .accessibilityLabel(Text(returnTitle))
-                    .accessibilityIdentifier("detail.return")
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if usesPageBar {
+                PageBar(title: "视频详情", backTitle: returnTitle,
+                        backID: returnToSource == nil ? "detail.back" : "detail.return",
+                        back: returnToSource ?? { dismiss() }) {
+                    if localFileURL == nil { detailMenu }
                 }
+                .accessibilityIdentifier("detail.bar")
+                .accessibilityHidden(expanded)
+                .allowsHitTesting(!expanded)
             }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Menu {
-                    Button { editing = true } label: {
-                        Label("编辑视频", systemImage: "pencil")
-                    }
-                    WatchlistButton(scene: scene)
-                    DownloadButton(scene: scene)
-                    Button(role: .destructive) { action = .deleteScene } label: {
-                        Label("从媒体库删除", systemImage: "trash")
-                    }
-                } label: {
-                    if isUpdating { ProgressView() } else { Image(systemName: "ellipsis.circle") }
-                }
-                .disabled(isUpdating || localFileURL != nil)
-                .opacity(localFileURL == nil ? 1 : 0)
+        }
+        .navigationBarBackButtonHidden(usesPageBar)
+        .toolbar(usesPageBar ? .hidden : .visible, for: .navigationBar)
+        .toolbar {
+            if !usesPageBar && localFileURL == nil {
+                ToolbarItem(placement: .navigationBarTrailing) { detailMenu }
             }
         }
         .sheet(isPresented: $editing) {
@@ -590,7 +638,7 @@ struct SceneDetailView: View {
                 .foregroundColor(SFTheme.inkSoft)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
+                LazyHStack(spacing: 10) {
                     ForEach(performers) { perf in
                         NavigationLink {
                             PerformerDetailView(summary: perf)
@@ -875,7 +923,7 @@ struct SceneDetailView: View {
 
     private func beginPlayback(at time: Double, fullscreen: Bool) {
         let request = PlaybackLaunchRequest(scene: scene, startAt: time,
-                                            preferredMode: fullscreen ? nil : .original,
+                                            preferredMode: nil,
                                             playlist: [scene] + similarScenes.filter { $0.id != scene.id })
         if playback == nil { playback = request }
         else { markerJump = request }

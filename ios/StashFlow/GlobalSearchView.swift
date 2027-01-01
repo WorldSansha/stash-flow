@@ -237,7 +237,7 @@ struct GlobalSearchView: View {
         .fullScreenCover(item: $selectedImage) { item in
             ImageLibraryReader(library: images, initialItem: item)
         }
-        .fullScreenCover(item: $launchRequest) { req in
+        .playbackDestination(item: $launchRequest) { req in
             PlaybackDetailView(
                 scene: req.scene,
                 initialStartTime: req.startAt,

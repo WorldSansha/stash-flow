@@ -157,7 +157,7 @@ struct PlayerView: View {
 
     private var access: PlaybackAccess {
         PlaybackAccess(foreground: phase == .active, allowed: mediaAllowed, pictureInPicture: pip.active,
-                       protectedPlayer: privacyLockEnabled || isOfflineMode, original: vm.mode == .original,
+                       protectedPlayer: privacyLockEnabled || isOfflineMode, original: !vm.effects.usesGateway,
                        background: phase == .background)
     }
 
@@ -188,7 +188,7 @@ struct PlayerView: View {
                     .allowsHitTesting(false)
 
                 // Gesture capture layer
-                if expanded { gestureLayer(in: geo.size) }
+                gestureLayer(in: geo.size)
 
                 // Live Subtitle Overlay (works in BOTH Original & RIFE modes!)
                 if let subText = subtitleManager.activeText(at: vm.currentTime) {
@@ -246,7 +246,7 @@ struct PlayerView: View {
                     let delta = horizontalSeekTarget - horizontalSeekStart
                     let sign = delta >= 0 ? "+" : "-"
                     VStack(spacing: 10) {
-                        if let thumb = spriteManager.thumbnail(at: horizontalSeekTarget) {
+                        if (expanded || geo.size.height >= 340), let thumb = spriteManager.thumbnail(at: horizontalSeekTarget) {
                             Image(uiImage: thumb)
                                 .resizable()
                                 .aspectRatio(contentMode: .fill)
@@ -365,9 +365,9 @@ struct PlayerView: View {
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 28)
                         HStack(spacing: 12) {
-                            if vm.mode != .original {
+                            if vm.effects.usesGateway {
                                 Button("切回原画") {
-                                    vm.switchMode(to: .original, scene: currentScene, settings: settings)
+                                    vm.switchEffects(to: .direct, scene: currentScene, settings: settings)
                                 }
                                 .buttonStyle(.borderedProminent)
                             }
@@ -390,8 +390,10 @@ struct PlayerView: View {
                 if !expanded, let presentation, vm.errorMessage == nil {
                     InlinePlayerControls(
                         player: vm, scene: currentScene, rate: playbackRate,
+                        showBar: showControls, info: playbackInfo, progress: progressControls,
+                        scheduleAutoHide: scheduleAutoHide, openSettings: openPlayerSettings,
                         expand: { expanded = true }, close: dismissPlayer,
-                        capture: isOfflineMode ? nil : presentation.capture
+                        capture: isOfflineMode ? nil : presentation.capture, isMuted: $isMuted
                     )
                 } else if expanded && showControls && !showSettingsDrawer && !showQueueDrawer && vm.errorMessage == nil {
                     if isLocked {
@@ -458,7 +460,10 @@ struct PlayerView: View {
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 14))
                 if spriteManager.isReady {
-                    InlinePlayerTimeline(player: vm, scene: currentScene, sprites: spriteManager)
+                    let times = spriteManager.sampleTimes(duration: vm.totalDuration)
+                    InlinePlayerTimeline(player: vm, scene: currentScene, sprites: spriteManager,
+                                         times: times, active: times.lastIndex { $0 <= vm.currentTime })
+                        .equatable()
                 }
             } else {
                 picture
@@ -469,16 +474,14 @@ struct PlayerView: View {
             resetTransientGestures()
             isMuted = vm.player.isMuted
             showControls = true
-            if full {
-                scheduleAutoHide()
-            } else {
+            if !full {
                 pip.stop()
-                hideControlsTask?.cancel()
                 hudDismissTask?.cancel()
                 hudIcon = nil
                 hudText = nil
                 resetZoom()
             }
+            scheduleAutoHide()
         }
         .onChange(of: presentation?.markerJump?.id) { _ in
             guard let jump = presentation?.markerJump, jump.scene.id == currentScene.id else { return }
@@ -518,10 +521,11 @@ struct PlayerView: View {
         .onChange(of: loopSingleScene) { if $0 { autoPlayNext = false } }
         .onChange(of: autoPlayNext) { if $0 { loopSingleScene = false } }
         .onChange(of: vm.didReachEndTick) { _ in
+            if !expanded { showControls = true }
             guard access.canPlay, vm.wantsPlayback else { return }
             if loopSingleScene {
                 vm.seek(to: 0, scene: currentScene, settings: settings)
-                if vm.mode == .original { vm.playWhenReady(rate: playbackRate) }
+                if !vm.effects.usesGateway { vm.playWhenReady(rate: playbackRate) }
             } else if autoPlayNext && hasNextScene && !showAddMarkerSheet {
                 switchToPlaylistOffset(1)
             }
@@ -534,7 +538,11 @@ struct PlayerView: View {
                 isMuted = vm.player.isMuted
                 configureOverlays(for: currentScene)
             } else {
-                startScene(currentScene, startAt: initialStartTime, preferredMode: initialMode)
+                let effects = PlaybackEffects(
+                    interpolation: initialMode ?? settings.defaultPlaybackMode,
+                    enhancement: initialMode == .original ? .off : settings.rifeEnhanceMode
+                )
+                startScene(currentScene, startAt: initialStartTime, effects: effects)
             }
             scheduleAutoHide()
         }
@@ -598,7 +606,7 @@ struct PlayerView: View {
                 Color.clear.contentShape(Rectangle())
                     .onTapGesture { toggleControlsVisibility() }
             } else {
-                PlayerGestureSurface(action: handleGesture)
+                PlayerGestureSurface(inline: !expanded, action: handleGesture)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .id(gestureGeneration)
                     .allowsHitTesting(!gestureBlocked && !vm.isDraggingSlider)
@@ -629,14 +637,14 @@ struct PlayerView: View {
                 showHUD(icon: seekIconName(forward: forward), text: "\(sign)\(Int(seekStepSeconds)) 秒")
             } else {
                 let wasPlaying = vm.showsPause
-                vm.togglePlayPause(rate: vm.mode == .original ? playbackRate : 1, scene: currentScene, settings: settings)
+                vm.togglePlayPause(rate: vm.effects.usesGateway ? 1 : playbackRate, scene: currentScene, settings: settings)
                 showHUD(icon: wasPlaying ? "pause.fill" : "play.fill", text: wasPlaying ? "已暂停" : "继续播放")
             }
             if showControls { scheduleAutoHide() }
 
         case .hold(let began):
             if began {
-                guard vm.mode == .original, vm.wantsPlayback, vm.player.timeControlStatus == .playing,
+                guard !vm.effects.usesGateway, vm.wantsPlayback, vm.player.timeControlStatus == .playing,
                       vm.player.rate > 0, vm.player.rate < 2 else { return }
                 hideControlsTask?.cancel()
                 triggerHaptic(.medium)
@@ -649,7 +657,7 @@ struct PlayerView: View {
         case let .drag(startX, translation, ended):
             if dragMode == .undecided {
                 dragMode = PlayerGestureMath.dragMode(
-                    startX: startX, translation: translation, width: size.width, zoom: zoomScale
+                    startX: startX, translation: translation, width: size.width, zoom: zoomScale, inline: !expanded
                 )
                 switch dragMode {
                 case .undecided: return
@@ -742,7 +750,7 @@ struct PlayerView: View {
     private func finishSurfaceGesture(scheduleHide: Bool = true) {
         // The published playback flag can lag behind pause(), especially when
         // locking the device. Assigning a nonzero rate would restart playback.
-        if isLongPressSpeedBoost, vm.mode == .original, vm.wantsPlayback,
+        if isLongPressSpeedBoost, !vm.effects.usesGateway, vm.wantsPlayback,
            vm.player.timeControlStatus != .paused, vm.player.rate == 2 {
             vm.player.rate = playbackRate
         }
@@ -804,7 +812,7 @@ struct PlayerView: View {
 
     private var progressControls: some View {
         let timeWidth: CGFloat = vm.totalDuration >= 3600 ? 64 : 42
-        return HStack(spacing: 10) {
+        return HStack(spacing: expanded ? 10 : 5) {
             Text(formatTime(vm.isDraggingSlider ? vm.sliderTime : vm.currentTime))
                 .accessibilityIdentifier("player.elapsed")
                 .frame(width: timeWidth, alignment: .leading)
@@ -845,13 +853,16 @@ struct PlayerView: View {
             )
             .id(gestureGeneration)
             .frame(height: 44)
-            .disabled(!vm.hasStartedPlaying || vm.isStartingGateway)
+            .disabled(!vm.hasStartedPlaying || vm.isStartingGateway || vm.totalDuration <= 0)
 
             Text(formatTime(vm.totalDuration))
+                .accessibilityIdentifier("player.duration")
                 .foregroundColor(.white.opacity(0.85))
                 .frame(width: timeWidth, alignment: .trailing)
         }
         .font(.caption.monospacedDigit())
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
         .foregroundColor(.white)
         .overlay(alignment: .bottom) {
             if vm.isDraggingSlider {
@@ -860,7 +871,7 @@ struct PlayerView: View {
                         Image(uiImage: thumb)
                             .resizable()
                             .aspectRatio(contentMode: .fill)
-                            .frame(width: 210, height: 118)
+                            .frame(width: expanded ? 210 : 128, height: expanded ? 118 : 72)
                             .clipped()
                             .cornerRadius(10)
                             .overlay(
@@ -883,6 +894,27 @@ struct PlayerView: View {
                 .transition(.opacity)
             }
         }
+    }
+
+    private var playbackInfo: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(currentScene.displayTitle)
+                .font(expanded ? .headline : .subheadline.bold())
+                .foregroundColor(SFTheme.ink)
+                .accessibilityIdentifier("player.title")
+            if isOfflineMode {
+                Text("离线本地原片")
+            } else if let telemetry = vm.telemetryLine {
+                Text(telemetry)
+            } else if vm.effects.usesGateway {
+                Text(vm.effects.title)
+            } else if let spec = currentScene.specBadge {
+                Text("原画 · \(spec)")
+            }
+        }
+        .font(.caption.monospacedDigit())
+        .foregroundColor(SFTheme.inkSoft)
+        .lineLimit(1)
     }
 
     private var lockButton: some View {
@@ -954,7 +986,7 @@ struct PlayerView: View {
 
                 Button {
                     triggerHaptic(.medium)
-                    vm.togglePlayPause(rate: vm.mode == .original ? playbackRate : 1.0, scene: currentScene, settings: settings)
+                    vm.togglePlayPause(rate: vm.effects.usesGateway ? 1.0 : playbackRate, scene: currentScene, settings: settings)
                     scheduleAutoHide()
                 } label: {
                     Image(systemName: vm.showsPause ? "pause.fill" : "play.fill")
@@ -1027,25 +1059,7 @@ struct PlayerView: View {
                     .accessibilityLabel("缩回视频详情")
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(currentScene.displayTitle)
-                        .font(.headline)
-                        .foregroundColor(SFTheme.ink)
-                        .lineLimit(1)
-                    if isOfflineMode {
-                        Text("离线本地原片")
-                            .font(.caption)
-                            .foregroundColor(SFTheme.inkSoft)
-                    } else if let telemetry = vm.telemetryLine {
-                        Text(telemetry)
-                            .font(.caption.monospacedDigit())
-                            .foregroundColor(SFTheme.success)
-                    } else if let spec = currentScene.specBadge {
-                        Text("原画 · \(spec)")
-                            .font(.caption)
-                            .foregroundColor(SFTheme.inkSoft)
-                    }
-                }
+                playbackInfo
 
                 Spacer()
 
@@ -1098,16 +1112,11 @@ struct PlayerView: View {
                     .buttonStyle(TactilePressStyle())
                 }
 
-                // Subtle active RIFE badge (only shown when interpolation is active)
-                if !isOfflineMode && vm.mode != .original && width >= 540 {
-                    Button {
-                        hideControlsTask?.cancel()
-                        withAnimation(.easeInOut(duration: 0.22)) {
-                            showSettingsDrawer = true
-                        }
-                    } label: {
-                        Text(vm.mode.title)
+                if !isOfflineMode && vm.effects.usesGateway && width >= 540 {
+                    Button(action: openPlayerSettings) {
+                        Text(vm.effects.title)
                             .font(.caption.weight(.bold))
+                            .lineLimit(1)
                             .foregroundColor(settings.accentInkColor)
                             .padding(.horizontal, 11)
                             .frame(height: 34)
@@ -1117,18 +1126,14 @@ struct PlayerView: View {
                 }
 
                 // Settings Drawer Toggle
-                Button {
-                    hideControlsTask?.cancel()
-                    withAnimation(.easeInOut(duration: 0.22)) {
-                        showSettingsDrawer = true
-                    }
-                } label: {
+                Button(action: openPlayerSettings) {
                     Image(systemName: "slider.horizontal.3")
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(SFTheme.ink)
                         .sfGlassCircle(size: 38)
                 }
                 .buttonStyle(TactilePressStyle())
+                .accessibilityLabel("播放器设置")
 
                 Button(action: dismissPlayer) {
                     Image(systemName: "xmark")
@@ -1235,7 +1240,7 @@ struct PlayerView: View {
                         }
 
                         // Playback Speed (original mode)
-                        if vm.mode == .original {
+                        if !vm.effects.usesGateway {
                             Menu {
                                 ForEach(rateOptions, id: \.self) { rate in
                                     Button {
@@ -1318,6 +1323,11 @@ struct PlayerView: View {
 
     // MARK: - Right-Side Frosted Glass Settings Drawer
 
+    private func openPlayerSettings() {
+        hideControlsTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.22)) { showSettingsDrawer = true }
+    }
+
     private var settingsDrawer: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -1335,6 +1345,7 @@ struct PlayerView: View {
                         .font(.title3)
                         .foregroundColor(.secondary)
                 }
+                .accessibilityLabel("关闭播放器设置")
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 16)
@@ -1343,32 +1354,8 @@ struct PlayerView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    // 0. Frame Interpolation (RIFE) Section (online only)
                     if !isOfflineMode {
-                        drawerSection("画面补帧 (RIFE)") {
-                            Picker("补帧模式", selection: Binding(
-                                get: { vm.mode },
-                                set: { newMode in
-                                    playbackRate = 1.0
-                                    vm.switchMode(to: newMode, scene: currentScene, settings: settings)
-                                }
-                            )) {
-                                ForEach(PlaybackMode.allCases) { m in
-                                    Text(m.title).tag(m)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-
-                            if let telemetry = vm.telemetryLine {
-                                Text(telemetry)
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundColor(SFTheme.success)
-                            } else {
-                                Text("开启后由局域网电脑进行实时光流插帧推流")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
+                        playbackEffectsSection
                     }
 
                     // 1. Subtitles Section
@@ -1480,7 +1467,7 @@ struct PlayerView: View {
 
                     // 4. Playback & Timer Section
                     drawerSection("播放与定时") {
-                        if !privacyLockEnabled && !isOfflineMode && vm.mode == .original &&
+                        if expanded && !privacyLockEnabled && !isOfflineMode && !vm.effects.usesGateway &&
                             AVPictureInPictureController.isPictureInPictureSupported() {
                             Button {
                                 showSettingsDrawer = false
@@ -1538,6 +1525,61 @@ struct PlayerView: View {
         .ignoresSafeArea(edges: .vertical)
     }
 
+    private var playbackEffectsSection: some View {
+        let selection = Binding<PlaybackEffects>(
+            get: { vm.effects },
+            set: { next in
+                playbackRate = 1
+                vm.switchEffects(to: next, scene: currentScene, settings: settings)
+            }
+        )
+        return drawerSection("播放画质") {
+            Text("RIFE 补帧").font(.subheadline.weight(.medium))
+            Picker("RIFE 补帧", selection: selection.interpolation) {
+                ForEach(PlaybackMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Divider()
+            Text("RTX 画质增强").font(.subheadline.weight(.medium))
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                ForEach(EnhanceMode.allCases) { mode in
+                    let selected = vm.effects.enhancement == mode
+                    Button {
+                        selection.enhancement.wrappedValue = mode
+                    } label: {
+                        Text(mode.title)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundColor(selected ? settings.accentInkColor : SFTheme.ink)
+                            .background(selected ? settings.accentColor : Color.white.opacity(0.09),
+                                        in: RoundedRectangle(cornerRadius: 9))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("player.rtx.\(mode.id)")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            if let telemetry = vm.telemetryLine {
+                Text(telemetry)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(SFTheme.inkSoft)
+            } else {
+                Text(vm.effects.usesGateway ? "由电脑处理画面，选择会同步到设置。" : "当前为原画直连，可单独开启任一项。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            if vm.effects.enhancement == .superres {
+                Text("达到输出分辨率上限时只去噪。可在设置中调整上限。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
     private func drawerSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title)
@@ -1587,7 +1629,7 @@ struct PlayerView: View {
                             guard !isCurrent else { return }
                             vm.cleanup()
                             let start = item.resumeProgress != nil ? (item.resumeTime ?? 0) : 0
-                            startScene(item, startAt: start, preferredMode: vm.mode)
+                            startScene(item, startAt: start, effects: vm.effects)
                             withAnimation(.easeInOut(duration: 0.22)) {
                                 showQueueDrawer = false
                             }
@@ -1717,7 +1759,7 @@ struct PlayerView: View {
         }
     }
 
-    private func startScene(_ scene: StashScene, startAt: Double, preferredMode: PlaybackMode?) {
+    private func startScene(_ scene: StashScene, startAt: Double, effects: PlaybackEffects) {
         resetTransientGestures()
         if currentScene.id != scene.id { currentScene = scene }
         playbackRate = 1.0
@@ -1728,7 +1770,7 @@ struct PlayerView: View {
             scene: scene,
             settings: settings,
             startAt: startAt,
-            preferredMode: preferredMode
+            effects: effects
         )
     }
 
@@ -1748,7 +1790,7 @@ struct PlayerView: View {
         let target = playlist[nextIdx]
         vm.cleanup()
         let start = target.resumeProgress != nil ? (target.resumeTime ?? 0) : 0
-        startScene(target, startAt: start, preferredMode: vm.mode)
+        startScene(target, startAt: start, effects: vm.effects)
         showHUD(icon: offset > 0 ? "forward.end.fill" : "backward.end.fill", text: target.displayTitle)
         scheduleAutoHide()
     }
@@ -1797,7 +1839,7 @@ struct PlayerView: View {
 
     private func scheduleAutoHide() {
         hideControlsTask?.cancel()
-        guard expanded else { return }
+        guard showControls, !vm.isDraggingSlider else { return }
         hideControlsTask = Task {
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard !Task.isCancelled, vm.isPlaying, access.canPlay, !vm.isDraggingSlider,
@@ -2023,7 +2065,7 @@ private struct AddMarkerSheet: View {
 final class PlayerViewModel: ObservableObject {
     let player = AVPlayer()
 
-    @Published var mode: PlaybackMode = .rife2x
+    @Published private(set) var effects: PlaybackEffects = .direct
     @Published var isPlaying: Bool = false
     @Published var isBuffering: Bool = false
     @Published var hasStartedPlaying: Bool = false
@@ -2135,7 +2177,7 @@ final class PlayerViewModel: ObservableObject {
         // Keep an ordinary paused AVPlayerItem attached on app switches. Only
         // a device lock invalidates protected local files. A gateway stream
         // may expire in the background, so release it on suspension.
-        if background && mode != .original { dropStream() }
+        if background && effects.usesGateway { dropStream() }
     }
 
     private func dropStream() {
@@ -2261,7 +2303,7 @@ final class PlayerViewModel: ObservableObject {
         trackingStashBaseURL = nil
         trackingStashAPIKey = nil
         trackingGatewayURL = ""
-        mode = .original
+        effects = .direct
         streamStartOffset = 0.0
         errorMessage = nil
         statusMessage = "正在打开本地原片..."
@@ -2317,7 +2359,7 @@ final class PlayerViewModel: ObservableObject {
         scene: StashScene,
         settings: AppSettings,
         startAt: Double = 0.0,
-        preferredMode: PlaybackMode? = nil
+        effects: PlaybackEffects
     ) {
         hasCleanedUp = false
         hasStartedPlaying = false
@@ -2338,9 +2380,8 @@ final class PlayerViewModel: ObservableObject {
         totalDuration = max(0, scene.durationSeconds)
         let clampedStart = PlaybackProgress.start(time: startAt, duration: totalDuration)
         currentTime = clampedStart
-        let initialMode = preferredMode ?? settings.defaultPlaybackMode
-        mode = initialMode
-        startPlayback(mode: initialMode, at: clampedStart, scene: scene, settings: settings)
+        self.effects = effects
+        startPlayback(at: clampedStart, scene: scene, settings: settings)
         startActivityReportLoop()
     }
 
@@ -2404,13 +2445,14 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    func switchMode(to newMode: PlaybackMode, scene: StashScene, settings: AppSettings) {
-        guard newMode != mode, intent.allowed, localFile == nil else { return }
+    func switchEffects(to next: PlaybackEffects, scene: StashScene, settings: AppSettings) {
+        guard next != effects, canInteract, localFile == nil else { return }
         waitingForPlay = !intent.wantsPlayback
         requestedRate = 1
-        let targetTime = currentTime
-        mode = newMode
-        startPlayback(mode: newMode, at: targetTime, scene: scene, settings: settings)
+        effects = next
+        settings.defaultPlaybackMode = next.interpolation
+        settings.rifeEnhanceMode = next.enhancement
+        startPlayback(at: currentTime, scene: scene, settings: settings)
     }
 
     private func seekOriginal(to seconds: Double, completion: (() -> Void)? = nil) {
@@ -2436,10 +2478,10 @@ final class PlayerViewModel: ObservableObject {
         hasReachedEnd = false
         let clamped = max(0.0, min(target, max(0.0, totalDuration - 0.5)))
         WirelessDebug.record(.seek, values: ["position_ms": Self.milliseconds(clamped)])
-        if mode == .original {
+        if !effects.usesGateway {
             seekOriginal(to: clamped)
         } else {
-            startPlayback(mode: mode, at: clamped, scene: scene, settings: settings)
+            startPlayback(at: clamped, scene: scene, settings: settings)
         }
     }
 
@@ -2461,17 +2503,18 @@ final class PlayerViewModel: ObservableObject {
         let replay = hasReachedEnd || (totalDuration > 2 && currentTime >= totalDuration - 0.5)
         hasReachedEnd = false
         if replay { currentTime = 0 }
-        if errorMessage != nil || player.currentItem == nil || player.currentItem?.status == .failed || (replay && mode != .original) {
+        if errorMessage != nil || player.currentItem == nil || player.currentItem?.status == .failed || (replay && effects.usesGateway) {
             if let localFile { startLocalFile(url: localFile, startAt: currentTime) }
-            else { startPlayback(mode: mode, at: currentTime, scene: scene, settings: settings) }
+            else { startPlayback(at: currentTime, scene: scene, settings: settings) }
         } else {
             if replay { seekOriginal(to: 0) }
             playWhenReady(rate: rate)
         }
     }
 
-    private func startPlayback(mode: PlaybackMode, at startSec: Double, scene: StashScene, settings: AppSettings) {
-        WirelessDebug.record(.playback, values: ["mode": mode.multiplier, "position_ms": Self.milliseconds(startSec)])
+    private func startPlayback(at startSec: Double, scene: StashScene, settings: AppSettings) {
+        let selection = effects
+        WirelessDebug.record(.playback, values: ["mode": selection.interpolation.multiplier, "position_ms": Self.milliseconds(startSec)])
         activeTask?.cancel()
         telemetryTask?.cancel()
         removeEndObserver()
@@ -2485,9 +2528,9 @@ final class PlayerViewModel: ObservableObject {
         player.replaceCurrentItem(with: nil)
         pendingSeek = nil
         currentTime = startSec
-        isOpening = mode == .original
+        isOpening = !selection.usesGateway
 
-        if mode == .original {
+        if !selection.usesGateway {
             isStartingGateway = false
             statusMessage = nil
             player.pause()
@@ -2517,9 +2560,8 @@ final class PlayerViewModel: ObservableObject {
             return
         }
 
-        // RIFE mode via Windows CUDA gateway
         isStartingGateway = true
-        statusMessage = startSec > 0.5 ? "RIFE 跳帧重起流中..." : "正在启动 RIFE \(mode.multiplier)x 补帧..."
+        statusMessage = "正在启动 \(selection.title)…"
         player.pause()
 
         let previousStart = Self.gatewayStart
@@ -2527,7 +2569,7 @@ final class PlayerViewModel: ObservableObject {
         let rawStream = settings.resolveStashMediaURL(scene.paths.stream)?.absoluteString
         let height = settings.rifeMaxHeight
         let bitrate = settings.rifeBitrateMbps
-        let enhance = settings.rifeEnhanceMode.rawValue
+        let enhance = selection.enhancement.rawValue
         activeTask = Task { [weak self] in
             await previousStart?.value
             guard !Task.isCancelled, self != nil else { return }
@@ -2538,7 +2580,7 @@ final class PlayerViewModel: ObservableObject {
                 let request = Task {
                     try await gateway.startSession(
                         baseURL: gatewayURL, sceneId: scene.id, streamUrl: rawStream,
-                        startSec: startSec, multiplier: mode.multiplier,
+                        startSec: startSec, multiplier: selection.interpolation.multiplier,
                         maxHeight: height, bitrateMbps: bitrate, enhance: enhance
                     )
                 }
@@ -2553,6 +2595,7 @@ final class PlayerViewModel: ObservableObject {
                 self.activeSessionId = res.sessionId
                 self.streamStartOffset = res.startSec
                 self.currentTime = res.startSec
+                self.telemetryLine = self.outputSummary(height: res.outHeight, fps: res.outFps, label: res.enhanceLabel)
 
                 guard let hlsURL = settings.resolveGatewayURL(res.hlsUrl) else {
                     throw GatewayError.invalidURL
@@ -2565,17 +2608,12 @@ final class PlayerViewModel: ObservableObject {
                 self.isStartingGateway = false
                 self.statusMessage = nil
 
-                self.startTelemetryLoop(
-                    sessionId: res.sessionId,
-                    gatewayURL: gatewayURL,
-                    outRes: "\(res.outHeight)p",
-                    outFps: res.outFps
-                )
+                self.startTelemetryLoop(sessionId: res.sessionId, gatewayURL: gatewayURL)
             } catch {
                 guard let self, !Task.isCancelled, !self.hasCleanedUp else { return }
                 self.isStartingGateway = false
                 self.statusMessage = nil
-                self.errorMessage = "RIFE 启动失败: \(error.localizedDescription)"
+                self.errorMessage = "\(selection.title) 启动失败，\(error.localizedDescription)"
                 WirelessDebug.record(.playerError, values: ["code": (error as NSError).code])
             }
         }
@@ -2587,7 +2625,7 @@ final class PlayerViewModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in
                 guard let self, self.player.currentItem === item, !self.hasCleanedUp else { return }
-                if status == .readyToPlay, self.mode == .original {
+                if status == .readyToPlay, !self.effects.usesGateway {
                     let duration = item.duration.seconds
                     if duration.isFinite && duration > 0 { self.totalDuration = duration }
                 } else if status == .failed {
@@ -2618,29 +2656,27 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    private func startTelemetryLoop(sessionId: String, gatewayURL: String, outRes: String, outFps: Double) {
+    private func outputSummary(height: Int, fps: Double, label: String?) -> String {
+        var parts = ["\(height)p", String(format: "%.0f fps", fps)]
+        if effects.interpolation != .original { parts.append("RIFE \(effects.interpolation.title)") }
+        // A gateway can deliver interpolated frames without the requested RTX effect.
+        if let label, !label.isEmpty { parts.append(label) }
+        else if effects.enhancement != .off { parts.append(label == nil ? "网关未确认 RTX" : "RTX 未生效") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func startTelemetryLoop(sessionId: String, gatewayURL: String) {
         telemetryTask?.cancel()
         let gateway = self.gateway
         telemetryTask = Task { [weak self] in
             while !Task.isCancelled {
                 if let t = try? await gateway.fetchTelemetry(baseURL: gatewayURL, sessionId: sessionId) {
                     guard let self, !Task.isCancelled else { break }
-                    let fxSuffix: String = {
-                        if let label = t.enhanceLabel, !label.isEmpty {
-                            return " · \(label)"
-                        }
-                        return ""
-                    }()
-                    self.telemetryLine = String(
-                        format: "RIFE %@ · %.0ffps%@ (实时生成 %.1f fps)",
-                        outRes,
-                        outFps,
-                        fxSuffix,
-                        t.avgOutFps
-                    )
+                    let output = self.outputSummary(height: t.outHeight, fps: t.outFps, label: t.enhanceLabel)
+                    self.telemetryLine = output + String(format: "（实时生成 %.1f fps）", t.avgOutFps)
                     if let err = t.error, !err.isEmpty {
                         self.errorMessage = err
-                        WirelessDebug.record(.playerError, values: ["mode": self.mode.multiplier])
+                        WirelessDebug.record(.playerError, values: ["mode": self.effects.interpolation.multiplier])
                         break
                     }
                 }

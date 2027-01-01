@@ -6,12 +6,17 @@ enum PlayerGestureMath {
         case undecided, horizontalSeek, brightness, volume, pan
     }
 
-    static func dragMode(startX: CGFloat, translation: CGSize, width: CGFloat, zoom: CGFloat) -> DragMode {
-        if zoom > 1.02 { return .pan }
-        let dx = abs(translation.width)
-        let dy = abs(translation.height)
-        if dx > dy * 1.25 { return .horizontalSeek }
-        if dy > dx * 1.25 { return startX < width / 2 ? .brightness : .volume }
+    static func isHorizontal(_ translation: CGSize) -> Bool {
+        abs(translation.width) > abs(translation.height) * 1.25
+    }
+
+    static func dragMode(startX: CGFloat, translation: CGSize, width: CGFloat, zoom: CGFloat,
+                         inline: Bool = false) -> DragMode {
+        if !inline && zoom > 1.02 { return .pan }
+        if isHorizontal(translation) { return .horizontalSeek }
+        if !inline && abs(translation.height) > abs(translation.width) * 1.25 {
+            return startX < width / 2 ? .brightness : .volume
+        }
         return .undecided
     }
 

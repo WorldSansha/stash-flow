@@ -1,13 +1,68 @@
 import SwiftUI
 
+private enum SidebarToggleKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
 private enum ActiveDestinationKey: EnvironmentKey {
     static let defaultValue = true
 }
 
 extension EnvironmentValues {
+    var stashToggleSidebar: (() -> Void)? {
+        get { self[SidebarToggleKey.self] }
+        set { self[SidebarToggleKey.self] = newValue }
+    }
+
     var stashDestinationActive: Bool {
         get { self[ActiveDestinationKey.self] }
         set { self[ActiveDestinationKey.self] = newValue }
+    }
+}
+
+// The split view hides its outer navigation bar. Keep these controls inside
+// the hosted page, independent of the player's auto-hiding controls.
+struct PageBar<Actions: View>: View {
+    @Environment(\.stashToggleSidebar) private var toggleSidebar
+    let title: String
+    var backTitle: String = "返回"
+    var backID: String = "detail.back"
+    var back: (() -> Void)?
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let toggleSidebar {
+                Button(action: toggleSidebar) {
+                    Label("切换侧边栏", systemImage: "sidebar.left")
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+            }
+            if let back {
+                Button(action: back) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.backward").accessibilityHidden(true)
+                        Text(backTitle)
+                    }
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel(Text(backTitle))
+                .accessibilityIdentifier(backID)
+            }
+            Text(title)
+                .font(.headline)
+                .foregroundColor(SFTheme.ink)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.leading, back == nil ? 0 : 12)
+            Spacer(minLength: 0)
+            actions()
+        }
+        .labelStyle(.iconOnly)
+        .lineLimit(1)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 3)
+        .background(.regularMaterial)
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -156,19 +211,21 @@ struct MainTabView: View {
         return true
     }
 
+    private func toggleSidebar() {
+        withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+    }
+
     private func sidebarDetail(_ dest: SidebarDestination) -> some View {
         let active = selection == dest
         return SidebarPage(active: active) {
             NavigationStack {
                 detailContent(for: dest)
                     .nativePageBars(isHome: dest == .home)
-                    .toolbar(.visible, for: .navigationBar)
+                    .toolbar(dest == .home ? .hidden : .visible, for: .navigationBar)
                     .toolbar {
-                        if needsDetailToggle {
+                        if dest != .home && needsDetailToggle {
                             ToolbarItem(placement: .navigationBarLeading) {
-                                Button {
-                                    withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
-                                } label: {
+                                Button(action: toggleSidebar) {
                                     Label("切换侧边栏", systemImage: "sidebar.left")
                                 }
                             }
@@ -183,6 +240,7 @@ struct MainTabView: View {
             .environment(\.scenePhase, phase)
             .environment(\.stashMediaAllowed, mediaAllowed)
             .environment(\.stashDestinationActive, active)
+            .environment(\.stashToggleSidebar, toggleSidebar)
             .tint(settings.accentColor)
         }
         // A restored page can predate the other cached hosts in the stack.
@@ -231,13 +289,11 @@ struct MainTabView: View {
             .listStyle(.sidebar)
             .navigationTitle("StashFlow")
         } detail: {
-            // Fill the column with the page hosts. Each hosted NavigationStack
-            // handles its own safe area and toolbar, including after a page switch.
+            // Only the background extends behind the status bar.
             ZStack {
                 ForEach(visitedDestinations) { dest in sidebarDetail(dest) }
             }
             .background(SFTheme.canvas.ignoresSafeArea())
-            .ignoresSafeArea(.container, edges: .vertical)
             .toolbar(.hidden, for: .navigationBar)
         }
         .navigationSplitViewStyle(.prominentDetail)

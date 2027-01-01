@@ -39,6 +39,8 @@ class GridFixture(BaseHTTPRequestHandler):
                 scenes = [scene] if request["variables"]["filter"]["page"] == 1 else []
                 data = {"findScenes": {"count": 1, "scenes": scenes}}
             else:
+                # Make the collapsed detail scrollable even on the largest iPad.
+                scene["details"] = "\n".join(f"Test paragraph {n}" for n in range(24))
                 data = {"findScene": scene}
             return self.send_bytes(json.dumps({"data": data}).encode(), "application/json")
         if "findPerformers" not in request["query"]:
@@ -63,9 +65,10 @@ class GridFixture(BaseHTTPRequestHandler):
                 "R0lGODlhAQABAIAAAP8AAAAA/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQEGQAAACwAAAAAAQABAAAC"
                 "AkQBACH5BAQjAAAALAAAAAABAAEAAAICTAEAOw=="
             ), "image/gif")
-        if self.path == "/preview.mp4":
+        if self.path.partition("?")[0] == "/preview.mp4":
             # AVPlayer probes byte ranges before requesting the clip.
-            data = Path("clip.mp4").read_bytes()
+            media = {"/preview.mp4?clip=2": "orange.mp4", "/preview.mp4?clip=8": "short.mp4"}
+            data = Path(media.get(self.path, "clip.mp4")).read_bytes()
             start, end = 0, len(data) - 1
             requested = self.headers.get("Range")
             if requested:

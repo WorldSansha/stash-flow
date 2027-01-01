@@ -48,8 +48,10 @@ class RifeInterpolator:
         in_height: int | None = None,
         enhancer: NvVfxEnhancer | None = None,
     ) -> None:
-        if multiplier not in (2, 4):
-            raise ValueError(f"Unsupported multiplier={multiplier}; expected 2 or 4")
+        if multiplier not in (1, 2, 4):
+            raise ValueError(f"Unsupported multiplier={multiplier}; expected 1, 2 or 4")
+        if multiplier == 1 and enhancer is None:
+            raise ValueError("RTX-only playback requires a video effect")
 
         self.model = model
         self.device = model.device
@@ -85,7 +87,7 @@ class RifeInterpolator:
         else:
             t = t_u8.permute(2, 0, 1).unsqueeze(0).to(dtype=self.dtype) * (1.0 / 255.0)
             out_bytes = raw
-        if self.padding[1] > 0 or self.padding[3] > 0:
+        if self.multiplier != 1 and (self.padding[1] > 0 or self.padding[3] > 0):
             t = F.pad(t, self.padding)
         return t, out_bytes
 
@@ -200,6 +202,23 @@ class RifeInterpolator:
         writer_t.start()
 
         try:
+            if self.multiplier == 1:
+                # RTX-only playback has no frame pairs. Submit each enhanced
+                # frame immediately, including duplicates and the final frame.
+                while not stop_event.is_set():
+                    try:
+                        raw = read_q.get(timeout=0.1)
+                    except queue.Empty:
+                        continue
+                    if raw is None:
+                        break
+                    if not self.stats.frames_in:
+                        self.stats.started_at = time.perf_counter()
+                    self.stats.frames_in += 1
+                    if not put_write(self._bytes_to_gpu(raw)[1]):
+                        break
+                return
+
             # Warm up cuDNN with real pairs before capturing this session's
             # fixed dimensions. The timestep stays dynamic for 4x playback.
             graph = None

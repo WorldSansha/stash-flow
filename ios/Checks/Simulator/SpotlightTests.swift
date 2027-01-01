@@ -28,6 +28,8 @@ final class SpotlightTests: XCTestCase {
                 predicate: NSPredicate(format: "label == %@", "Below Spotlight \(count)"), object: below
             )
             XCTAssertEqual(XCTWaiter.wait(for: [playing], timeout: 12), .completed, app.debugDescription)
+            XCTAssertEqual(below.value as? String, "Dissolves \(count - 1), gap 0",
+                           "Each switch must fade an incoming live layer over a fully opaque live layer")
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = "Spotlight preview \(count)"
             shot.lifetime = .keepAlways
@@ -44,6 +46,16 @@ final class SpotlightTests: XCTestCase {
             XCTAssertEqual(first[i].x, second[i].x, accuracy: 1, names[i])
             XCTAssertEqual(first[i].y, second[i].y, accuracy: 1, names[i])
         }
+        let swipe = app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.43))
+        swipe.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.43)))
+        waitForPreview(3)
+        XCTAssertTrue(app.buttons["显示推荐 3"].isSelected)
+        app.buttons["更换"].tap()
+        waitForPreview(4)
+        XCTAssertTrue(app.buttons["显示推荐 1"].isSelected)
+        // The shuffled batch starts with the short blue clip. Advance without a tap.
+        waitForPreview(5)
+        XCTAssertTrue(app.buttons["显示推荐 2"].isSelected)
         let initialY = below.frame.midY
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.6))
         start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.4)))

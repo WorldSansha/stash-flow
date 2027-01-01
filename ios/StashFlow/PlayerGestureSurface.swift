@@ -12,19 +12,25 @@ struct PlayerGestureSurface: UIViewRepresentable {
         case cancel
     }
 
+    let inline: Bool
     let action: (Event, CGSize) -> Void
 
     func makeUIView(context: Context) -> Surface {
         let view = Surface(frame: .zero)
+        view.inline = inline
         view.action = action
         return view
     }
 
-    func updateUIView(_ view: Surface, context: Context) { view.action = action }
+    func updateUIView(_ view: Surface, context: Context) {
+        view.inline = inline
+        view.action = action
+    }
 
     static func dismantleUIView(_ view: Surface, coordinator: ()) { view.action = nil }
 
     final class Surface: UIView, UIGestureRecognizerDelegate {
+        var inline = false
         var action: ((Event, CGSize) -> Void)?
         private var pinching = false
         private var trackingDrag = false
@@ -41,6 +47,7 @@ struct PlayerGestureSurface: UIViewRepresentable {
             hold.minimumPressDuration = 0.45
             let pan = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:)))
             pan.maximumNumberOfTouches = 1
+            pan.delegate = self
             let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
             pinch.delegate = self
             for gesture in [tap, doubleTap, hold, pan, pinch] as [UIGestureRecognizer] {
@@ -50,11 +57,32 @@ struct PlayerGestureSurface: UIViewRepresentable {
 
         required init?(coder: NSCoder) { return nil }
 
+        // Reject vertical pans before recognition so the surrounding detail scroll view can take them.
+        override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard inline, gesture.view === self else { return super.gestureRecognizerShouldBegin(gesture) }
+            if let pan = gesture as? UIPanGestureRecognizer {
+                let delta = pan.translation(in: self)
+                let motion = delta == .zero ? pan.velocity(in: self) : delta
+                return PlayerGestureMath.isHorizontal(CGSize(width: motion.x, height: motion.y))
+            }
+            return gesture is UITapGestureRecognizer
+        }
+
+        // The scroll view waits only for the direction decision, not for the drag to finish.
+        func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            guard inline, gesture is UIPanGestureRecognizer, let scroll = other.view as? UIScrollView else {
+                return false
+            }
+            return other === scroll.panGestureRecognizer && isDescendant(of: scroll)
+        }
+
         // A second finger may arrive after a one-finger drag has already begun.
         // Pinch takes over that interaction and invalidates any pending seek.
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            other.view === self && (other is UIPanGestureRecognizer || other is UILongPressGestureRecognizer)
+            gestureRecognizer is UIPinchGestureRecognizer && other.view === self &&
+                (other is UIPanGestureRecognizer || other is UILongPressGestureRecognizer)
         }
 
         @objc private func tapped(_ tap: UITapGestureRecognizer) {

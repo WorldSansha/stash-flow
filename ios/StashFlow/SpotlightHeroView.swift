@@ -61,8 +61,11 @@ struct SpotlightHeroView: View {
     @State private var cycle = 0
     @State private var inViewport = false
     @State private var hasFocus = false
-    @State private var cover: (request: SpotlightImageRequest, image: UIImage?)?
+    @State private var covers: [SpotlightCover] = []
+    @State private var loadedPoster: SpotlightImageRequest?
+    @State private var prepared: SpotlightSource?
     @State private var stage = SpotlightStage.idle
+    @State private var playing = false
     @GestureState private var dragging = false
 
     private var isWide: Bool { sizeClass == .regular }
@@ -98,8 +101,8 @@ struct SpotlightHeroView: View {
                     SpotlightCopy(scene: scene, details: details, isWide: isWide,
                                   initial: cycle == 0, exiting: nextIndex != nil)
                         .id(cycle)
-                        .opacity(stage == .playing ? 0.30 : 1)
-                        .animation(previewFade, value: stage == .playing)
+                        .opacity(playing ? 0.30 : 1)
+                        .animation(previewFade, value: playing)
                         .padding(.top, isWide ? 66 : 72)
                         .padding(.bottom, isWide ? 130 : 124)
                 }
@@ -179,7 +182,6 @@ struct SpotlightHeroView: View {
     private func select(_ index: Int, replacingBatch: Bool = false) {
         guard scenes.indices.contains(index),
               replacingBatch || (nextIndex == nil && index != currentIndex) else { return }
-        stage = .idle
         if reduceMotion { present(index) }
         else { nextIndex = index }
     }
@@ -258,7 +260,7 @@ struct SpotlightHeroView: View {
     private func actions(_ scene: StashScene) -> some View {
         HStack(spacing: 11) {
             Button {
-                stage = .idle
+                resetPreview()
                 onPlay(scene, nil)
             } label: {
                 HStack(spacing: 8) {
@@ -310,48 +312,69 @@ struct SpotlightHeroView: View {
         let source = SpotlightSource(id: scene.id, url: settings.resolveStashMediaURL(scene.paths.screenshot))
         let request = SpotlightImageRequest(source: source, target: .card(size, scale: displayScale, mode: .fill))
         let visible = canLoad && size.width > 0 && size.height > 0
-        let ready = active && !shuffling && nextIndex == nil
         let previewURL = settings.spotlightPreviewEnabled ? settings.resolveStashMediaURL(scene.paths.preview) : nil
         let preview = SpotlightSource(id: scene.id, url: previewURL)
+        let running = active && visible
+        let clock = !running || dragging || shuffling || nextIndex != nil || prepared != preview ? SpotlightStage.idle : stage
         return ZStack {
-            // Keep the player in the render tree at full opacity while its first frame loads.
-            if ready, stage == .waiting || stage == .playing, let url = previewURL {
-                SpotlightPreview(url: url) { next in
-                    if stage == .waiting || stage == .playing { stage = next }
+            SFTheme.surface
+            // Keep an opaque backing image until its replacement has faded all the way in.
+            ForEach(covers) { cover in
+                SpotlightPoster(image: cover.image, id: cover.request.source.id, isWide: isWide, active: active)
+                    .transition(.opacity)
+            }
+
+            if running && settings.spotlightPreviewEnabled && stage != .idle {
+                SpotlightPreview(
+                    source: prepared,
+                    fallback: stage == .still && loadedPoster == request,
+                    advanceBeforeEnd: scenes.count > 1
+                ) { source, event in
+                    guard source == prepared else { return }
+                    switch event {
+                    case .playing:
+                        stage = .playing
+                        playing = true
+                    case .tail:
+                        stage = .tail
+                    case .still:
+                        stage = .still
+                    default:
+                        break
+                    }
                 }
-                .id(preview)
                 .frame(width: size.width, height: size.height)
-                .transition(.opacity.animation(previewFade))
                 .allowsHitTesting(false)
             }
 
-            ZStack {
-                SFTheme.surface
-                if let cover, let image = cover.image {
-                    SpotlightPoster(image: image, id: cover.request.source.id, isWide: isWide, active: active)
-                        .id(cover.request.source)
-                        .transition(.opacity)
-                }
-            }
-            .opacity(stage == .playing ? 0 : 1)
-            .animation(previewFade, value: stage == .playing)
-
-            Color.black.opacity(stage == .playing ? 0.48 : (cover?.image == nil ? 0 : 0.60))
-                .animation(previewFade, value: stage == .playing)
+            Color.black.opacity(playing ? 0.48 : (covers.isEmpty ? 0 : 0.60))
+                .animation(previewFade, value: playing)
         }
         .clipped()
         .task(id: visible ? request : nil) {
-            // Leave the last decoded poster underneath the incoming one until it is ready.
-            guard visible, cover?.request != request else { return }
+            guard visible, loadedPoster != request else { return }
             var image: UIImage?
             if let url = source.url {
                 image = await ImageCacheManager.shared.loadImage(from: url, apiKey: settings.stashAPIKey, target: request.target)
             }
             guard !Task.isCancelled else { return }
-            let fade: Animation = cycle == 0
-                ? .timingCurve(0.2, 0.72, 0.25, 1, duration: 0.62)
-                : .timingCurve(0.42, 0, 0.58, 1, duration: 0.35)
-            withAnimation(reduceMotion ? nil : fade) { cover = (request, image) }
+            let animate = !reduceMotion && !playing
+            withAnimation(animate ? .easeInOut(duration: 0.5) : nil) {
+                if let image {
+                    let cover = SpotlightCover(request: request, image: image)
+                    covers = animate ? covers + [cover] : [cover]
+                } else {
+                    // Reveal the neutral backing instead of another scene's poster.
+                    covers.removeAll()
+                }
+            }
+            loadedPoster = request
+        }
+        .task(id: covers.last?.id) {
+            guard covers.count > 1 else { return }
+            try? await Task.sleep(nanoseconds: 550_000_000)
+            guard !Task.isCancelled, let last = covers.last else { return }
+            covers = [last]
         }
         .task(id: visible && inViewport ? request : nil, priority: .utility) {
             guard visible, inViewport, scenes.count > 1 else { return }
@@ -363,31 +386,48 @@ struct SpotlightHeroView: View {
                 if Task.isCancelled || scenes.count == 2 { break }
             }
         }
-        .task(id: ready ? preview : nil) {
-            stage = ready ? .cover : .idle
-        }
-        .onDisappear { stage = .idle }
-        .task(id: dragging ? .idle : stage) {
-            guard ready, !dragging else { return }
-            // Keep one clock for preview and automatic changes. Playing ends via AVPlayer.
-            switch stage {
-            case .idle, .playing:
-                return
-            case .cover:
+        .task(id: running ? preview : nil) {
+            guard running else { resetPreview(); return }
+            // Only the first appearance has an intro. A selection never tears down
+            // the current layer while its replacement is loading.
+            if prepared == nil && cycle == 0 {
+                stage = .cover
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard !Task.isCancelled, stage == .cover else { return }
-                stage = previewURL == nil ? .still : .waiting
+            }
+            prepared = preview
+            stage = preview.url == nil ? .still : .waiting
+        }
+        .onDisappear { resetPreview() }
+        .onChange(of: settings.spotlightPreviewEnabled) { if !$0 { playing = false } }
+        .onChange(of: loadedPoster == request && stage == .still) { if $0 { playing = false } }
+        .task(id: clock) {
+            switch clock {
+            case .idle, .playing, .cover:
+                return
+            case .tail:
+                step(1)
+            case .still:
+                try? await Task.sleep(nanoseconds: 7_000_000_000)
+                if !Task.isCancelled { step(1) }
             case .waiting:
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard !Task.isCancelled, stage == .waiting else { return }
-                stage = .tail
-            case .still, .tail:
-                try? await Task.sleep(nanoseconds: stage == .still ? 7_000_000_000 : 2_000_000_000)
-                guard !Task.isCancelled, stage == .still || stage == .tail else { return }
-                step(1)
+                if !Task.isCancelled, stage == .waiting { stage = .still }
             }
         }
     }
+
+    private func resetPreview() {
+        prepared = nil
+        playing = false
+        stage = .idle
+    }
+}
+
+private struct SpotlightCover: Identifiable {
+    let id = UUID()
+    let request: SpotlightImageRequest
+    let image: UIImage
 }
 
 private struct SpotlightSource: Hashable {
@@ -436,55 +476,162 @@ private enum SpotlightStage {
 }
 
 private struct SpotlightPreview: UIViewRepresentable {
-    let url: URL
-    let onStage: (SpotlightStage) -> Void
+    let source: SpotlightSource?
+    let fallback: Bool
+    let advanceBeforeEnd: Bool
+    let onStage: (SpotlightSource, SpotlightStage) -> Void
     @EnvironmentObject private var settings: AppSettings
 
-    final class Surface: UIView {
+    final class Video: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var video: AVPlayerLayer { layer as! AVPlayerLayer }
         var observers = Set<AnyCancellable>()
-    }
+        var boundary: Any?
 
-    func makeUIView(context: Context) -> Surface {
-        let surface = Surface()
-        guard let layer = surface.layer as? AVPlayerLayer else { return surface }
-        let item = settings.mediaItem(for: url)
-        let player = AVPlayer(playerItem: item)
-        player.isMuted = true
-        layer.videoGravity = .resizeAspectFill
-        layer.player = player
-
-        // Do not soften the foreground until a video frame can actually be shown.
-        layer.publisher(for: \.isReadyForDisplay)
-            .combineLatest(player.publisher(for: \.timeControlStatus), item.publisher(for: \.status))
-            .map { ready, playback, status -> SpotlightStage in
-                if status == .failed { return .still }
-                return ready && playback == .playing ? .playing : .waiting
-            }
-            .removeDuplicates()
-            .receive(on: RunLoop.main)
-            .sink(receiveValue: onStage)
-            .store(in: &surface.observers)
-
-        for name in [Notification.Name.AVPlayerItemDidPlayToEndTime, .AVPlayerItemFailedToPlayToEndTime] {
-            NotificationCenter.default.publisher(for: name, object: item)
-                .receive(on: RunLoop.main)
-                .sink { _ in onStage(.tail) }
-                .store(in: &surface.observers)
+        func stop() {
+            observers.removeAll()
+            if let boundary { video.player?.removeTimeObserver(boundary) }
+            boundary = nil
+            video.player?.pause()
+            video.player?.replaceCurrentItem(with: nil)
+            video.player = nil
+            removeFromSuperview()
         }
-        player.play()
-        return surface
     }
 
-    func updateUIView(_ uiView: Surface, context: Context) {}
+    final class Surface: UIView {
+        private var source: SpotlightSource?
+        private var front: Video?
+        private var incoming: Video?
+        private var fallback = false
+        private var transitioning = false
+        private var pending: SpotlightPreview?
+
+        func update(_ input: SpotlightPreview) {
+            guard let target = input.source else { return }
+            // Once a dissolve is visible, finish it before starting the latest selection.
+            // A player still waiting for its first frame can be replaced immediately.
+            if transitioning {
+                pending = input
+                return
+            }
+            guard source != target || (!fallback && input.fallback) else { return }
+            source = target
+            fallback = input.fallback
+            incoming?.stop()
+            incoming = nil
+
+            guard !fallback, let url = target.url else {
+                // The replacement poster is already opaque beneath the outgoing video.
+                guard fallback, let old = front else { return }
+                transitioning = true
+                UIView.animate(withDuration: 0.5, animations: { old.alpha = 0 }) { [weak self] _ in
+                    guard let self, self.front === old, self.fallback else { return }
+                    old.stop()
+                    self.front = nil
+                    self.finishTransition()
+                }
+                return
+            }
+
+            let next = Video(frame: bounds)
+            next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            next.alpha = 0
+            addSubview(next)
+            incoming = next
+            let item = input.settings.mediaItem(for: url)
+            let player = AVPlayer(playerItem: item)
+            player.isMuted = true
+            player.actionAtItemEnd = .pause
+            next.video.videoGravity = .resizeAspectFill
+            next.video.player = player
+
+            // Keep the outgoing player (including its last decoded frame) fully
+            // opaque until the incoming player has actually covered it.
+            next.video.publisher(for: \.isReadyForDisplay)
+                .combineLatest(player.publisher(for: \.timeControlStatus), item.publisher(for: \.status))
+                .filter { ready, playback, status in
+                    status == .failed || (ready && playback == .playing)
+                }
+                .first()
+                .receive(on: RunLoop.main)
+                .sink { [weak self, weak next] _, _, status in
+                    guard let self, let next, self.incoming === next else { return }
+                    guard status != .failed else { input.onStage(target, .still); return }
+                    self.transitioning = true
+                    input.onStage(target, .playing)
+                    UIView.animate(withDuration: 0.5, delay: 0, options: .curveEaseInOut) {
+                        next.alpha = 1
+                    } completion: { [weak self, weak next] _ in
+                        guard let self, let next, self.incoming === next else { return }
+                        self.front?.stop()
+                        self.front = next
+                        self.incoming = nil
+                        self.finishTransition()
+                    }
+                }
+                .store(in: &next.observers)
+
+            let finish = { [weak self, weak next] in
+                guard let self, let next, (self.incoming ?? self.front) === next,
+                      self.source == target, !self.fallback else { return }
+                input.onStage(target, input.advanceBeforeEnd ? .tail : .still)
+            }
+            if input.advanceBeforeEnd {
+                item.publisher(for: \.duration)
+                    .filter { $0.seconds.isFinite && $0.seconds > 2 }
+                    .first()
+                    .receive(on: RunLoop.main)
+                    .sink { [weak next, weak player] duration in
+                        guard let next, let player else { return }
+                        let nearEnd = CMTime(seconds: duration.seconds - 1.5, preferredTimescale: 600)
+                        next.boundary = player.addBoundaryTimeObserver(
+                            forTimes: [NSValue(time: nearEnd)], queue: .main, using: finish
+                        )
+                    }
+                    .store(in: &next.observers)
+            }
+            NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime, object: item)
+                .receive(on: RunLoop.main)
+                .sink { _ in finish() }
+                .store(in: &next.observers)
+            NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: item)
+                .receive(on: RunLoop.main)
+                .sink { [weak self, weak next] _ in
+                    guard let self, let next, self.source == target,
+                          (self.incoming ?? self.front) === next else { return }
+                    input.onStage(target, .still)
+                }
+                .store(in: &next.observers)
+            player.play()
+        }
+
+        private func finishTransition() {
+            transitioning = false
+            if let pending {
+                self.pending = nil
+                update(pending)
+            }
+        }
+
+        func stop() {
+            pending = nil
+            transitioning = false
+            incoming?.stop()
+            front?.stop()
+            incoming = nil
+            front = nil
+        }
+    }
+
+    func makeUIView(context: Context) -> Surface { Surface() }
+
+    func updateUIView(_ uiView: Surface, context: Context) {
+        uiView.update(self)
+    }
 
     static func dismantleUIView(_ uiView: Surface, coordinator: ()) {
-        uiView.observers.removeAll()
-        if let layer = uiView.layer as? AVPlayerLayer {
-            layer.player?.pause()
-            layer.player?.replaceCurrentItem(with: nil)
-            layer.player = nil
-        }
+        uiView.stop()
     }
 }
 

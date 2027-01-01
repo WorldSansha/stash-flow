@@ -214,7 +214,7 @@ struct DownloadsView: View {
                 }
             }
         }
-        .fullScreenCover(item: $playing) { video in
+        .playbackDestination(item: $playing) { video in
             OfflinePlayerView(video: video)
         }
         .alert("删除本地副本？", isPresented: Binding(

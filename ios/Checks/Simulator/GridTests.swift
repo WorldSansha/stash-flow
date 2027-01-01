@@ -54,8 +54,18 @@ final class GridTests: XCTestCase {
         XCTAssertEqual(play.frame.midX - bounds.minX, frame.midX, accuracy: 1)
     }
 
+    private func pageBar(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        if title == "首页" || title == "视频详情" {
+            let id = title == "首页" ? "home.bar" : "detail.bar"
+            return app.descendants(matching: .any).matching(identifier: id).firstMatch
+        }
+        return app.navigationBars.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@ OR label BEGINSWITH %@", title, title)
+        ).firstMatch
+    }
+
     private func showSidebar(_ app: XCUIApplication) {
-        let show = app.navigationBars.buttons["切换侧边栏"]
+        let show = app.buttons["切换侧边栏"]
         assertHittable(show)
         show.tap()
         XCTAssertTrue(app.navigationBars["StashFlow"].waitForExistence(timeout: 6), app.debugDescription)
@@ -111,12 +121,10 @@ final class GridTests: XCTestCase {
         defer { XCUIDevice.shared.orientation = .portrait }
         app.launch()
 
-        let home = app.navigationBars["首页"].buttons["自定义首页"]
+        let home = pageBar("首页", in: app).buttons["自定义首页"]
         func open(_ id: String, title: String, towardTop: Bool = false) {
             selectPage(id, in: app, towardTop: towardTop)
-            let bar = app.navigationBars.matching(
-                NSPredicate(format: "identifier BEGINSWITH %@ OR label BEGINSWITH %@", title, title)
-            ).firstMatch
+            let bar = pageBar(title, in: app)
             XCTAssertTrue(bar.waitForExistence(timeout: 6), "\(id)\n\(app.debugDescription)")
             assertHittable(bar.buttons["切换侧边栏"])
             if id == "home" {
@@ -195,16 +203,18 @@ final class GridTests: XCTestCase {
         defer { XCUIDevice.shared.orientation = .portrait }
         app.launch()
 
-        let home = app.navigationBars["首页"].buttons["自定义首页"]
+        let home = pageBar("首页", in: app).buttons["自定义首页"]
         let title = app.descendants(matching: .any).matching(identifier: "spotlight.details").firstMatch
         let collapse = app.buttons["缩回视频详情"]
-        let directBack = app.navigationBars.buttons.matching(identifier: "detail.return")
-        let bar = app.navigationBars["视频详情"]
+        let directBack = app.buttons.matching(identifier: "detail.return")
+        let bar = pageBar("视频详情", in: app)
         func collapseVideo(_ name: String) {
             assertHittable(collapse, timeout: 10)
             collapse.tap()
             let inlineClose = app.buttons["关闭内嵌播放器"]
             XCTAssertTrue(inlineClose.waitForExistence(timeout: 6), app.debugDescription)
+            assertHittable(bar.buttons["切换侧边栏"])
+            XCTAssertLessThanOrEqual(bar.frame.maxY, inlineClose.frame.minY)
             // Returning must still work after the player's own controls have disappeared.
             let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: inlineClose)
             XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 12), .completed, app.debugDescription)
@@ -223,6 +233,10 @@ final class GridTests: XCTestCase {
         XCTAssertEqual(directBack.count, 1)
         XCTAssertEqual(directBack.firstMatch.label, "返回首页")
         assertHittable(directBack.firstMatch)
+        showSidebar(app)
+        assertHittable(app.buttons["sidebar.home"])
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        assertHittable(directBack.firstMatch)
         XCUIDevice.shared.press(.home)
         app.activate()
         assertHittable(directBack.firstMatch)
@@ -237,10 +251,66 @@ final class GridTests: XCTestCase {
         expand.tap()
         collapseVideo("Home pushed detail")
         XCTAssertEqual(directBack.count, 0)
-        let systemBack = bar.buttons.element(boundBy: 0)
-        assertHittable(systemBack)
-        systemBack.tap()
+        let pushedBack = bar.buttons["detail.back"]
+        assertHittable(pushedBack)
+        pushedBack.tap()
         assertHittable(home)
+    }
+
+    func testInlinePlayerSettingsScrollAndSidebar() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires the regular-width sidebar")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--sidebar"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+        let play = app.buttons.matching(identifier: "播放").firstMatch
+        assertHittable(play, timeout: 12)
+        play.tap()
+        let collapse = app.buttons["缩回视频详情"]
+        assertHittable(collapse, timeout: 10)
+        let settings = app.buttons["播放器设置"]
+        func checkSettings() {
+            assertHittable(settings)
+            settings.tap()
+            assertHittable(app.segmentedControls.buttons["2×"])
+            let superres = app.buttons["player.rtx.superres"]
+            assertHittable(superres)
+            XCTAssertEqual(superres.label, "超分＋去噪")
+            app.buttons["关闭播放器设置"].tap()
+        }
+        checkSettings()
+        assertHittable(collapse)
+        collapse.tap()
+        assertHittable(app.buttons["detail.return"])
+        checkSettings()
+        let close = app.buttons["关闭内嵌播放器"]
+        assertHittable(close)
+        let progress = app.descendants(matching: .any)["player.progress"]
+        assertHittable(progress)
+        let midpoint = CGPoint(x: progress.frame.midX, y: (close.frame.midY + progress.frame.midY) / 2)
+        let center = app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: midpoint.x - app.frame.minX, dy: midpoint.y - app.frame.minY)
+        )
+        center.doubleTap()
+        assertHittable(app.buttons["播放"])
+        let elapsed = app.staticTexts["player.elapsed"]
+        let paused = Int(elapsed.label.suffix(2))!
+        let right = center.withOffset(CGVector(dx: progress.frame.width * 0.36, dy: 0))
+        right.doubleTap()
+        let target = String(format: "0:%02d", paused + 10)
+        XCTAssertTrue(elapsed.wait(for: \.label, toEqual: target, timeout: 4))
+        right.press(forDuration: 0.05, thenDragTo: center)
+        XCTAssertLessThan(Int(elapsed.label.suffix(2))!, paused + 5)
+        assertHittable(app.buttons["播放"])
+        let initialY = progress.frame.midY
+        center.press(forDuration: 0.05, thenDragTo: center.withOffset(CGVector(dx: 0, dy: -120)))
+        XCTAssertLessThan(progress.frame.midY, initialY - 50)
+        assertHittable(app.buttons["detail.return"])
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.002, dy: 0.45))
+        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.44, dy: 0.45)))
+        assertHittable(app.buttons["sidebar.home"])
     }
 
     func testToolbarActionsBelongOnlyToVisiblePage() throws {
@@ -254,9 +324,7 @@ final class GridTests: XCTestCase {
 
         @discardableResult
         func check(_ title: String, refresh: String, detail: Bool = false, capture: String? = nil) -> XCUIElement {
-            let bar = app.navigationBars.matching(
-                NSPredicate(format: "identifier BEGINSWITH %@ OR label BEGINSWITH %@", title, title)
-            ).firstMatch
+            let bar = pageBar(title, in: app)
             XCTAssertTrue(bar.waitForExistence(timeout: 12), app.debugDescription)
             if !detail { assertHittable(bar.buttons["切换侧边栏"]) }
             if let capture {
@@ -267,7 +335,10 @@ final class GridTests: XCTestCase {
             }
             // Count across all navigation bars. Looking up just the first matching
             // button misses duplicated actions and ones left over from another page.
-            let actions = app.navigationBars.buttons.allElementsBoundByIndex.map(\.label)
+            let native = app.navigationBars.buttons.allElementsBoundByIndex
+            let homeBar = pageBar("首页", in: app)
+            let fixed = homeBar.exists ? homeBar.buttons.allElementsBoundByIndex : []
+            let actions = (native + fixed).map(\.label)
             XCTAssertEqual(actions.filter { $0.hasPrefix("刷新") }, [refresh], "\(title): \(actions)")
             XCTAssertEqual(actions.filter { $0 == "排序" }.count, title == "首页" ? 0 : 1, "\(actions)")
             XCTAssertEqual(actions.filter { $0 == "自定义首页" }.count, title == "首页" ? 1 : 0, "\(actions)")

@@ -70,7 +70,7 @@ final class LifecycleTests: XCTestCase {
         let close = app.buttons["关闭播放"]
         let play = app.buttons["播放"]
         let expand = app.buttons["全屏播放"]
-        let back = app.navigationBars.buttons["detail.return"]
+        let back = app.buttons["detail.return"]
         XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 10))
         // Wait for actual progress. The pause button is also visible during loading.
         let started = NSPredicate(format: "label MATCHES %@", "0:0[1-9]")
@@ -90,13 +90,47 @@ final class LifecycleTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Fixture"].exists)
         XCTAssertTrue(play.isHittable && play.isEnabled)
         XCTAssertEqual(elapsed.label, pausedTime)
+        XCTAssertEqual(app.staticTexts["player.title"].label, "Fixture")
+        XCTAssertTrue(["0:59", "1:00"].contains(app.staticTexts["player.duration"].label))
+        // Aim at the actual video, clear of both rows of controls and the slider.
+        let top = app.buttons["关闭内嵌播放器"].frame
+        let bottom = expand.frame
+        let left = play.frame.midX
+        let width = bottom.midX - left
+        func point(_ fraction: CGFloat) -> XCUICoordinate {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: left + width * fraction - app.frame.minX,
+                         dy: (top.midY + bottom.midY) / 2 - app.frame.minY)
+            )
+        }
+        func waitForSeconds(_ expected: Int) {
+            let times = ((expected - 1)...(expected + 1)).map { String(format: "0:%02d", $0) }
+            wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label IN %@", times as NSArray),
+                                                 object: elapsed)], timeout: 4)
+            XCTAssertTrue(play.isHittable)
+        }
+        let initial = Int(pausedTime.suffix(2))!
+        point(0.85).doubleTap()
+        waitForSeconds(initial + 10)
+        point(0.15).doubleTap()
+        waitForSeconds(initial)
+        point(0.3).press(forDuration: 0.05, thenDragTo: point(0.65))
+        let afterDrag = Int(elapsed.label.suffix(2))!
+        XCTAssertGreaterThan(afterDrag, initial + 8)
+        point(0.65).press(forDuration: 0.05, thenDragTo: point(0.3))
+        waitForSeconds(initial)
+        point(0.5).doubleTap()
+        XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 4))
+        point(0.5).doubleTap()
+        XCTAssertTrue(play.waitForExistence(timeout: 4))
+        let inlineTime = elapsed.label
         expand.tap()
 
         XCTAssertTrue(collapse.waitForExistence(timeout: 5))
         XCTAssertTrue(close.exists)
         XCTAssertTrue(play.isHittable && play.isEnabled)
         XCTAssertFalse(app.buttons["暂停"].exists)
-        XCTAssertEqual(elapsed.label, pausedTime)
+        XCTAssertEqual(elapsed.label, inlineTime)
         collapse.tap()
 
         XCTAssertTrue(back.waitForExistence(timeout: 5) && back.isHittable, app.debugDescription)
@@ -106,7 +140,7 @@ final class LifecycleTests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
         XCTAssertTrue(expand.exists)
-        XCTAssertEqual(elapsed.label, pausedTime)
+        XCTAssertEqual(elapsed.label, inlineTime)
         back.tap()
         XCTAssertTrue(home.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Local player"].exists)

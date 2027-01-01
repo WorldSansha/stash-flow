@@ -128,7 +128,7 @@ struct WatchlistView: View {
         .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
             if let scene = note.object as? StashScene, scenes[scene.id] != nil { scenes[scene.id] = scene }
         }
-        .fullScreenCover(item: $launch) { request in
+        .playbackDestination(item: $launch) { request in
             PlaybackDetailView(scene: request.scene, initialStartTime: request.startAt, playlist: request.playlist, autoPlayNext: true)
         }
     }

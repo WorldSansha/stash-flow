@@ -7,6 +7,7 @@ final class SpritePreviewManager: ObservableObject {
     @Published private(set) var isReady: Bool = false
 
     private var timeline: SpriteTimeline?
+    private var samples: (duration: Double, times: [Double])?
     private var spriteCGImage: CGImage?
     private let frames = NSCache<NSNumber, UIImage>()
     private var loadTask: Task<Void, Never>?
@@ -55,13 +56,18 @@ final class SpritePreviewManager: ObservableObject {
         loadTask?.cancel()
         loadTask = nil
         timeline = nil
+        samples = nil
         frames.removeAllObjects()
         spriteCGImage = nil
         isReady = false
     }
 
     func sampleTimes(duration: Double) -> [Double] {
-        timeline?.sampleTimes(duration: duration) ?? []
+        guard let timeline else { return [] }
+        if let samples, samples.duration == duration { return samples.times }
+        let times = timeline.sampleTimes(duration: duration)
+        samples = (duration, times)
+        return times
     }
 
     func thumbnail(at seconds: Double) -> UIImage? {

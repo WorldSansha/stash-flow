@@ -76,23 +76,25 @@ struct SettingsView: View {
                 }
                 Toggle("首页推荐自动静音预览", isOn: $settings.spotlightPreviewEnabled)
                 Toggle("点击视频卡片先进入详情页", isOn: $settings.tapCardOpensDetail)
+            }
 
-                Picker("默认播放模式", selection: $settings.defaultPlaybackModeRaw) {
+            Section {
+                Picker("RIFE 补帧", selection: $settings.defaultPlaybackModeRaw) {
                     ForEach(PlaybackMode.allCases) { mode in
                         Text(mode.title).tag(mode.rawValue)
                     }
                 }
 
-                Picker("RIFE 分辨率上限", selection: $settings.rifeMaxHeight) {
-                    Text("720p").tag(720)
-                    Text("1080p (推荐)").tag(1080)
-                    Text("原画分辨率 (4K 负载高)").tag(0)
-                }
-
-                Picker("RTX AI 画质增强", selection: $settings.rifeEnhanceModeRaw) {
+                Picker("RTX 画质增强", selection: $settings.rifeEnhanceModeRaw) {
                     ForEach(EnhanceMode.allCases) { mode in
                         Text(mode.title).tag(mode.rawValue)
                     }
+                }
+
+                Picker("输出分辨率上限", selection: $settings.rifeMaxHeight) {
+                    Text("720p").tag(720)
+                    Text("1080p (推荐)").tag(1080)
+                    Text("原画分辨率 (4K 负载高)").tag(0)
                 }
 
                 Picker("NVENC 推流码率", selection: $settings.rifeBitrateMbps) {
@@ -101,6 +103,10 @@ struct SettingsView: View {
                     Text("24 Mbps").tag(24)
                     Text("35 Mbps").tag(35)
                 }
+            } header: {
+                Text("播放画质")
+            } footer: {
+                Text("与播放器同步。两项都关闭时直连原画。单独开启 RTX 会保留原帧率，达到分辨率上限后只去噪。")
             }
 
             Section("连接测试与缓存") {

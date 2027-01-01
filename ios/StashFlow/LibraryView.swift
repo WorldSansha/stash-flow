@@ -241,7 +241,7 @@ struct LibraryView: View {
                 }
             )
         }
-        .fullScreenCover(item: $launchRequest) { req in
+        .playbackDestination(item: $launchRequest) { req in
             PlaybackDetailView(
                 scene: req.scene,
                 initialStartTime: req.startAt,

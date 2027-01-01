@@ -267,8 +267,24 @@ intent.update(allowed: true)
 precondition(!intent.wantsPlayback)
 print("Passed playback checks for delayed callbacks, foreground return, PiP and manual pause.")
 
+for interpolation in PlaybackMode.allCases {
+    for enhancement in EnhanceMode.allCases {
+        let effects = PlaybackEffects(interpolation: interpolation, enhancement: enhancement)
+        precondition(effects.usesGateway == (interpolation != .original || enhancement != .off))
+        if enhancement != .off && interpolation == .original {
+            precondition(effects.interpolation.multiplier == 1)
+        }
+    }
+}
+
 let verticalDrag = CGSize(width: 3, height: -40)
 precondition(PlayerGestureMath.dragMode(startX: 20, translation: verticalDrag, width: 320, zoom: 1) == .brightness)
+precondition(PlayerGestureMath.dragMode(startX: 20, translation: verticalDrag, width: 320, zoom: 1, inline: true) == .undecided)
+precondition(PlayerGestureMath.dragMode(startX: 220, translation: verticalDrag, width: 320, zoom: 1, inline: true) == .undecided)
+for dx in [-CGFloat(40), CGFloat(40)] {
+    precondition(PlayerGestureMath.dragMode(startX: 20, translation: CGSize(width: dx, height: 10),
+                                            width: 320, zoom: 1, inline: true) == .horizontalSeek)
+}
 precondition(PlayerGestureMath.dragMode(startX: 220, translation: verticalDrag, width: 320, zoom: 1) == .volume)
 precondition(PlayerGestureMath.dragMode(startX: 20, translation: verticalDrag, width: 320, zoom: 2) == .pan)
 precondition(PlayerGestureMath.dragMode(startX: 20, translation: CGSize(width: 20, height: 20), width: 320, zoom: 1) == .undecided)
