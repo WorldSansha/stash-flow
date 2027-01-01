@@ -42,7 +42,6 @@ struct MainTabView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var selection: SidebarDestination? = .home
     @State private var visitedDestinations: [SidebarDestination] = [.home]
-    @State private var showSmartViews: Bool = true
     @State private var compactTab: Int = 0
     @State private var libraryPath: [SidebarDestination] = []
 
@@ -69,72 +68,69 @@ struct MainTabView: View {
 
     // MARK: - iPad Native Sidebar (NavigationSplitView)
 
+    private func sidebarLink(_ destination: SidebarDestination, _ title: String, _ icon: String) -> some View {
+        let selected = selection == destination
+        let accent = settings.accentColor
+        // Every sidebar accent is light enough for the dark Abyss foreground.
+        // Style the two parts separately so the sidebar's symbol tint cannot win.
+        let ink = SFTheme.accentInk
+        return NavigationLink(value: destination) {
+            Label {
+                HStack {
+                    Text(title)
+                        .foregroundStyle(selected ? ink : SFTheme.ink)
+                    if destination == .downloads {
+                        Spacer()
+                        if downloads.activeTransferCount > 0 {
+                            Text("\(downloads.activeTransferCount) 进行中")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(selected ? accent : ink)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(selected ? ink : accent, in: Capsule())
+                        } else if downloads.savedCount > 0 {
+                            Text("\(downloads.savedCount)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(selected ? ink : SFTheme.muted)
+                        }
+                    }
+                }
+            } icon: {
+                Image(systemName: icon)
+                    .symbolRenderingMode(.monochrome)
+                    .foregroundStyle(selected ? ink : accent)
+            }
+            .labelStyle(.titleAndIcon)
+        }
+    }
+
     private var iPadSidebarLayout: some View {
         let active = selection ?? .home
         return NavigationSplitView {
             List(selection: $selection) {
                 Section("发现") {
-                    NavigationLink(value: SidebarDestination.home) {
-                        Label("首页", systemImage: "house.fill")
-                    }
-                    NavigationLink(value: SidebarDestination.search) {
-                        Label("全局搜索", systemImage: "magnifyingglass")
-                    }
-                    NavigationLink(value: SidebarDestination.reels) {
-                        Label("探索流", systemImage: "sparkles.tv")
-                    }
+                    sidebarLink(.home, "首页", "house.fill")
+                    sidebarLink(.search, "全局搜索", "magnifyingglass")
+                    sidebarLink(.reels, "探索流", "sparkles.tv")
                 }
 
                 Section("媒体库") {
                     ForEach(mediaLinks, id: \.destination) { link in
-                        NavigationLink(value: link.destination) {
-                            Label(link.label, systemImage: link.icon)
-                        }
+                        sidebarLink(link.destination, link.label, link.icon)
                     }
                 }
 
-                Section {
-                    DisclosureGroup("快捷视图", isExpanded: $showSmartViews) {
-                        NavigationLink(value: SidebarDestination.smartUnwatched) {
-                            Label("未观看", systemImage: "eye.slash")
-                        }
-                        NavigationLink(value: SidebarDestination.smart4K) {
-                            Label("4K 超清", systemImage: "4k.tv")
-                        }
-                        NavigationLink(value: SidebarDestination.smartTopRated) {
-                            Label("高分精选 (4★+)", systemImage: "star.fill")
-                        }
-                        NavigationLink(value: SidebarDestination.smartFavPerformers) {
-                            Label("收藏演员作品", systemImage: "heart.fill")
-                        }
-                        NavigationLink(value: SidebarDestination.smartOrganized) {
-                            Label("已整理", systemImage: "checkmark.seal.fill")
-                        }
-                    }
+                Section("快捷视图") {
+                    sidebarLink(.smartUnwatched, "未观看", "eye.slash")
+                    sidebarLink(.smart4K, "4K 超清", "4k.tv")
+                    sidebarLink(.smartTopRated, "高分精选 (4★+)", "star.fill")
+                    sidebarLink(.smartFavPerformers, "收藏演员作品", "heart.fill")
+                    sidebarLink(.smartOrganized, "已整理", "checkmark.seal.fill")
                 }
 
                 Section("本机与系统") {
-                    NavigationLink(value: SidebarDestination.downloads) {
-                        HStack {
-                            Label("离线下载", systemImage: "arrow.down.circle")
-                            Spacer()
-                            if downloads.activeTransferCount > 0 {
-                                Text("\(downloads.activeTransferCount) 进行中")
-                                    .font(.caption2.weight(.semibold).monospacedDigit())
-                                    .foregroundColor(settings.accentInkColor)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(settings.accentColor, in: Capsule())
-                            } else if downloads.savedCount > 0 {
-                                Text("\(downloads.savedCount)")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundColor(SFTheme.muted)
-                            }
-                        }
-                    }
-                    NavigationLink(value: SidebarDestination.settings) {
-                        Label("设置", systemImage: "gearshape")
-                    }
+                    sidebarLink(.downloads, "离线下载", "arrow.down.circle")
+                    sidebarLink(.settings, "设置", "gearshape")
                 }
             }
             .listStyle(.sidebar)
