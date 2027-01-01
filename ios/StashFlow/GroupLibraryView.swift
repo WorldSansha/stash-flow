@@ -18,7 +18,7 @@ private struct GroupCatalog: View {
     @State private var totalCount = 0
     @State private var page = 0
     @State private var loading = false
-    @State private var error: String?
+    @State private var error: (message: String, page: Int)?
     private let api = StashAPI()
 
     var body: some View {
@@ -37,14 +37,18 @@ private struct GroupCatalog: View {
             .padding(16)
 
             if let error {
-                Text(error).foregroundColor(SFTheme.muted)
-                Button("重试") { Task { await load(page + 1) } }
+                Text(error.message).foregroundColor(SFTheme.muted)
+                Button("重试") { Task { await load(error.page) } }
                     .buttonStyle(.bordered)
             } else if loading || page == 0 {
                 ProgressView().padding()
             } else if groups.isEmpty {
                 Label(query.isEmpty ? "暂无合集" : "没有匹配的合集", systemImage: "film.stack")
                     .foregroundColor(SFTheme.muted)
+                    .padding()
+            } else if groups.count < totalCount {
+                Button("加载更多") { Task { await load(page + 1) } }
+                    .buttonStyle(.bordered)
                     .padding()
             }
         }
@@ -72,10 +76,10 @@ private struct GroupCatalog: View {
             if number == 1 { groups = [] }
             let existing = Set(groups.map(\.id))
             groups += result.groups.filter { !existing.contains($0.id) }
-            totalCount = result.count
+            totalCount = result.groups.isEmpty ? groups.count : result.count
             page = number
         } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            if !Task.isCancelled { self.error = (error.localizedDescription, number) }
         }
     }
 }
@@ -215,8 +219,21 @@ private struct GroupDetailView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12))
             VStack(alignment: .leading, spacing: 9) {
                 Text(group.name).font(.title2.bold())
-                if let studio = group.studio {
-                    Text(studio.name).font(.subheadline.bold()).foregroundColor(SFTheme.gold)
+                if let studio = group.studio, !studio.name.isEmpty {
+                    NavigationLink {
+                        LibraryView(
+                            title: studio.name,
+                            initialFilter: SceneQueryFilter(studioId: studio.id, studioName: studio.name),
+                            isRootTab: false
+                        )
+                    } label: {
+                        Text(studio.name)
+                            .font(.subheadline.bold()).foregroundColor(SFTheme.gold)
+                            .lineLimit(1)
+                            .padding(.horizontal, 11).padding(.vertical, 6)
+                            .background(SFTheme.gold.opacity(0.15), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
                 if let date = group.date, !date.isEmpty {
                     Text(date).font(.caption).foregroundColor(SFTheme.muted)

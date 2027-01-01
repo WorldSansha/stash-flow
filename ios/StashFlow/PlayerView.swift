@@ -44,6 +44,7 @@ struct PlayerView: View {
     var initialStartTime: Double = 0
     var initialMode: PlaybackMode? = nil
     var playlist: [StashScene] = []
+    var localFileURL: URL? = nil
 
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var settings: AppSettings
@@ -56,6 +57,7 @@ struct PlayerView: View {
     @State private var currentScene: StashScene
     @State private var showControls: Bool = true
     @State private var showSettingsDrawer: Bool = false
+    @State private var showQueueDrawer: Bool = false
     @State private var isLocked: Bool = false
     @State private var aspectMode: VideoAspectMode = .fit
     @State private var isMirrored: Bool = false
@@ -107,7 +109,8 @@ struct PlayerView: View {
         initialMode: PlaybackMode? = nil,
         playlist: [StashScene] = [],
         autoPlayNext: Bool = false,
-        continuing player: PlayerViewModel? = nil
+        continuing player: PlayerViewModel? = nil,
+        localFileURL: URL? = nil
     ) {
         _vm = StateObject(wrappedValue: player ?? PlayerViewModel())
         continuingPlayback = player != nil
@@ -115,9 +118,12 @@ struct PlayerView: View {
         self.initialStartTime = initialStartTime
         self.initialMode = initialMode
         self.playlist = playlist
+        self.localFileURL = localFileURL
         _currentScene = State(initialValue: scene)
         _autoPlayNext = State(initialValue: autoPlayNext)
     }
+
+    private var isOfflineMode: Bool { localFileURL != nil }
 
     private var currentIndexInPlaylist: Int? {
         playlist.firstIndex(where: { $0.id == currentScene.id })
@@ -263,11 +269,12 @@ struct PlayerView: View {
                             Text("2.0x 倍速播放中")
                                 .font(.caption.weight(.bold))
                         }
-                        .foregroundColor(.black)
+                        .foregroundColor(settings.accentInkColor)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
-                        .background(Color.cyan)
+                        .background(settings.accentColor)
                         .clipShape(Capsule())
+                        .shadow(color: .black.opacity(0.4), radius: 8, y: 3)
                         .padding(.top, 26)
                         Spacer()
                     }
@@ -290,10 +297,10 @@ struct PlayerView: View {
                                 Text(String(format: "%.1fx · 点此复位", zoomScale))
                                     .font(.caption.monospacedDigit().weight(.semibold))
                             }
-                            .foregroundColor(.black)
+                            .foregroundColor(settings.accentInkColor)
                             .padding(.horizontal, 13)
                             .padding(.vertical, 6)
-                            .background(Color.cyan)
+                            .background(settings.accentColor)
                             .clipShape(Capsule())
                         }
                         .padding(.top, showControls ? 72 : 22)
@@ -312,14 +319,16 @@ struct PlayerView: View {
                             .foregroundColor(.white)
                         if let prog = hudProgress {
                             ProgressView(value: min(max(prog, 0), 1))
-                                .tint(.cyan)
+                                .tint(settings.accentColor)
                                 .frame(width: 120)
                         }
                     }
                     .padding(.horizontal, 22)
                     .padding(.vertical, 16)
-                    .background(.black.opacity(0.75))
-                    .cornerRadius(14)
+                    .background(Color(white: 0.14).opacity(0.75))
+                    .background(.ultraThinMaterial)
+                    .cornerRadius(16)
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(SFTheme.topLitBorder, lineWidth: 1))
                     .allowsHitTesting(false)
                 }
 
@@ -351,7 +360,7 @@ struct PlayerView: View {
                 }
 
                 // Controls Overlay (or Lock Button Only)
-                if showControls && !showSettingsDrawer {
+                if showControls && !showSettingsDrawer && !showQueueDrawer {
                     if isLocked {
                         lockedOverlay
                             .transition(.opacity)
@@ -379,6 +388,25 @@ struct PlayerView: View {
                             .transition(.move(edge: .trailing))
                     }
                 }
+
+                // Right-Side Frosted Glass Queue Drawer
+                if showQueueDrawer {
+                    Color.black.opacity(0.38)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            withAnimation(.easeInOut(duration: 0.22)) {
+                                showQueueDrawer = false
+                            }
+                            scheduleAutoHide()
+                        }
+
+                    HStack {
+                        Spacer()
+                        queueDrawer
+                            .frame(width: min(360, geo.size.width * 0.85))
+                            .transition(.move(edge: .trailing))
+                    }
+                }
             }
         }
         .statusBarHidden(true)
@@ -402,7 +430,9 @@ struct PlayerView: View {
             }
         }
         .task {
-            if continuingPlayback {
+            if let localFileURL {
+                vm.startLocalFile(url: localFileURL, startAt: initialStartTime)
+            } else if continuingPlayback {
                 configureOverlays(for: currentScene)
             } else {
                 startScene(currentScene, startAt: initialStartTime, preferredMode: initialMode)
@@ -593,7 +623,8 @@ struct PlayerView: View {
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.45)
                 .onEnded { _ in
-                    guard !isLocked, !showSettingsDrawer, vm.mode == .original, vm.isPlaying else { return }
+                    guard !isLocked, !showSettingsDrawer, !showQueueDrawer, vm.mode == .original, vm.isPlaying else { return }
+                    triggerHaptic(.medium)
                     isLongPressSpeedBoost = true
                     vm.player.rate = 2.0
                 }
@@ -647,64 +678,84 @@ struct PlayerView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.headline)
-                        .foregroundColor(.white)
-                        .frame(width: 38, height: 38)
-                        .background(.black.opacity(0.55))
-                        .clipShape(Circle())
+                        .foregroundColor(SFTheme.ink)
+                        .sfGlassCircle(size: 40)
                 }
+                .buttonStyle(TactilePressStyle())
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(currentScene.displayTitle)
                         .font(.headline)
-                        .foregroundColor(.white)
+                        .foregroundColor(SFTheme.ink)
                         .lineLimit(1)
-                    if let telemetry = vm.telemetryLine {
+                    if isOfflineMode {
+                        Text("离线本地原片")
+                            .font(.caption)
+                            .foregroundColor(SFTheme.inkSoft)
+                    } else if let telemetry = vm.telemetryLine {
                         Text(telemetry)
                             .font(.caption.monospacedDigit())
-                            .foregroundColor(.green)
+                            .foregroundColor(SFTheme.success)
                     } else if let spec = currentScene.specBadge {
                         Text("原画 · \(spec)")
                             .font(.caption)
-                            .foregroundColor(.white.opacity(0.75))
+                            .foregroundColor(SFTheme.inkSoft)
                     }
                 }
 
                 Spacer()
 
-                // Quick O-Counter +1
-                Button {
-                    Task { await quickIncrementO() }
-                    scheduleAutoHide()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "flame.fill")
-                            .foregroundColor(.orange)
-                        Text("\(currentScene.oCounter ?? 0)")
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundColor(.white)
+                if !isOfflineMode {
+                    // Quick O-Counter +1
+                    Button {
+                        Task { await quickIncrementO() }
+                        scheduleAutoHide()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "flame.fill")
+                                .foregroundColor(SFTheme.gold)
+                            Text("\(currentScene.oCounter ?? 0)")
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundColor(SFTheme.ink)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: 38)
+                        .sfGlassCapsule()
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(.black.opacity(0.55))
-                    .clipShape(Capsule())
+                    .buttonStyle(TactilePressStyle())
+
+                    // Add Marker
+                    Button {
+                        markerTimestamp = vm.currentTime
+                        vm.player.pause()
+                        showAddMarkerSheet = true
+                    } label: {
+                        Image(systemName: "bookmark.fill")
+                            .font(.subheadline)
+                            .foregroundColor(SFTheme.gold)
+                            .sfGlassCircle(size: 38)
+                    }
+                    .buttonStyle(TactilePressStyle())
                 }
 
-                // Add Marker
-                Button {
-                    markerTimestamp = vm.currentTime
-                    vm.player.pause()
-                    showAddMarkerSheet = true
-                } label: {
-                    Image(systemName: "bookmark.fill")
-                        .font(.subheadline)
-                        .foregroundColor(.cyan)
-                        .frame(width: 36, height: 36)
-                        .background(.black.opacity(0.55))
-                        .clipShape(Circle())
+                // Playlist Queue Drawer Toggle
+                if playlist.count > 1 {
+                    Button {
+                        hideControlsTask?.cancel()
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            showQueueDrawer = true
+                        }
+                    } label: {
+                        Image(systemName: "list.bullet")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(SFTheme.ink)
+                            .sfGlassCircle(size: 38)
+                    }
+                    .buttonStyle(TactilePressStyle())
                 }
 
                 // Subtle active RIFE badge (only shown when interpolation is active)
-                if vm.mode != .original {
+                if !isOfflineMode && vm.mode != .original {
                     Button {
                         hideControlsTask?.cancel()
                         withAnimation(.easeInOut(duration: 0.22)) {
@@ -713,12 +764,12 @@ struct PlayerView: View {
                     } label: {
                         Text(vm.mode.title)
                             .font(.caption.weight(.bold))
-                            .foregroundColor(.black)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color.cyan)
-                            .clipShape(Capsule())
+                            .foregroundColor(settings.accentInkColor)
+                            .padding(.horizontal, 11)
+                            .frame(height: 34)
+                            .background(settings.accentColor, in: Capsule())
                     }
+                    .buttonStyle(TactilePressStyle())
                 }
 
                 // Settings Drawer Toggle
@@ -730,11 +781,10 @@ struct PlayerView: View {
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.white)
-                        .frame(width: 38, height: 38)
-                        .background(.black.opacity(0.55))
-                        .clipShape(Circle())
+                        .foregroundColor(SFTheme.ink)
+                        .sfGlassCircle(size: 38)
                 }
+                .buttonStyle(TactilePressStyle())
             }
             .padding(.horizontal, 20)
             .padding(.top, 14)
@@ -872,7 +922,7 @@ struct PlayerView: View {
                                 .cornerRadius(10)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10)
-                                        .stroke(Color.cyan, lineWidth: 2)
+                                        .stroke(settings.accentColor, lineWidth: 2)
                                 )
                                 .shadow(color: .black.opacity(0.7), radius: 10)
                         }
@@ -897,7 +947,7 @@ struct PlayerView: View {
                         currentTime: vm.isDraggingSlider ? vm.sliderTime : vm.currentTime,
                         totalDuration: max(1.0, vm.totalDuration),
                         isDragging: vm.isDraggingSlider,
-                        accentColor: vm.mode == .original ? SFTheme.accent : Color.cyan,
+                        accentColor: settings.accentColor,
                         loopStartA: loopStartA,
                         loopEndB: loopEndB,
                         markers: currentScene.sceneMarkers ?? [],
@@ -943,11 +993,13 @@ struct PlayerView: View {
                             }()
                             Label(labelText, systemImage: "repeat")
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(loopStartA != nil ? .black : .white)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(loopStartA != nil ? Color.cyan : Color.white.opacity(0.15))
+                                .foregroundColor(loopStartA != nil ? settings.accentInkColor : SFTheme.ink)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(loopStartA != nil ? settings.accentColor : Color(white: 0.14).opacity(0.56))
+                                .background(loopStartA != nil ? AnyShapeStyle(Color.clear) : AnyShapeStyle(.ultraThinMaterial))
                                 .clipShape(Capsule())
+                                .overlay(Capsule().stroke(loopStartA != nil ? Color.clear : SFTheme.topLitBorder, lineWidth: 1))
                         }
 
                         // Quick Subtitle Menu (if tracks exist)
@@ -979,11 +1031,10 @@ struct PlayerView: View {
                                     systemImage: subtitleManager.selectedTrackId == nil ? "captions.bubble" : "captions.bubble.fill"
                                 )
                                 .font(.caption.weight(.medium))
-                                .foregroundColor(subtitleManager.selectedTrackId != nil ? .cyan : .white)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(.white.opacity(0.15))
-                                .clipShape(Capsule())
+                                .foregroundColor(subtitleManager.selectedTrackId != nil ? settings.accentColor : SFTheme.ink)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .sfGlassCapsule()
                             }
                         }
 
@@ -998,11 +1049,10 @@ struct PlayerView: View {
                         } label: {
                             Label(aspectMode.rawValue, systemImage: "aspectratio")
                                 .font(.caption.weight(.medium))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(.white.opacity(0.15))
-                                .clipShape(Capsule())
+                                .foregroundColor(SFTheme.ink)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .sfGlassCapsule()
                         }
 
                         // Playback Speed (original mode)
@@ -1026,11 +1076,10 @@ struct PlayerView: View {
                             } label: {
                                 Label(String(format: "%.2gx", playbackRate), systemImage: "gauge.medium")
                                     .font(.caption.weight(.medium))
-                                    .foregroundColor(abs(playbackRate - 1.0) > 0.01 ? .cyan : .white)
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 6)
-                                    .background(.white.opacity(0.15))
-                                    .clipShape(Capsule())
+                                    .foregroundColor(abs(playbackRate - 1.0) > 0.01 ? settings.accentColor : SFTheme.ink)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .sfGlassCapsule()
                             }
 
                             // Frame step when paused
@@ -1041,11 +1090,10 @@ struct PlayerView: View {
                                 } label: {
                                     Label("-1帧", systemImage: "backward.frame")
                                         .font(.caption.weight(.medium))
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(.white.opacity(0.15))
-                                        .clipShape(Capsule())
+                                        .foregroundColor(SFTheme.ink)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 7)
+                                        .sfGlassCapsule()
                                 }
 
                                 Button {
@@ -1054,11 +1102,10 @@ struct PlayerView: View {
                                 } label: {
                                     Label("+1帧", systemImage: "forward.frame")
                                         .font(.caption.weight(.medium))
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(.white.opacity(0.15))
-                                        .clipShape(Capsule())
+                                        .foregroundColor(SFTheme.ink)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 7)
+                                        .sfGlassCapsule()
                                 }
                             }
                         }
@@ -1074,11 +1121,10 @@ struct PlayerView: View {
                         } label: {
                             Label("单集循环", systemImage: "repeat.1")
                                 .font(.caption.weight(.medium))
-                                .foregroundColor(loopSingleScene ? .cyan : .white)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(.white.opacity(0.15))
-                                .clipShape(Capsule())
+                                .foregroundColor(loopSingleScene ? settings.accentColor : SFTheme.ink)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .sfGlassCapsule()
                         }
                     }
                 }
@@ -1120,29 +1166,31 @@ struct PlayerView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    // 0. Frame Interpolation (RIFE) Section
-                    drawerSection("画面补帧 (RIFE)") {
-                        Picker("补帧模式", selection: Binding(
-                            get: { vm.mode },
-                            set: { newMode in
-                                playbackRate = 1.0
-                                vm.switchMode(to: newMode, scene: currentScene, settings: settings)
+                    // 0. Frame Interpolation (RIFE) Section (online only)
+                    if !isOfflineMode {
+                        drawerSection("画面补帧 (RIFE)") {
+                            Picker("补帧模式", selection: Binding(
+                                get: { vm.mode },
+                                set: { newMode in
+                                    playbackRate = 1.0
+                                    vm.switchMode(to: newMode, scene: currentScene, settings: settings)
+                                }
+                            )) {
+                                ForEach(PlaybackMode.allCases) { m in
+                                    Text(m.title).tag(m)
+                                }
                             }
-                        )) {
-                            ForEach(PlaybackMode.allCases) { m in
-                                Text(m.title).tag(m)
-                            }
-                        }
-                        .pickerStyle(.segmented)
+                            .pickerStyle(.segmented)
 
-                        if let telemetry = vm.telemetryLine {
-                            Text(telemetry)
-                                .font(.caption2.monospacedDigit())
-                                .foregroundColor(.green)
-                        } else {
-                            Text("开启后由局域网电脑进行实时光流插帧推流")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
+                            if let telemetry = vm.telemetryLine {
+                                Text(telemetry)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundColor(SFTheme.success)
+                            } else {
+                                Text("开启后由局域网电脑进行实时光流插帧推流")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
                         }
                     }
 
@@ -1200,7 +1248,7 @@ struct PlayerView: View {
                                 if let b = loopEndB, b <= vm.currentTime { loopEndB = nil }
                             }
                             .buttonStyle(.bordered)
-                            .tint(.cyan)
+                            .tint(settings.accentColor)
 
                             Button("设 B 点") {
                                 if let a = loopStartA, vm.currentTime > a + 0.5 {
@@ -1208,7 +1256,7 @@ struct PlayerView: View {
                                 }
                             }
                             .buttonStyle(.bordered)
-                            .tint(.cyan)
+                            .tint(settings.accentColor)
                             .disabled(loopStartA == nil)
 
                             Button("清除") {
@@ -1216,13 +1264,13 @@ struct PlayerView: View {
                                 loopEndB = nil
                             }
                             .buttonStyle(.bordered)
-                            .tint(.orange)
+                            .tint(SFTheme.gold)
                             .disabled(loopStartA == nil && loopEndB == nil)
                         }
                         if let a = loopStartA {
                             Text("A: \(formatTime(a))   B: \(loopEndB.map(formatTime) ?? "未设置")")
                                 .font(.caption.monospacedDigit())
-                                .foregroundColor(.cyan)
+                                .foregroundColor(settings.accentColor)
                         }
                     }
 
@@ -1236,7 +1284,7 @@ struct PlayerView: View {
                         .pickerStyle(.segmented)
 
                         Toggle("水平镜像翻转", isOn: $isMirrored)
-                            .tint(.cyan)
+                            .tint(settings.accentColor)
 
                         HStack {
                             Text("画面旋转")
@@ -1269,11 +1317,11 @@ struct PlayerView: View {
                         }
 
                         Toggle("单集循环播放", isOn: $loopSingleScene)
-                            .tint(.cyan)
+                            .tint(settings.accentColor)
 
                         if !playlist.isEmpty {
                             Toggle("播完自动播放下一部", isOn: $autoPlayNext)
-                                .tint(.cyan)
+                                .tint(settings.accentColor)
                         }
 
                         HStack {
@@ -1303,7 +1351,7 @@ struct PlayerView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title)
                 .font(.caption.weight(.bold))
-                .foregroundColor(.cyan)
+                .foregroundColor(SFTheme.inkSoft)
                 .textCase(.uppercase)
             VStack(alignment: .leading, spacing: 10) {
                 content()
@@ -1313,6 +1361,98 @@ struct PlayerView: View {
             .background(Color.black.opacity(0.32))
             .cornerRadius(12)
         }
+    }
+
+    // MARK: - Right-Side Frosted Glass Queue Drawer
+
+    private var queueDrawer: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("播放队列 (\(playlist.count))")
+                    .font(.headline)
+                    .foregroundColor(SFTheme.ink)
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        showQueueDrawer = false
+                    }
+                    scheduleAutoHide()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+
+            Divider().background(Color.white.opacity(0.12))
+
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    ForEach(Array(playlist.enumerated()), id: \.element.id) { idx, item in
+                        let isCurrent = item.id == currentScene.id
+                        Button {
+                            guard !isCurrent else { return }
+                            vm.cleanup()
+                            let start = item.resumeProgress != nil ? (item.resumeTime ?? 0) : 0
+                            startScene(item, startAt: start, preferredMode: vm.mode)
+                            withAnimation(.easeInOut(duration: 0.22)) {
+                                showQueueDrawer = false
+                            }
+                            showHUD(icon: "play.fill", text: item.displayTitle)
+                            scheduleAutoHide()
+                        } label: {
+                            HStack(spacing: 10) {
+                                BoundedAsyncImage(
+                                    url: settings.resolveStashMediaURL(item.paths.screenshot),
+                                    apiKey: settings.stashAPIKey,
+                                    aspectRatio: 16 / 9
+                                ) {
+                                    Image(systemName: "film").foregroundColor(SFTheme.muted)
+                                }
+                                .frame(width: 96)
+                                .cornerRadius(7)
+                                .overlay {
+                                    if isCurrent {
+                                        RoundedRectangle(cornerRadius: 7)
+                                            .stroke(settings.accentColor, lineWidth: 2)
+                                    }
+                                }
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.displayTitle)
+                                        .font(.caption.weight(isCurrent ? .bold : .semibold))
+                                        .foregroundColor(isCurrent ? settings.accentColor : SFTheme.ink)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                    HStack(spacing: 6) {
+                                        Text("#\(idx + 1)")
+                                        if item.durationSeconds > 0 {
+                                            Text("· \(item.formattedDuration)")
+                                        }
+                                        if isCurrent {
+                                            Text("· 播放中")
+                                                .foregroundColor(settings.accentColor)
+                                        }
+                                    }
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundColor(SFTheme.muted)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(8)
+                            .background(isCurrent ? SFTheme.surfaceElevated.opacity(0.9) : Color.black.opacity(0.28))
+                            .cornerRadius(10)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(14)
+            }
+        }
+        .background(.ultraThinMaterial)
+        .ignoresSafeArea(edges: .vertical)
     }
 
     // MARK: - Helpers
@@ -1500,12 +1640,12 @@ private struct InteractiveProgressBar: View {
                     if let b = loopEndB, b > a {
                         let endX = width * min(max(b / totalDuration, 0), 1)
                         Capsule()
-                            .fill(Color.cyan.opacity(0.78))
+                            .fill(accentColor.opacity(0.72))
                             .frame(width: max(4, endX - startX), height: barHeight + 2)
                             .offset(x: startX)
                     } else {
                         Circle()
-                            .fill(Color.cyan)
+                            .fill(accentColor)
                             .frame(width: 10, height: 10)
                             .offset(x: max(0, startX - 5))
                     }
@@ -1610,7 +1750,7 @@ private struct AddMarkerSheet: View {
                         } label: {
                             HStack {
                                 Image(systemName: selectedTagId == tag.id ? "checkmark.circle.fill" : "circle")
-                                    .foregroundColor(selectedTagId == tag.id ? .cyan : .secondary)
+                                    .foregroundColor(selectedTagId == tag.id ? settings.accentColor : .secondary)
                                 Text(tag.name)
                                     .foregroundColor(.primary)
                                 Spacer()
@@ -1794,6 +1934,61 @@ final class PlayerViewModel: ObservableObject {
                     }
                 }
         }
+    }
+
+    func startLocalFile(url: URL, startAt: Double = 0.0) {
+        hasCleanedUp = false
+        hasStartedPlaying = false
+        hasReachedEnd = false
+        attachObservers()
+        unreportedPlaySeconds = 0.0
+        lastPlayTickAt = nil
+        trackingSceneId = nil
+        trackingStashBaseURL = nil
+        trackingStashAPIKey = nil
+        trackingGatewayURL = ""
+        mode = .original
+        streamStartOffset = 0.0
+        errorMessage = nil
+        statusMessage = "正在打开本地原片..."
+
+        let item = AVPlayerItem(url: url)
+        statusCancellable = item.publisher(for: \.status)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in
+                guard let self else { return }
+                switch status {
+                case .readyToPlay:
+                    let dur = item.duration.seconds
+                    if dur.isFinite && dur > 0 {
+                        self.totalDuration = dur
+                    }
+                    self.statusMessage = nil
+                    if startAt > 1 {
+                        self.player.seek(to: CMTime(seconds: startAt, preferredTimescale: 600))
+                    }
+                    self.player.play()
+                case .failed:
+                    self.errorMessage = item.error?.localizedDescription ?? "无法播放本地原片"
+                default:
+                    break
+                }
+            }
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.hasReachedEnd = true
+                self.didReachEndTick += 1
+            }
+        }
+        player.replaceCurrentItem(with: item)
     }
 
     func startInitial(

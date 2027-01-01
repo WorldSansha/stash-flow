@@ -29,7 +29,15 @@ struct SceneDetailView: View {
 
     @State var scene: StashScene
     @State private var selectedTab: DetailTab = .overview
-    @State private var launchRequest: PlaybackLaunchRequest?
+    @EnvironmentObject private var watchlist: WatchlistStore
+    private struct Launch: Identifiable {
+        let id = UUID()
+        let scene: StashScene
+        let startAt: Double
+        let playlist: [StashScene]
+        let player: PlayerViewModel?
+    }
+    @State private var launchRequest: Launch?
     @State private var isUpdating: Bool = false
     @State private var showTagPicker: Bool = false
     @State private var statusBanner: String?
@@ -37,7 +45,6 @@ struct SceneDetailView: View {
     @State private var editing = false
     @State private var action: DetailAction?
     @State private var inlinePlayer: PlayerViewModel?
-    @State private var expandedPlayer: PlayerViewModel?
 
     private let api = StashAPI()
 
@@ -67,7 +74,31 @@ struct SceneDetailView: View {
                 .padding(.vertical, wide ? 16 : 14)
             }
         }
-        .background(SFTheme.canvas)
+        .background {
+            ZStack(alignment: .top) {
+                SFTheme.canvas.ignoresSafeArea()
+                CachedAsyncImage(
+                    url: settings.resolveStashMediaURL(scene.paths.screenshot),
+                    apiKey: settings.stashAPIKey,
+                    contentMode: .fill
+                ) {
+                    Color.clear
+                }
+                .frame(height: 360)
+                .blur(radius: 64)
+                .opacity(0.12)
+                .mask(
+                    LinearGradient(
+                        colors: [.black, .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .clipped()
+                .allowsHitTesting(false)
+            }
+            .ignoresSafeArea()
+        }
         .navigationTitle("视频详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -76,6 +107,7 @@ struct SceneDetailView: View {
                     Button { editing = true } label: {
                         Label("编辑视频", systemImage: "pencil")
                     }
+                    WatchlistButton(scene: scene)
                     DownloadButton(scene: scene)
                     Button(role: .destructive) { action = .deleteScene } label: {
                         Label("从媒体库删除", systemImage: "trash")
@@ -117,25 +149,23 @@ struct SceneDetailView: View {
             await refreshScene()
             await loadSimilarScenes()
         }
-        .fullScreenCover(item: $launchRequest, onDismiss: {
-            expandedPlayer = nil
-            Task { await refreshScene() }
-        }) { req in
-            PlayerView(
-                scene: req.scene,
-                initialStartTime: req.startAt,
-                initialMode: req.preferredMode,
-                playlist: req.playlist,
-                continuing: expandedPlayer
-            )
-            .environmentObject(settings)
+        .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
+            guard let fresh = note.object as? StashScene else { return }
+            if scene.id == fresh.id {
+                scene.resumeTime = fresh.resumeTime
+                scene.playCount = fresh.playCount
+                scene.oCounter = fresh.oCounter
+            }
+            if let index = similarScenes.firstIndex(where: { $0.id == fresh.id }) { similarScenes[index] = fresh }
+        }
+        .fullScreenCover(item: $launchRequest) { req in
+            PlayerView(scene: req.scene, initialStartTime: req.startAt,
+                       playlist: req.playlist, continuing: req.player)
         }
         .sheet(isPresented: $showTagPicker) {
             TagPickerSheet(
                 selectedTagIds: Set((scene.tags ?? []).map(\.id)),
-                onSave: { newIds in
-                    Task { await saveTags(newIds) }
-                }
+                onSave: saveTags
             )
             .environmentObject(settings)
         }
@@ -149,9 +179,8 @@ struct SceneDetailView: View {
             InlineScenePlayer(
                 player: inlinePlayer, scene: scene,
                 expand: {
-                    expandedPlayer = inlinePlayer
                     self.inlinePlayer = nil
-                    openFullscreen(at: inlinePlayer.currentTime)
+                    openFullscreen(at: inlinePlayer.currentTime, continuing: inlinePlayer)
                 },
                 close: closeInline,
                 capture: { time in action = .cover(time) }
@@ -271,11 +300,7 @@ struct SceneDetailView: View {
                 // Studio avatar + name + subheader
                 if let studio = scene.studio {
                     NavigationLink {
-                        LibraryView(
-                            title: studio.name,
-                            initialFilter: SceneQueryFilter(studioId: studio.id, studioName: studio.name),
-                            isRootTab: false
-                        )
+                        StudioDetailView(summary: studio)
                     } label: {
                         HStack(spacing: 10) {
                             SFTheme.surfaceElevated
@@ -374,7 +399,9 @@ struct SceneDetailView: View {
                     .frame(height: 40)
                     .background(SFTheme.surfaceElevated.opacity(0.82))
                     .clipShape(Capsule())
-                    .overlay(Capsule().stroke(SFTheme.border, lineWidth: 1))
+                    .overlay(Capsule().stroke(SFTheme.topLitBorder, lineWidth: 1))
+
+                    DownloadCircleButton(scene: scene)
                 }
             }
 
@@ -483,14 +510,7 @@ struct SceneDetailView: View {
                 HStack(spacing: 10) {
                     ForEach(performers) { perf in
                         NavigationLink {
-                            LibraryView(
-                                title: perf.name,
-                                initialFilter: SceneQueryFilter(
-                                    performerId: perf.id,
-                                    performerName: perf.name
-                                ),
-                                isRootTab: false
-                            )
+                            PerformerDetailView(summary: perf)
                         } label: {
                             HStack(spacing: 10) {
                                 SFTheme.surfaceElevated
@@ -554,11 +574,7 @@ struct SceneDetailView: View {
                 ) {
                     ForEach(tags) { tag in
                         NavigationLink {
-                            LibraryView(
-                                title: "#\(tag.name)",
-                                initialFilter: SceneQueryFilter(tagId: tag.id, tagName: tag.name),
-                                isRootTab: false
-                            )
+                            TagDetailView(entity: tag)
                         } label: {
                             Text(tag.name)
                                 .font(.caption.weight(.semibold))
@@ -775,15 +791,13 @@ struct SceneDetailView: View {
 
     // MARK: - API Actions
 
-    private func openFullscreen(at time: Double) {
-        launchRequest = PlaybackLaunchRequest(
-            scene: scene, startAt: time, preferredMode: nil, playlist: [scene] + similarScenes
-        )
+    private func openFullscreen(at time: Double, continuing player: PlayerViewModel? = nil) {
+        launchRequest = Launch(scene: scene, startAt: time, playlist: [scene] + similarScenes, player: player)
     }
 
     private func closeInline() {
         guard let player = inlinePlayer else { return }
-        scene.resumeTime = player.currentTime
+        if player.hasStartedPlaying { scene.resumeTime = player.currentTime }
         player.cleanup()
         inlinePlayer = nil
     }
@@ -800,6 +814,7 @@ struct SceneDetailView: View {
             case .deleteScene:
                 closeInline()
                 try await api.removeSceneRecord(baseURL: base, apiKey: key, id: scene.id, marker: false)
+                watchlist.remove(scene.id)
                 dismiss()
             case .deleteMarker(let marker):
                 try await api.removeSceneRecord(baseURL: base, apiKey: key, id: marker.id, marker: true)
@@ -840,6 +855,7 @@ struct SceneDetailView: View {
     }
 
     private func updateRating(_ newRating100: Int?) async {
+        guard !isUpdating else { return }
         isUpdating = true
         statusBanner = nil
         do {
@@ -851,6 +867,7 @@ struct SceneDetailView: View {
                 clearRating: (newRating100 == nil)
             )
             scene = updated
+            settings.mediaRevision += 1
         } catch {
             statusBanner = "评分更新失败: \(error.localizedDescription)"
         }
@@ -858,6 +875,7 @@ struct SceneDetailView: View {
     }
 
     private func incrementO() async {
+        guard !isUpdating else { return }
         isUpdating = true
         statusBanner = nil
         let feedback = UIImpactFeedbackGenerator(style: .medium)
@@ -869,6 +887,7 @@ struct SceneDetailView: View {
                 id: scene.id
             )
             scene.oCounter = newCount
+            settings.mediaRevision += 1
         } catch {
             statusBanner = "O-Counter 更新失败: \(error.localizedDescription)"
         }
@@ -876,6 +895,7 @@ struct SceneDetailView: View {
     }
 
     private func toggleOrganized() async {
+        guard !isUpdating else { return }
         isUpdating = true
         statusBanner = nil
         let target = !(scene.organized == true)
@@ -887,116 +907,68 @@ struct SceneDetailView: View {
                 organized: target
             )
             scene = updated
+            settings.mediaRevision += 1
         } catch {
             statusBanner = "状态更新失败: \(error.localizedDescription)"
         }
         isUpdating = false
     }
 
-    private func saveTags(_ tagIds: [String]) async {
+    private func saveTags(_ tagIds: [String]) async throws {
         isUpdating = true
         statusBanner = nil
-        do {
-            let updated = try await api.updateScene(
-                baseURL: settings.normalizedStashURL,
-                apiKey: settings.stashAPIKey,
-                id: scene.id,
-                tagIds: tagIds
-            )
-            scene = updated
-        } catch {
-            statusBanner = "标签更新失败: \(error.localizedDescription)"
-        }
-        isUpdating = false
+        defer { isUpdating = false }
+        scene = try await api.updateScene(baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey,
+                                          id: scene.id, tagIds: tagIds)
+        settings.mediaRevision += 1
+        Task { await loadSimilarScenes() }
     }
 }
 
-// MARK: - Tag Picker Sheet
-
 private struct TagPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var settings: AppSettings
-
     @State var selectedTagIds: Set<String>
-    let onSave: ([String]) -> Void
-
-    @State private var tags: [StashTag] = []
-    @State private var searchText: String = ""
-    @State private var isLoading: Bool = false
-
-    private let api = StashAPI()
+    let onSave: ([String]) async throws -> Void
+    @State private var searchText = ""
+    @State private var isSaving = false
+    @State private var failure: String?
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach(tags) { tag in
-                    let selected = selectedTagIds.contains(tag.id)
-                    Button {
-                        if selected {
-                            selectedTagIds.remove(tag.id)
-                        } else {
-                            selectedTagIds.insert(tag.id)
-                        }
-                    } label: {
-                        HStack {
-                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(selected ? SFTheme.skyBlue : .secondary)
-                            Text(tag.name)
-                                .foregroundColor(.primary)
-                            Spacer()
-                            Text("\(tag.sceneCount)")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
+                TagSelectionRows(query: searchText, selectedIDs: selectedTagIds) { tag in
+                    if !selectedTagIds.insert(tag.id).inserted { selectedTagIds.remove(tag.id) }
                 }
             }
-            .overlay {
-                if isLoading && tags.isEmpty {
-                    ProgressView("加载标签列表...")
-                }
-            }
-            .navigationTitle("管理标签 (已选 \(selectedTagIds.count))")
+            .disabled(isSaving)
+            .navigationTitle("管理标签 · 已选 \(selectedTagIds.count)")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, prompt: "搜索标签")
-            .onSubmit(of: .search) {
-                Task { await loadTags() }
-            }
-            .onChange(of: searchText) { newValue in
-                if newValue.isEmpty {
-                    Task { await loadTags() }
-                }
-            }
+            .searchable(text: $searchText, prompt: "搜索名称或别名")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") { dismiss() }.disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        onSave(Array(selectedTagIds))
-                        dismiss()
+                    Button(isSaving ? "保存中…" : "保存") {
+                        guard !isSaving else { return }
+                        isSaving = true
+                        Task {
+                            defer { isSaving = false }
+                            do {
+                                try await onSave(selectedTagIds.sorted())
+                                dismiss()
+                            } catch {
+                                failure = error.localizedDescription
+                            }
+                        }
                     }
+                    .disabled(isSaving)
                 }
             }
-            .task {
-                await loadTags()
-            }
+            .alert("标签保存失败", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                Button("好") {}
+            } message: { Text(failure ?? "") }
         }
-    }
-
-    private func loadTags() async {
-        isLoading = true
-        if let res = try? await api.fetchTags(
-            baseURL: settings.normalizedStashURL,
-            apiKey: settings.stashAPIKey,
-            page: 1,
-            perPage: 200,
-            query: searchText,
-            sort: .scenesCount,
-            descending: true
-        ) {
-            tags = res.tags
-        }
-        isLoading = false
+        .interactiveDismissDisabled(isSaving)
     }
 }

@@ -1,6 +1,8 @@
 import AVFoundation
+import Combine
 import Foundation
 import SwiftUI
+import UIKit
 
 struct ServerProfile: Codable, Identifiable, Equatable {
     var id = UUID()
@@ -8,15 +10,38 @@ struct ServerProfile: Codable, Identifiable, Equatable {
     var stashURL = ""
     var apiKey = ""
     var gatewayURL = ""
+
+    var normalized: Self {
+        var result = self
+        result.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        result.stashURL = AppSettings.normalizeBaseURL(stashURL)
+        result.gatewayURL = AppSettings.normalizeBaseURL(gatewayURL)
+        result.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        return result
+    }
+
+    var validAddresses: Bool {
+        func valid(_ value: String) -> Bool {
+            guard !value.contains(where: \.isWhitespace),
+                  let url = URLComponents(string: value),
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  let host = url.host, !host.isEmpty, url.url != nil else { return false }
+            if let port = url.port, !(1...65535).contains(port) { return false }
+            return url.query == nil && url.fragment == nil && url.user == nil && url.password == nil
+        }
+        return valid(stashURL) && (gatewayURL.isEmpty || valid(gatewayURL))
+    }
 }
 
 @MainActor
 final class AppSettings: ObservableObject {
     // The first profile is active. Store the complete selection in one atomic write.
     @Published private(set) var profiles: [ServerProfile]
+    @Published private(set) var profilesUnavailable = false
     @Published private(set) var libraryID = UUID()
     @Published var mediaRevision = 0
     private let profilesFile = URL.applicationSupportDirectory.appendingPathComponent("Servers.json")
+    private var unlockObserver: AnyCancellable?
     var activeServer: ServerProfile { profiles[0] }
     var stashAPIKey: String { activeServer.apiKey }
     @AppStorage("spotlightPreviewEnabled") var spotlightPreviewEnabled = true
@@ -29,26 +54,57 @@ final class AppSettings: ObservableObject {
     @AppStorage("cardDensity") var cardDensityRaw: String = CardDensity.standard.rawValue
 
     init() {
+        profiles = [ServerProfile(name: "服务器配置不可用")]
+        loadServers()
+        unlockObserver = NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)
+            .sink { [weak self] _ in
+                if self?.profilesUnavailable == true { self?.loadServers() }
+            }
+    }
+
+    func loadServers() {
+        guard UIApplication.shared.isProtectedDataAvailable else {
+            profilesUnavailable = true
+            return
+        }
         let defaults = UserDefaults.standard
-        if let data = try? Data(contentsOf: profilesFile),
-           let saved = try? JSONDecoder().decode([ServerProfile].self, from: data), !saved.isEmpty {
+        do {
+            let saved: [ServerProfile]
+            if FileManager.default.fileExists(atPath: profilesFile.path) {
+                let data = try Data(contentsOf: profilesFile)
+                saved = try JSONDecoder().decode([ServerProfile].self, from: data)
+                guard !saved.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+            } else {
+                // Persist the original profile UUID before creating any downloads.
+                saved = [ServerProfile(
+                    name: "默认服务器",
+                    stashURL: defaults.string(forKey: "stashURL") ?? "",
+                    apiKey: defaults.string(forKey: "stashAPIKey") ?? "",
+                    gatewayURL: defaults.string(forKey: "gatewayURL") ?? ""
+                ).normalized]
+                try writeServers(saved)
+            }
             profiles = saved
-        } else {
-            profiles = [ServerProfile(
-                name: "默认服务器",
-                stashURL: defaults.string(forKey: "stashURL") ?? "",
-                apiKey: defaults.string(forKey: "stashAPIKey") ?? "",
-                gatewayURL: defaults.string(forKey: "gatewayURL") ?? ""
-            )]
+            profilesUnavailable = false
+            libraryID = UUID()
+            defaults.removeObject(forKey: "stashAPIKey")
+        } catch {
+            // Never replace a protected or unreadable configuration with a new default.
+            profilesUnavailable = true
         }
     }
 
-    func setServers(_ updated: [ServerProfile]) throws {
-        guard let active = updated.first else { return }
+    private func writeServers(_ updated: [ServerProfile]) throws {
         try FileManager.default.createDirectory(at: profilesFile.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
         try JSONEncoder().encode(updated).write(to: profilesFile, options: [.atomic, .completeFileProtection])
-        let changed = active != activeServer
+    }
+
+    func setServers(_ updated: [ServerProfile]) throws {
+        guard let active = updated.first, !profilesUnavailable else { throw CocoaError(.fileReadNoPermission) }
+        try writeServers(updated)
+        let changed = active.id != activeServer.id || active.stashURL != activeServer.stashURL
+            || active.apiKey != activeServer.apiKey || active.gatewayURL != activeServer.gatewayURL
         profiles = updated
         if changed {
             ImageCacheManager.shared.clearAll()
@@ -72,6 +128,7 @@ final class AppSettings: ObservableObject {
     }
 
     var accentColor: Color { accentPreset.color }
+    var accentInkColor: Color { accentPreset.inkColor }
 
     var cardDensity: CardDensity {
         get { CardDensity(rawValue: cardDensityRaw) ?? .standard }
@@ -96,9 +153,9 @@ final class AppSettings: ObservableObject {
         set { rifeEnhanceModeRaw = newValue.rawValue }
     }
 
-    static func normalizeBaseURL(_ raw: String) -> String {
+    nonisolated static func normalizeBaseURL(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
+        while trimmed.hasSuffix("/") && !trimmed.hasSuffix("://") {
             trimmed.removeLast()
         }
         if !trimmed.isEmpty && !trimmed.contains("://") {

@@ -40,12 +40,14 @@ private struct ImageLibraryGrid: View {
                             } label: {
                                 Label(item.favorite ? "取消收藏" : "收藏", systemImage: item.favorite ? "heart.slash" : "heart")
                             }
+                            .disabled(library.saving)
                             Menu("评分") {
                                 ImageRatingButtons(item: item) { save($0, item: item) }
                             }
+                            .disabled(library.saving)
                         }
                         .onAppear {
-                            if item.id == library.items.last?.id {
+                            if item.id == library.items.last?.id, library.loadError == nil {
                                 Task { await library.loadNext(settings) }
                             }
                         }
@@ -71,6 +73,10 @@ private struct ImageLibraryGrid: View {
                 }
                 .foregroundColor(SFTheme.muted)
                 .padding(.top, 100)
+            } else if library.items.count < library.count {
+                Button("加载更多") { Task { await library.loadNext(settings) } }
+                    .buttonStyle(.bordered)
+                    .padding()
             }
         }
         .background(SFTheme.canvas)
@@ -147,10 +153,17 @@ private struct ImageLibraryGrid: View {
 
     private func thumbnail(_ item: ImageLibraryItem) -> some View {
         BoundedAsyncImage(
-            url: settings.resolveStashMediaURL(item.paths.cover ?? item.paths.thumbnail ?? item.paths.preview),
+            url: settings.resolveStashMediaURL(item.paths.cover ?? item.paths.thumbnail ?? item.fullSize),
             apiKey: settings.stashAPIKey, aspectRatio: query.galleries ? 0.75 : 1, alignment: .top
         ) {
             Image(systemName: "photo").foregroundColor(SFTheme.muted).frame(maxHeight: .infinity)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if item.isVideo {
+                Image(systemName: "play.fill")
+                    .font(.caption2.bold())
+                    .padding(8).background(.ultraThinMaterial, in: Circle()).padding(6)
+            }
         }
         .overlay(alignment: .topLeading) {
             if let rating = item.rating100, rating > 0 {

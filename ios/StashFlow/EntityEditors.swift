@@ -13,7 +13,9 @@ private extension StashAPI {
         let response: Result = try await execute(
             baseURL: baseURL, apiKey: apiKey, query: gql, variables: ["input": input]
         )
-        guard let performer = response.performerUpdate else { throw StashAPIError.emptyData }
+        guard let performer = response.performerUpdate, performer.id == (input["id"] as? String) else {
+            throw StashAPIError.emptyData
+        }
         return performer
     }
 
@@ -29,19 +31,11 @@ private extension StashAPI {
         let response: Result = try await execute(
             baseURL: baseURL, apiKey: apiKey, query: gql, variables: ["input": input]
         )
-        guard let tag = response.tagUpdate else { throw StashAPIError.emptyData }
+        guard let tag = response.tagUpdate, tag.id == (input["id"] as? String) else {
+            throw StashAPIError.emptyData
+        }
         return tag
     }
-}
-
-func validStashDate(_ value: String) -> Bool {
-    if value.isEmpty { return true }
-    let format = DateFormatter()
-    format.locale = Locale(identifier: "en_US_POSIX")
-    format.dateFormat = "yyyy-MM-dd"
-    format.isLenient = false
-    guard let date = format.date(from: value) else { return false }
-    return format.string(from: date) == value
 }
 
 struct EntityForm<Fields: View>: View {
@@ -67,14 +61,18 @@ struct EntityForm<Fields: View>: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         if saving {
-                            ProgressView()
+                            ProgressView().accessibilityLabel("正在保存")
                         } else {
                             Button("保存") {
+                                guard canSave, !saving else { return }
                                 saving = true
                                 Task {
                                     do {
                                         try await save()
                                         dismiss()
+                                    } catch StashAPIError.httpError(let status, _) {
+                                        errorMessage = "服务器返回 HTTP \(status)，请检查连接与权限后重试。"
+                                        saving = false
                                     } catch {
                                         errorMessage = error.localizedDescription
                                         saving = false
@@ -105,11 +103,11 @@ struct PerformerEditor: View {
     @State private var birthdate: String
     @State private var details: String
     @State private var rating: Double
-    private let performer: StashPerformer
+    @State private var performer: StashPerformer
     private let onSave: (StashPerformer) -> Void
 
     init(performer: StashPerformer, onSave: @escaping (StashPerformer) -> Void) {
-        self.performer = performer
+        _performer = State(initialValue: performer)
         self.onSave = onSave
         _name = State(initialValue: performer.name)
         _country = State(initialValue: performer.country ?? "")
@@ -122,10 +120,14 @@ struct PerformerEditor: View {
         birthdate == performer.birthdate || validStashDate(birthdate)
     }
 
+    private var changes: [String: Any] {
+        performer.changes(name: name, country: country, birthdate: birthdate, details: details, rating100: Int(rating))
+    }
+
     var body: some View {
         EntityForm(
             title: "编辑演员",
-            canSave: !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && validDate,
+            canSave: !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && validDate && !changes.isEmpty,
             save: save
         ) {
             Section("基本信息") {
@@ -158,27 +160,16 @@ struct PerformerEditor: View {
     }
 
     private func save() async throws {
-        var input: [String: Any] = ["id": performer.id]
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed != performer.name { input["name"] = trimmed }
-        if country != (performer.country ?? "") {
-            let value = country.trimmingCharacters(in: .whitespacesAndNewlines)
-            input["country"] = value.isEmpty ? NSNull() : value as Any
-        }
-        if birthdate != (performer.birthdate ?? "") {
-            input["birthdate"] = birthdate.isEmpty ? NSNull() : birthdate as Any
-        }
-        if details != (performer.details ?? "") {
-            input["details"] = details.isEmpty ? NSNull() : details as Any
-        }
-        if Int(rating) != (performer.rating100 ?? 0) {
-            input["rating100"] = rating == 0 ? NSNull() : Int(rating) as Any
-        }
-        guard input.count > 1 else { return }
+        var input = changes
+        guard !input.isEmpty else { return }
+        input["id"] = performer.id
+        let library = settings.libraryID
         let updated = try await StashAPI().editPerformer(
             baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey, input: input
         )
+        guard library == settings.libraryID else { return }
         onSave(updated)
+        settings.mediaRevision += 1
     }
 }
 
@@ -188,11 +179,11 @@ struct TagEditor: View {
     @State private var aliases: String
     @State private var details: String
     @State private var favorite: Bool
-    private let tag: StashTag
+    @State private var tag: StashTag
     private let onSave: (StashTag) -> Void
 
     init(tag: StashTag, onSave: @escaping (StashTag) -> Void) {
-        self.tag = tag
+        _tag = State(initialValue: tag)
         self.onSave = onSave
         _name = State(initialValue: tag.name)
         _aliases = State(initialValue: tag.aliases?.joined(separator: "\n") ?? "")
@@ -200,10 +191,14 @@ struct TagEditor: View {
         _favorite = State(initialValue: tag.favorite)
     }
 
+    private var changes: [String: Any] {
+        tag.changes(name: name, aliases: aliases, details: details, favorite: favorite)
+    }
+
     var body: some View {
         EntityForm(
             title: "编辑标签",
-            canSave: !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            canSave: !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !changes.isEmpty,
             save: save
         ) {
             Section("基本信息") {
@@ -220,23 +215,15 @@ struct TagEditor: View {
     }
 
     private func save() async throws {
-        var input: [String: Any] = ["id": tag.id]
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed != tag.name { input["name"] = trimmed }
-        if favorite != tag.favorite { input["favorite"] = favorite }
-        if details != (tag.description ?? "") {
-            input["description"] = details.isEmpty ? NSNull() : details as Any
-        }
-        if aliases != (tag.aliases?.joined(separator: "\n") ?? "") {
-            var seen: Set<String> = [trimmed.lowercased()]
-            input["aliases"] = aliases.split(whereSeparator: \.isNewline)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
-        }
-        guard input.count > 1 else { return }
+        var input = changes
+        guard !input.isEmpty else { return }
+        input["id"] = tag.id
+        let library = settings.libraryID
         let updated = try await StashAPI().editTag(
             baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey, input: input
         )
+        guard library == settings.libraryID else { return }
         onSave(updated)
+        settings.mediaRevision += 1
     }
 }

@@ -92,6 +92,8 @@ private final class PrivacyLock: NSObject, ObservableObject {
                      UIScene.didActivateNotification, UIScene.didDisconnectNotification] {
             center.addObserver(self, selector: #selector(sceneChanged(_:)), name: name, object: scene)
         }
+        center.addObserver(self, selector: #selector(sceneChanged(_:)),
+                           name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
         DispatchQueue.main.async { [weak self] in self?.updateVisibility() }
     }
 
@@ -100,17 +102,11 @@ private final class PrivacyLock: NSObject, ObservableObject {
         case UIScene.willDeactivateNotification:
             // System authentication also causes a temporary loss of focus.
             if enabled { showShield() }
-        case UIScene.didEnterBackgroundNotification:
-            pending?.invalidate()
-            pending = nil
-            checking = false
-            locked = true
-            promptOnActivation = true
-            unlockError = nil
+        case UIScene.didEnterBackgroundNotification, UIApplication.protectedDataWillBecomeUnavailableNotification:
+            resetAuthentication()
             if enabled { showShield() }
         case UIScene.didDisconnectNotification:
-            pending?.invalidate()
-            pending = nil
+            resetAuthentication()
             hideShield()
             scene = nil
         default:
@@ -118,9 +114,21 @@ private final class PrivacyLock: NSObject, ObservableObject {
         }
     }
 
+    private func resetAuthentication() {
+        pending?.invalidate()
+        pending = nil
+        checking = false
+        locked = true
+        promptOnActivation = true
+        unlockError = nil
+        settingsError = nil
+    }
+
     func settingChanged(_ enabled: Bool) {
+        guard enabled != self.enabled else { return }
+        // A setting changed in a different window has not authenticated this one.
+        resetAuthentication()
         self.enabled = enabled
-        locked = enabled && !opened
         updateVisibility()
     }
 
@@ -171,6 +179,7 @@ private final class PrivacyLock: NSObject, ObservableObject {
                 if success {
                     self.opened = true
                     self.locked = false
+                    if let target { self.enabled = target }
                     onSuccess?()
                 } else if target == nil {
                     self.unlockError = failure?.localizedDescription ?? "验证未通过，请重试。"

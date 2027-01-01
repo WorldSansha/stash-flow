@@ -6,13 +6,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var settings: AppSettings
 
-    @State private var isTesting = false
-    @State private var stashCheckResult: String?
-    @State private var gatewayCheckResult: String?
     @State private var cacheClearedNotice: Bool = false
-
-    private let stashAPI = StashAPI()
-    private let gatewayClient = RifeGatewayClient()
 
     var body: some View {
         Group {
@@ -89,28 +83,8 @@ struct SettingsView: View {
             }
 
             Section("连接测试与缓存") {
-                Button {
-                    Task { await testConnections() }
-                } label: {
-                    HStack {
-                        Text(isTesting ? "正在检测..." : "测试 Stash 与 RIFE 网关连接")
-                        Spacer()
-                        if isTesting {
-                            ProgressView()
-                        }
-                    }
-                }
-                .disabled(isTesting)
-
-                if let stashCheckResult {
-                    Text(stashCheckResult)
-                        .font(.caption)
-                        .foregroundColor(stashCheckResult.hasPrefix("✓") ? SFTheme.success : .orange)
-                }
-                if let gatewayCheckResult {
-                    Text(gatewayCheckResult)
-                        .font(.caption)
-                        .foregroundColor(gatewayCheckResult.hasPrefix("✓") ? SFTheme.success : .orange)
+                if !settings.profilesUnavailable {
+                    ServerConnectionTest(profile: settings.activeServer.normalized)
                 }
 
                 Button(role: .destructive) {
@@ -142,41 +116,69 @@ struct SettingsView: View {
         .background(SFTheme.canvas)
         .navigationTitle("设置")
     }
+}
 
-    private func testConnections() async {
-        isTesting = true
-        stashCheckResult = nil
-        gatewayCheckResult = nil
+struct ServerConnectionTest: View {
+    let profile: ServerProfile
+    @State private var request: ServerProfile?
+    @State private var stashResult: String?
+    @State private var gatewayResult: String?
 
-        async let stashTask: String = {
-            do {
-                let res = try await stashAPI.fetchScenes(
-                    baseURL: settings.normalizedStashURL,
-                    apiKey: settings.stashAPIKey,
-                    page: 1,
-                    perPage: 1
-                )
-                return "✓ 已连接 Stash，共 \(res.count) 个视频"
-            } catch {
-                return "✗ 连接失败: \(error.localizedDescription)"
+    var body: some View {
+        Button {
+            stashResult = nil
+            gatewayResult = nil
+            request = request == nil ? profile : nil
+        } label: {
+            HStack {
+                Text(request != nil ? "取消检测" : (profile.gatewayURL.isEmpty ? "测试 Stash 连接" : "测试 Stash 与 RIFE 网关连接"))
+                Spacer()
+                if request != nil { ProgressView() }
             }
-        }()
-
-        let gatewayURL = settings.normalizedGatewayURL
-        async let gwTask: String = {
-            guard !gatewayURL.isEmpty else { return "未配置补帧网关" }
+        }
+        .disabled(!profile.validAddresses)
+        .onChange(of: profile) { _ in
+            request = nil
+            stashResult = nil
+            gatewayResult = nil
+        }
+        .task(id: request) {
+            guard let snapshot = request else { return }
+            async let gateway: Void = checkGateway(snapshot)
             do {
-                let h = try await gatewayClient.fetchHealth(baseURL: gatewayURL)
-                let ver = h.rifeVersion.map { String(format: "v%.2f", $0) } ?? ""
-                let vfxTag = (h.nvvfxAvailable == true) ? " | RTX VFX 就绪" : ""
-                return "✓ 已连接网关 | \(h.gpu) | RIFE \(ver) \(h.rifeLoaded ? "就绪" : "未加载")\(vfxTag)"
+                let stats = try await StashAPI().fetchStats(baseURL: snapshot.stashURL, apiKey: snapshot.apiKey)
+                if !Task.isCancelled { stashResult = "✓ 已连接 Stash，共 \(stats.sceneCount) 个视频" }
+            } catch StashAPIError.httpError(let status, _) {
+                if !Task.isCancelled { stashResult = "Stash 连接失败（HTTP \(status)），请检查地址和 API Key。" }
             } catch {
-                return "✗ 连接失败: \(error.localizedDescription)"
+                if !Task.isCancelled { stashResult = "无法连接 Stash，请检查网络和服务器配置。" }
             }
-        }()
+            await gateway
+            if !Task.isCancelled { request = nil }
+        }
+        if let stashResult {
+            Text(stashResult).font(.caption).foregroundColor(stashResult.hasPrefix("✓") ? SFTheme.success : SFTheme.gold)
+        }
+        if let gatewayResult {
+            Text(gatewayResult).font(.caption).foregroundColor(gatewayResult.hasPrefix("✓") ? SFTheme.success : SFTheme.gold)
+        }
+    }
 
-        stashCheckResult = await stashTask
-        gatewayCheckResult = await gwTask
-        isTesting = false
+    private func checkGateway(_ snapshot: ServerProfile) async {
+        guard !snapshot.gatewayURL.isEmpty else { return }
+        do {
+            let health = try await RifeGatewayClient().fetchHealth(baseURL: snapshot.gatewayURL)
+            guard !Task.isCancelled else { return }
+            guard health.ok && health.cudaAvailable && health.rifeLoaded else {
+                let detail = !health.ok ? "健康检查失败" : (!health.cudaAvailable ? "CUDA 不可用" : "RIFE 未加载")
+                gatewayResult = "已连接网关，\(detail)。"
+                return
+            }
+            let version = health.rifeVersion.map { String(format: "v%.2f", $0) } ?? ""
+            let vfx = health.nvvfxAvailable == true ? " · RTX VFX 就绪" : ""
+            gatewayResult = "✓ 已连接网关 · \(health.gpu) · RIFE \(version) 就绪\(vfx)"
+        } catch {
+            if !Task.isCancelled { gatewayResult = "无法连接补帧网关，请检查网关地址和运行状态。" }
+        }
     }
 }

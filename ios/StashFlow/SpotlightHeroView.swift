@@ -1,6 +1,45 @@
 import AVFoundation
 import Combine
 import SwiftUI
+import UIKit
+
+// The privacy shield can remain the key window after the scene becomes active.
+// Observe the window hosting this preview, including on a multitasking iPad.
+struct PreviewWindowObserver: UIViewRepresentable {
+    @Binding var hasFocus: Bool
+
+    final class Probe: UIView {
+        var report: ((Bool) -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            if let window {
+                for name in [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification] {
+                    center.addObserver(self, selector: #selector(focusChanged(_:)), name: name, object: window)
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.report?(self.window?.isKeyWindow == true)
+            }
+        }
+
+        @objc private func focusChanged(_ notification: Notification) {
+            report?(notification.name == UIWindow.didBecomeKeyNotification)
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.isUserInteractionEnabled = false
+        probe.report = { hasFocus = $0 }
+        return probe
+    }
+
+    func updateUIView(_ uiView: Probe, context: Context) {}
+}
 
 struct SpotlightHeroView: View {
     let scenes: [StashScene]
@@ -13,13 +52,14 @@ struct SpotlightHeroView: View {
 
     @State private var currentIndex: Int = 0
     @State private var inViewport = false
+    @State private var hasFocus = false
 
     private var heroHeight: CGFloat {
         let screenH = UIScreen.main.bounds.height
         if sizeClass == .regular {
-            return min(max(screenH * 0.78, 520), 760)
+            return min(max(screenH * 0.58, 460), 580)
         } else {
-            return min(max(screenH * 0.68, 460), 620)
+            return min(max(screenH * 0.56, 400), 520)
         }
     }
 
@@ -31,9 +71,9 @@ struct SpotlightHeroView: View {
                         scene: scene,
                         heroHeight: heroHeight,
                         isWide: sizeClass == .regular,
-                        isActive: idx == currentIndex && inViewport && phase == .active && !reduceMotion,
+                        isActive: idx == currentIndex && inViewport && hasFocus && phase == .active && !reduceMotion,
                         onAdvance: {
-                            guard scenes.count > 1, currentIndex == idx else { return }
+                            guard scenes.count > 1, currentIndex == idx, hasFocus, inViewport else { return }
                             withAnimation(.easeInOut(duration: 0.45)) {
                                 currentIndex = (idx + 1) % scenes.count
                             }
@@ -135,13 +175,14 @@ struct SpotlightHeroView: View {
             }
         }
         .background(Color.black)
-        .clipShape(RoundedRectangle(cornerRadius: sizeClass == .regular ? 18 : 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: sizeClass == .regular ? 18 : 14, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: sizeClass == .regular ? 18 : 12, style: .continuous)
-                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+            RoundedRectangle(cornerRadius: sizeClass == .regular ? 18 : 14, style: .continuous)
+                .stroke(SFTheme.topLitBorder, lineWidth: 1)
         )
-        .shadow(color: .black.opacity(0.48), radius: 24, x: 0, y: 14)
+        .shadow(color: .black.opacity(0.32), radius: 18, x: 0, y: 10)
         .padding(.horizontal, 20)
+        .background(PreviewWindowObserver(hasFocus: $hasFocus))
         .background {
             GeometryReader { proxy in
                 let visible = proxy.frame(in: .global).intersection(UIScreen.main.bounds).height >= proxy.size.height * 0.5
@@ -229,6 +270,7 @@ private struct AbyssSpotlightSlide: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var kenBurnsExpanded = false
     @State private var stage = SpotlightStage.idle
+    @GestureState private var dragging = false
 
     private var previewURL: URL? {
         settings.spotlightPreviewEnabled ? settings.resolveStashMediaURL(scene.paths.preview) : nil
@@ -280,9 +322,16 @@ private struct AbyssSpotlightSlide: View {
                 .allowsHitTesting(false)
             }
 
-            // 2. Uniform solid black scrim (AbyssStash: rgba(0,0,0,0.60), no harsh gradient)
-            Color.black.opacity(stage == .playing ? 0.48 : 0.56)
-                .animation(transition, value: stage == .playing)
+            // 2. Cinematic scrim with gentle bottom grounding
+            ZStack {
+                Color.black.opacity(stage == .playing ? 0.42 : 0.52)
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.45)],
+                    startPoint: .center,
+                    endPoint: .bottom
+                )
+            }
+            .animation(transition, value: stage == .playing)
 
             // 3. Dead-Center Content Stack — EVERY pill is an independent real NavigationLink!
             VStack(spacing: 16) {
@@ -314,11 +363,12 @@ private struct AbyssSpotlightSlide: View {
 
                 // Attributes: Meta Pills Row (Studio & Performers clickable!) + Blue Tags Row (every tag clickable!)
                 VStack(spacing: 8) {
-                    metaPillsRow
+                    fittingPills(metaPillsRow)
                     if let tags = scene.tags, !tags.isEmpty {
-                        tagsPillsRow(tags)
+                        fittingPills(tagsPillsRow(tags))
                     }
                 }
+                .padding(.horizontal, isWide ? 0 : 36)
             }
             .padding(.horizontal, isWide ? 80 : 28)
             .padding(.bottom, 54)
@@ -374,29 +424,36 @@ private struct AbyssSpotlightSlide: View {
         }
         .frame(height: heroHeight)
         .clipped()
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12)
+                .updating($dragging) { value, dragging, _ in
+                    dragging = abs(value.translation.width) > abs(value.translation.height)
+                }
+        )
         .onAppear { resetSlide() }
         .onDisappear { stage = .idle }
         .onChange(of: isActive) { _ in resetSlide() }
         .onChange(of: previewURL) { _ in resetSlide() }
-        .task(id: stage) {
+        .task(id: dragging ? .idle : stage) {
+            guard isActive, !dragging else { return }
             // One clock owns both preview and paging. A playing preview advances on its end notification.
             switch stage {
             case .idle, .playing:
                 return
             case .cover:
                 try? await Task.sleep(nanoseconds: 50_000_000)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, stage == .cover else { return }
                 kenBurnsExpanded = true
                 try? await Task.sleep(nanoseconds: 1_950_000_000)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, stage == .cover else { return }
                 stage = previewURL == nil ? .still : .waiting
             case .waiting:
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, stage == .waiting else { return }
                 stage = .tail
             case .still, .tail:
                 try? await Task.sleep(nanoseconds: stage == .still ? 7_000_000_000 : 2_000_000_000)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !dragging, stage == .still || stage == .tail else { return }
                 onAdvance()
             }
         }
@@ -408,6 +465,16 @@ private struct AbyssSpotlightSlide: View {
     }
 
     // MARK: - AbyssStash Interactive Color-Coded Meta Pills
+
+    private func fittingPills<Pills: View>(_ pills: Pills) -> some View {
+        ViewThatFits(in: .horizontal) {
+            pills.fixedSize()
+            ScrollView(.horizontal, showsIndicators: false) {
+                pills.fixedSize()
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
 
     private var metaPillsRow: some View {
         let gold = SFTheme.gold
@@ -442,14 +509,10 @@ private struct AbyssSpotlightSlide: View {
                 defaultMetaPill(date)
             }
 
-            // REAL clickable Studio pill
+            // REAL clickable Studio pill -> StudioDetailView
             if let studio = scene.studio, !studio.name.isEmpty {
                 NavigationLink {
-                    LibraryView(
-                        title: studio.name,
-                        initialFilter: SceneQueryFilter(studioId: studio.id, studioName: studio.name),
-                        isRootTab: false
-                    )
+                    StudioDetailView(summary: studio)
                 } label: {
                     Text(studio.name)
                         .font(.system(size: 13, weight: .semibold))
@@ -464,15 +527,11 @@ private struct AbyssSpotlightSlide: View {
                 .buttonStyle(.plain)
             }
 
-            // REAL clickable Performer pills
+            // REAL clickable Performer pills -> PerformerDetailView
             if let performers = scene.performers, !performers.isEmpty {
                 ForEach(performers.prefix(2)) { perf in
                     NavigationLink {
-                        LibraryView(
-                            title: perf.name,
-                            initialFilter: SceneQueryFilter(performerId: perf.id, performerName: perf.name),
-                            isRootTab: false
-                        )
+                        PerformerDetailView(summary: perf)
                     } label: {
                         Text(perf.name)
                             .font(.system(size: 13, weight: .semibold))
@@ -512,11 +571,7 @@ private struct AbyssSpotlightSlide: View {
         return HStack(spacing: 6.5) {
             ForEach(shown) { tag in
                 NavigationLink {
-                    LibraryView(
-                        title: "#\(tag.name)",
-                        initialFilter: SceneQueryFilter(tagId: tag.id, tagName: tag.name),
-                        isRootTab: false
-                    )
+                    TagDetailView(entity: tag)
                 } label: {
                     Text(tag.name)
                         .font(.system(size: 12.5, weight: .semibold))

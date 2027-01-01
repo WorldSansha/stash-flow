@@ -34,8 +34,10 @@ struct ImageLibraryItem: Decodable, Identifiable {
         return files.first?.basename ?? folder?.basename ?? (image_count == nil ? "图片 #\(id)" : "图库 #\(id)")
     }
 
+    var isVideo: Bool { files.first?.kind == "VideoFile" }
+
     var fullSize: String? {
-        if files.first?.kind == "VideoFile" { return paths.preview ?? paths.thumbnail }
+        if isVideo { return paths.thumbnail }
         return paths.image ?? paths.preview ?? paths.thumbnail
     }
 }
@@ -149,48 +151,59 @@ private extension StashAPI {
 final class ImageLibrary: ObservableObject {
     @Published private(set) var items: [ImageLibraryItem] = []
     @Published private(set) var count = 0
-    @Published private(set) var loading = false
+    @Published private var request: UUID?
+    var loading: Bool { request != nil }
     @Published private(set) var saving = false
     @Published private(set) var loadError: String?
     @Published var editError: String?
 
     private let api = StashAPI()
     private var query: ImageLibraryQuery?
+    private var retryRefresh = false
 
     func load(_ next: ImageLibraryQuery, settings: AppSettings, refresh: Bool = false) async {
-        if query != next || refresh {
+        guard !Task.isCancelled else { return }
+        if query != next {
             query = next
             items = []
             count = 0
-            loading = false
-        } else if !items.isEmpty {
+            request = nil
+            loadError = nil
+        } else if !refresh && !items.isEmpty {
             return
         }
-        await loadNext(settings)
+        await loadNext(settings, refresh: refresh)
     }
 
-    func loadNext(_ settings: AppSettings) async {
-        guard let query, !loading, items.isEmpty || items.count < count else { return }
-        loading = true
+    func loadNext(_ settings: AppSettings, refresh: Bool = false) async {
+        let replace = refresh || (loadError != nil && retryRefresh)
+        guard let query, !Task.isCancelled, replace || (!loading && (items.isEmpty || items.count < count)) else { return }
+        let id = UUID()
+        request = id
+        defer { if request == id { request = nil } }
+        retryRefresh = replace
         loadError = nil
         do {
             // Keep the active spread stable until dismissal even after removing a favorite.
             let removed = query.favoritesOnly ? items.filter { !$0.favorite }.count : 0
-            let nextPage = (items.count - removed) / ImageLibraryQuery.pageSize + 1
+            let nextPage = replace ? 1 : (items.count - removed) / ImageLibraryQuery.pageSize + 1
             let result = try await api.imageLibraryPage(
                 baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey,
                 query: query, page: nextPage
             )
-            guard query == self.query else { return }
+            guard request == id, !Task.isCancelled else { return }
+            if replace {
+                items = result.items
+                count = result.count
+                return
+            }
             let previous = Set(items.map(\.id))
             let more = result.items.filter { !previous.contains($0.id) }
             items.append(contentsOf: more)
             count = more.isEmpty ? items.count : result.count + removed
         } catch {
-            guard query == self.query else { return }
-            if !Task.isCancelled { loadError = error.localizedDescription }
+            if request == id && !Task.isCancelled { loadError = error.localizedDescription }
         }
-        loading = false
     }
 
     func save(_ edit: ImageLibraryEdit, for item: ImageLibraryItem, settings: AppSettings) async {

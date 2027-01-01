@@ -4,6 +4,7 @@ struct GlobalSearchView: View {
     @EnvironmentObject private var settings: AppSettings
 
     @State private var query: String = ""
+    @State private var searchTask: Task<Void, Never>?
     @State private var isSearching: Bool = false
     @State private var hasSearched: Bool = false
 
@@ -22,31 +23,22 @@ struct GlobalSearchView: View {
     var body: some View {
         Group {
             if !hasSearched && query.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 46))
-                        .foregroundColor(.secondary.opacity(0.6))
-                    Text("全局搜索")
-                        .font(.title3.bold())
-                    Text("一次搜索同时查找演员、工作室、标签与视频")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                SFEmptyStateView(
+                    icon: "magnifyingglass",
+                    title: "全局搜索",
+                    message: "输入关键词自动同时查找演员、工作室、标签与视频"
+                )
                 .background(SFTheme.canvas)
             } else if isSearching {
                 ProgressView("正在全库搜索 \"\(query)\"...")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(SFTheme.canvas)
             } else if performers.isEmpty && studios.isEmpty && tags.isEmpty && scenes.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "doc.text.magnifyingglass")
-                        .font(.system(size: 42))
-                        .foregroundColor(.secondary)
-                    Text("没有找到与 \"\(query)\" 相关的结果")
-                        .font(.headline)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                SFEmptyStateView(
+                    icon: "doc.text.magnifyingglass",
+                    title: "没有找到相关结果",
+                    message: "换个关键词试试，例如演员名、工作室或标签"
+                )
                 .background(SFTheme.canvas)
             } else {
                 ScrollView {
@@ -100,11 +92,7 @@ struct GlobalSearchView: View {
                                     HStack(spacing: 10) {
                                         ForEach(studios) { studio in
                                             NavigationLink {
-                                                LibraryView(
-                                                    title: studio.name,
-                                                    initialFilter: SceneQueryFilter(studioId: studio.id, studioName: studio.name),
-                                                    isRootTab: false
-                                                )
+                                                StudioDetailView(studio: studio)
                                             } label: {
                                                 Label("\(studio.name) (\(studio.sceneCount))", systemImage: "building.2.fill")
                                                     .font(.subheadline.weight(.medium))
@@ -134,19 +122,16 @@ struct GlobalSearchView: View {
                                     HStack(spacing: 8) {
                                         ForEach(tags) { tag in
                                             NavigationLink {
-                                                LibraryView(
-                                                    title: "#\(tag.name)",
-                                                    initialFilter: SceneQueryFilter(tagId: tag.id, tagName: tag.name),
-                                                    isRootTab: false
-                                                )
+                                                TagDetailView(tag: tag)
                                             } label: {
                                                 Text("#\(tag.name) (\(tag.sceneCount))")
                                                     .font(.caption.weight(.semibold))
-                                                    .foregroundColor(settings.accentColor)
+                                                    .foregroundColor(SFTheme.skyBlue)
                                                     .padding(.horizontal, 12)
                                                     .padding(.vertical, 7)
-                                                    .background(settings.accentColor.opacity(0.14))
+                                                    .background(SFTheme.skyBlue.opacity(0.15))
                                                     .clipShape(Capsule())
+                                                    .overlay(Capsule().stroke(SFTheme.skyBlue.opacity(0.30), lineWidth: 1))
                                             }
                                             .buttonStyle(.plain)
                                         }
@@ -194,15 +179,24 @@ struct GlobalSearchView: View {
         }
         .searchable(text: $query, prompt: "搜索演员、工作室、标签、视频标题...")
         .onSubmit(of: .search) {
+            searchTask?.cancel()
             Task { await performSearch() }
         }
         .onChange(of: query) { newVal in
-            if newVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            searchTask?.cancel()
+            let trimmed = newVal.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
                 hasSearched = false
                 performers = []
                 studios = []
                 tags = []
                 scenes = []
+            } else {
+                searchTask = Task {
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    guard !Task.isCancelled else { return }
+                    await performSearch()
+                }
             }
         }
         .fullScreenCover(item: $launchRequest) { req in

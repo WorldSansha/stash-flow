@@ -8,6 +8,7 @@ enum SidebarDestination: String, Hashable, Identifiable {
     case images
     case groups
     case markers
+    case watchlist
     case downloads
     case reels
     case performers
@@ -25,21 +26,24 @@ enum SidebarDestination: String, Hashable, Identifiable {
 
 struct MainTabView: View {
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var downloads: OfflineDownloads
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var selection: SidebarDestination? = .home
+    @State private var visitedDestinations: [SidebarDestination] = [.home]
+    @State private var showSmartViews: Bool = true
     @State private var compactTab: Int = 0
     @State private var libraryPath: [SidebarDestination] = []
 
     private let mediaLinks: [(destination: SidebarDestination, label: String, icon: String)] = [
         (.scenes, "全部视频", "film.stack"),
+        (.watchlist, "稍后观看", "clock"),
         (.groups, "合集", "rectangle.stack"),
         (.galleries, "图库", "photo.on.rectangle.angled"),
         (.images, "图片", "photo"),
         (.markers, "高光标记", "bookmark"),
         (.performers, "演员", "person.2"),
         (.studios, "工作室", "building.2"),
-        (.tags, "标签", "tag"),
-        (.downloads, "离线下载", "arrow.down.circle")
+        (.tags, "标签", "tag")
     ]
 
     var body: some View {
@@ -53,7 +57,8 @@ struct MainTabView: View {
     // MARK: - iPad Native Sidebar (NavigationSplitView)
 
     private var iPadSidebarLayout: some View {
-        NavigationSplitView {
+        let active = selection ?? .home
+        return NavigationSplitView {
             List(selection: $selection) {
                 Section("发现") {
                     NavigationLink(value: SidebarDestination.home) {
@@ -75,25 +80,45 @@ struct MainTabView: View {
                     }
                 }
 
-                Section("快捷视图") {
-                    NavigationLink(value: SidebarDestination.smartUnwatched) {
-                        Label("未观看", systemImage: "eye.slash")
-                    }
-                    NavigationLink(value: SidebarDestination.smart4K) {
-                        Label("4K 超清", systemImage: "4k.tv")
-                    }
-                    NavigationLink(value: SidebarDestination.smartTopRated) {
-                        Label("高分精选 (4★+)", systemImage: "star.fill")
-                    }
-                    NavigationLink(value: SidebarDestination.smartFavPerformers) {
-                        Label("收藏演员作品", systemImage: "heart.fill")
-                    }
-                    NavigationLink(value: SidebarDestination.smartOrganized) {
-                        Label("已整理", systemImage: "checkmark.seal.fill")
+                Section {
+                    DisclosureGroup("快捷视图", isExpanded: $showSmartViews) {
+                        NavigationLink(value: SidebarDestination.smartUnwatched) {
+                            Label("未观看", systemImage: "eye.slash")
+                        }
+                        NavigationLink(value: SidebarDestination.smart4K) {
+                            Label("4K 超清", systemImage: "4k.tv")
+                        }
+                        NavigationLink(value: SidebarDestination.smartTopRated) {
+                            Label("高分精选 (4★+)", systemImage: "star.fill")
+                        }
+                        NavigationLink(value: SidebarDestination.smartFavPerformers) {
+                            Label("收藏演员作品", systemImage: "heart.fill")
+                        }
+                        NavigationLink(value: SidebarDestination.smartOrganized) {
+                            Label("已整理", systemImage: "checkmark.seal.fill")
+                        }
                     }
                 }
 
-                Section("系统") {
+                Section("本机与系统") {
+                    NavigationLink(value: SidebarDestination.downloads) {
+                        HStack {
+                            Label("离线下载", systemImage: "arrow.down.circle")
+                            Spacer()
+                            if downloads.activeTransferCount > 0 {
+                                Text("\(downloads.activeTransferCount) 进行中")
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundColor(settings.accentInkColor)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(settings.accentColor, in: Capsule())
+                            } else if downloads.savedCount > 0 {
+                                Text("\(downloads.savedCount)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundColor(SFTheme.muted)
+                            }
+                        }
+                    }
                     NavigationLink(value: SidebarDestination.settings) {
                         Label("设置", systemImage: "gearshape")
                     }
@@ -102,20 +127,61 @@ struct MainTabView: View {
             .listStyle(.sidebar)
             .navigationTitle("StashFlow")
         } detail: {
-            NavigationStack {
-                detailContent(for: selection ?? .home)
+            ZStack {
+                ForEach(visitedDestinations, id: \.self) { dest in
+                    if dest != .reels {
+                        NavigationStack {
+                            detailContent(for: dest)
+                        }
+                        .opacity(active == dest ? 1 : 0)
+                        .allowsHitTesting(active == dest)
+                        .accessibilityHidden(active != dest)
+                    }
+                }
+                if active == .reels {
+                    NavigationStack {
+                        detailContent(for: .reels)
+                    }
+                }
             }
-            .id(selection ?? .home)
         }
         .navigationSplitViewStyle(.balanced)
         .tint(settings.accentColor)
+        .onChange(of: selection) { newDest in
+            let target = newDest ?? .home
+            if target != .reels && !visitedDestinations.contains(target) {
+                visitedDestinations.append(target)
+            }
+        }
+    }
+
+    private func navigate(to dest: SidebarDestination) {
+        if sizeClass == .regular {
+            if dest != .reels && !visitedDestinations.contains(dest) {
+                visitedDestinations.append(dest)
+            }
+            selection = dest
+        } else {
+            switch dest {
+            case .home: compactTab = 0
+            case .scenes:
+                compactTab = 1
+                libraryPath = []
+            case .reels: compactTab = 2
+            case .search: compactTab = 3
+            case .settings: compactTab = 4
+            default:
+                compactTab = 1
+                libraryPath = [dest]
+            }
+        }
     }
 
     @ViewBuilder
     private func detailContent(for dest: SidebarDestination) -> some View {
         switch dest {
         case .home:
-            HomeView()
+            HomeView(onNavigate: navigate(to:))
         case .search:
             GlobalSearchView()
         case .scenes:
@@ -128,6 +194,8 @@ struct MainTabView: View {
             GroupsView()
         case .markers:
             MarkersView()
+        case .watchlist:
+            WatchlistView()
         case .downloads:
             DownloadsView()
         case .reels:
@@ -179,7 +247,7 @@ struct MainTabView: View {
     private var compactTabLayout: some View {
         TabView(selection: $compactTab) {
             NavigationStack {
-                HomeView()
+                HomeView(onNavigate: navigate(to:))
             }
             .tabItem {
                 Label("首页", systemImage: "house.fill")
@@ -195,6 +263,10 @@ struct MainTabView: View {
                                     Button { libraryPath.append(link.destination) } label: {
                                         Label(link.label, systemImage: link.icon)
                                     }
+                                }
+                                Divider()
+                                Button { libraryPath.append(.downloads) } label: {
+                                    Label("离线下载", systemImage: "arrow.down.circle")
                                 }
                             } label: {
                                 Label("媒体库", systemImage: "square.grid.2x2")

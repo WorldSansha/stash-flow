@@ -8,6 +8,7 @@ private struct SceneRelations: Decodable {
 
 struct SceneEditor: View {
     @EnvironmentObject private var settings: AppSettings
+    @State private var original: SceneMetadata
     @State private var draft: SceneMetadata
     @State private var choices: SceneRelations?
     @State private var loadError: String?
@@ -18,13 +19,15 @@ struct SceneEditor: View {
     init(scene: StashScene, onSave: @escaping (StashScene) -> Void) {
         self.scene = scene
         self.onSave = onSave
-        _draft = State(initialValue: SceneMetadata(scene))
+        let metadata = SceneMetadata(scene)
+        _original = State(initialValue: metadata)
+        _draft = State(initialValue: metadata)
     }
 
-    private var validDate: Bool { draft.date == scene.date || validStashDate(draft.date) }
+    private var validDate: Bool { draft.date == original.date || validStashDate(draft.date) }
 
     var body: some View {
-        EntityForm(title: "编辑视频", canSave: validDate && draft != SceneMetadata(scene), save: save) {
+        EntityForm(title: "编辑视频", canSave: validDate && !draft.changes(from: original).isEmpty, save: save) {
             Section("基本信息") {
                 TextField("标题", text: $draft.title, axis: .vertical)
                 HStack {
@@ -50,7 +53,8 @@ struct SceneEditor: View {
                             set: { draft.studioID = $0.first }
                         ), single: true)
                     } label: {
-                        LabeledContent("工作室", value: choices.studios.items.first { $0.id == draft.studioID }?.name ?? "未指定")
+                        let chosen = choices.studios.items.first { $0.id == draft.studioID }
+                        LabeledContent("工作室", value: draft.studioID == nil ? "未指定" : chosen?.name ?? scene.studio?.name ?? "已关联")
                     }
                 } else if let loadError {
                     Text(loadError).foregroundColor(SFTheme.gold)
@@ -68,6 +72,7 @@ struct SceneEditor: View {
     }
 
     private func load() async {
+        guard choices == nil else { return }
         loadError = nil
         do {
             let result: SceneRelations = try await api.execute(
@@ -83,16 +88,21 @@ struct SceneEditor: View {
                 }
                 """, variables: [:]
             )
-            choices = result
+            if !Task.isCancelled { choices = result }
         } catch {
-            loadError = error.localizedDescription
+            if !Task.isCancelled { loadError = "无法获取演员和工作室，仍可编辑其他信息。" }
         }
     }
 
     private func save() async throws {
+        let input = draft.changes(from: original)
+        guard !input.isEmpty else { return }
+        let library = settings.libraryID
         let updated = try await api.updateScene(
-            baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey, id: scene.id, metadata: draft
+            baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey, id: scene.id, metadata: input
         )
+        guard library == settings.libraryID else { return }
+        guard updated.id == scene.id else { throw StashAPIError.emptyData }
         onSave(updated)
     }
 }
@@ -112,6 +122,8 @@ private struct SceneRelationPicker: View {
                     ids = []
                     dismiss()
                 }
+            } else if !ids.isEmpty {
+                Button("清空已选演员（\(ids.count) 位）") { ids = [] }
             }
             ForEach(items.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }) { item in
                 Button {
@@ -139,5 +151,12 @@ private struct SceneRelationPicker: View {
         .background(SFTheme.canvas)
         .searchable(text: $query, prompt: "搜索\(title)")
         .navigationTitle(title)
+        .toolbar {
+            if !single {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
     }
 }

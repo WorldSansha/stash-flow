@@ -65,10 +65,17 @@ private struct ReelFeed: View {
     @State private var entries: [ReelEntry] = []
     @State private var index = 0
     @State private var total = 0
+    @State private var page = 0
+    @State private var randomSort = "random_\(Int.random(in: 1...99_999_999))"
+    @State private var loadedRevision: Int?
+    @State private var advanceAfterLoad = false
+    @State private var visible = false
+    @State private var hasFocus = false
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var counterError = false
     @State private var paused = false
-    @State private var dragOffsetY: CGFloat = 0
+    @GestureState private var dragOffsetY: CGFloat = 0
     @State private var launchRequest: PlaybackLaunchRequest?
     @State private var drilldownFilter: ReelsDrilldown?
 
@@ -76,19 +83,35 @@ private struct ReelFeed: View {
         let id = UUID()
         let title: String
         let filter: SceneQueryFilter
+        var markerTagID: String? = nil
     }
 
     private let api = StashAPI()
+    private let pageSize = 25
 
     var body: some View {
         ZStack {
             if entries.indices.contains(index) {
                 let entry = entries[index]
-                if phase == .active, launchRequest == nil, drilldownFilter == nil {
-                    ReelPlayback(entry: entry, isMuted: isMuted, paused: $paused)
-                        .id(entry.id)
-                        .ignoresSafeArea()
-                        .offset(y: dragOffsetY)
+                if visible, hasFocus, phase == .active, launchRequest == nil, drilldownFilter == nil {
+                    ZStack {
+                        BoundedAsyncImage(
+                            url: settings.resolveStashMediaURL(entry.highlight?.marker.screenshot ?? entry.scene.paths.screenshot),
+                            apiKey: settings.stashAPIKey,
+                            aspectRatio: 16 / 9,
+                            contentMode: .fit
+                        ) {
+                            Color.black
+                        }
+                        .opacity(0.68)
+                        .allowsHitTesting(false)
+
+                        ReelPlayback(entry: entry, isMuted: isMuted, paused: $paused)
+                            .id(entry.id)
+                    }
+                    .ignoresSafeArea()
+                    .offset(y: dragOffsetY)
+                    .animation(dragOffsetY == 0 ? .spring(response: 0.28, dampingFraction: 0.85) : nil, value: dragOffsetY)
                 }
                 VStack {
                     LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom)
@@ -105,11 +128,13 @@ private struct ReelFeed: View {
                     .onTapGesture { paused.toggle() }
                     .gesture(
                         DragGesture(minimumDistance: 30)
-                            .onChanged { dragOffsetY = $0.translation.height * 0.35 }
-                            .onEnded { value in
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                                    dragOffsetY = 0
+                            .updating($dragOffsetY) { value, offset, _ in
+                                if abs(value.translation.height) > abs(value.translation.width) {
+                                    offset = value.translation.height * 0.35
                                 }
+                            }
+                            .onEnded { value in
+                                guard abs(value.translation.height) > abs(value.translation.width) else { return }
                                 if value.translation.height < -70 {
                                     goNext()
                                 } else if value.translation.height > 70 {
@@ -161,8 +186,22 @@ private struct ReelFeed: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundColor(SFTheme.ink)
-        .task {
-            if entries.isEmpty { await loadBatch() }
+        .background(PreviewWindowObserver(hasFocus: $hasFocus))
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
+        .task(id: settings.mediaRevision) {
+            guard loadedRevision != settings.mediaRevision else { return }
+            entries.removeAll()
+            page = 0
+            total = 0
+            index = 0
+            isLoading = false
+            advanceAfterLoad = false
+            paused = false
+            await loadBatch()
+        }
+        .alert("未能更新计数，请稍后重试。", isPresented: $counterError) {
+            Button("好", role: .cancel) {}
         }
         .fullScreenCover(item: $launchRequest) { request in
             PlayerView(
@@ -173,11 +212,13 @@ private struct ReelFeed: View {
         }
         .sheet(item: $drilldownFilter) { target in
             NavigationStack {
-                LibraryView(
-                    title: target.title,
-                    initialFilter: target.filter,
-                    isRootTab: false
-                )
+                Group {
+                    if let tagID = target.markerTagID {
+                        MarkersView(initialTagID: tagID)
+                    } else {
+                        LibraryView(title: target.title, initialFilter: target.filter, isRootTab: false)
+                    }
+                }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("关闭") { drilldownFilter = nil }
@@ -230,14 +271,32 @@ private struct ReelFeed: View {
                     .buttonStyle(.plain)
                 }
             }
-            if !tags.isEmpty {
+            let performers = scene.performers ?? []
+            if !performers.isEmpty || !tags.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(tags.prefix(6)) { tag in
+                        ForEach(performers) { performer in
+                            Button {
+                                drilldownFilter = ReelsDrilldown(
+                                    title: performer.name,
+                                    filter: SceneQueryFilter(performerId: performer.id, performerName: performer.name)
+                                )
+                            } label: {
+                                Text(performer.name)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(SFTheme.lavender)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(SFTheme.lavender.opacity(0.18), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        ForEach(tags) { tag in
                             Button {
                                 drilldownFilter = ReelsDrilldown(
                                     title: "#\(tag.name)",
-                                    filter: SceneQueryFilter(tagId: tag.id, tagName: tag.name)
+                                    filter: SceneQueryFilter(tagId: tag.id, tagName: tag.name),
+                                    markerTagID: marker == nil ? nil : tag.id
                                 )
                             } label: {
                                 Text("#\(tag.name)")
@@ -254,7 +313,7 @@ private struct ReelFeed: View {
             }
             Button {
                 launchRequest = PlaybackLaunchRequest(
-                    scene: scene, startAt: marker?.seconds ?? 0, preferredMode: nil,
+                    scene: scene, startAt: entry.highlight?.startSeconds ?? 0, preferredMode: nil,
                     playlist: marker == nil ? entries.map(\.scene) : []
                 )
             } label: {
@@ -271,7 +330,7 @@ private struct ReelFeed: View {
 
     private func controls(_ scene: StashScene) -> some View {
         VStack(spacing: 12) {
-            Text("\(index + 1) / \(entries.count)")
+            Text("\(index + 1) / \(total)")
                 .font(.caption2.monospacedDigit())
             Button(action: goPrevious) { Image(systemName: "chevron.up") }
                 .disabled(index == 0)
@@ -301,9 +360,11 @@ private struct ReelFeed: View {
 
     private func loadBatch() async {
         guard !isLoading else { return }
+        let revision = settings.mediaRevision
+        let nextPage = page + 1
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if revision == settings.mediaRevision { isLoading = false } }
         do {
             let batch: [ReelEntry]
             let count: Int
@@ -311,24 +372,31 @@ private struct ReelFeed: View {
             case .scenes:
                 let result = try await api.fetchScenes(
                     baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey,
-                    page: 1, perPage: 25, sort: .random
+                    page: nextPage, perPage: pageSize, sortOverride: randomSort
                 )
                 batch = result.scenes.map { ReelEntry(scene: $0, highlight: nil) }
                 count = result.count
             case .markers:
                 let result = try await api.fetchMarkers(
                     baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey,
-                    page: 1, perPage: 25, random: true
+                    page: nextPage, perPage: pageSize, sort: randomSort
                 )
                 batch = result.markers.map { ReelEntry(scene: $0.scene, highlight: $0) }
                 count = result.count
             }
-            guard !Task.isCancelled else { return }
-            total = count
+            guard !Task.isCancelled, revision == settings.mediaRevision else { return }
+            loadedRevision = revision
+            page = nextPage
             let existing = Set(entries.map(\.id))
             entries.append(contentsOf: batch.filter { !existing.contains($0.id) })
+            total = page * pageSize >= count || batch.isEmpty ? entries.count : count
+            if advanceAfterLoad, !entries.isEmpty {
+                index = (index + 1) % entries.count
+                paused = false
+            }
+            advanceAfterLoad = false
         } catch {
-            if !Task.isCancelled { errorMessage = error.localizedDescription }
+            if !Task.isCancelled, revision == settings.mediaRevision { errorMessage = error.localizedDescription }
         }
     }
 
@@ -342,31 +410,30 @@ private struct ReelFeed: View {
         } else if entries.count >= total {
             index = 0
             paused = false
-        } else if !isLoading {
-            let previous = index
-            Task {
-                await loadBatch()
-                guard index == previous, errorMessage == nil, !entries.isEmpty else { return }
-                index = (index + 1) % entries.count
-                paused = false
-            }
+        } else {
+            advanceAfterLoad = true
+            if !isLoading { Task { await loadBatch() } }
         }
     }
 
     private func goPrevious() {
         guard index > 0 else { return }
+        advanceAfterLoad = false
         index -= 1
         paused = false
     }
 
     private func incrementO(sceneID: String) async {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        if let count = try? await api.incrementSceneO(
-            baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey, id: sceneID
-        ) {
+        do {
+            let count = try await api.incrementSceneO(
+                baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey, id: sceneID
+            )
             for position in entries.indices where entries[position].scene.id == sceneID {
                 entries[position].scene.oCounter = count
             }
+        } catch {
+            if !Task.isCancelled { counterError = true }
         }
     }
 }
@@ -394,6 +461,8 @@ private struct ReelPlayback: View {
     @State private var failed = false
     @State private var start = CMTime.zero
     @State private var started = false
+    @State private var seeking = false
+    @State private var readyForDisplay = false
 
     var body: some View {
         ZStack {
@@ -401,13 +470,19 @@ private struct ReelPlayback: View {
                 Text("预览不可用，请尝试播放原片").font(.subheadline)
             } else if let item {
                 ReelsVideoSurface(player: player)
+                    .opacity(readyForDisplay ? 1 : 0)
                     .onReceive(item.publisher(for: \.status).receive(on: RunLoop.main)) { status in
                         guard player.currentItem === item else { return }
                         if status == .failed {
                             tryFallback()
                         } else if status == .readyToPlay, !started {
                             started = true
-                            restart()
+                            if start == .zero {
+                                readyForDisplay = true
+                                if !paused { player.play() }
+                            } else {
+                                restart()
+                            }
                         }
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime, object: item)) { _ in
@@ -416,21 +491,25 @@ private struct ReelPlayback: View {
                     .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: item)) { _ in
                         if player.currentItem === item { tryFallback() }
                     }
+                if !readyForDisplay { ProgressView().tint(SFTheme.ink) }
             }
         }
         .onAppear {
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             try? AVAudioSession.sharedInstance().setActive(true)
+            failed = false
+            fallback = false
             configure()
         }
         .onChange(of: isMuted) { player.isMuted = $0 }
         .onChange(of: paused) { paused in
-            if paused { player.pause() } else if started { player.play() }
+            if paused { player.pause() } else if readyForDisplay && !seeking { player.play() }
         }
         .onDisappear {
             player.pause()
             player.replaceCurrentItem(with: nil)
             item = nil
+            readyForDisplay = false
         }
     }
 
@@ -447,25 +526,41 @@ private struct ReelPlayback: View {
         }
         let next = settings.mediaItem(for: url)
         start = .zero
-        if let highlight = entry.highlight, !fallback {
-            let seconds = max(0, highlight.marker.seconds)
-            let end = highlight.endSeconds.flatMap { $0 > seconds ? $0 : nil } ?? (seconds + 20)
-            start = CMTime(seconds: seconds, preferredTimescale: 600)
-            next.forwardPlaybackEndTime = CMTime(seconds: end, preferredTimescale: 600)
+        if let highlight = entry.highlight {
+            if !fallback {
+                guard highlight.previewEnd > highlight.startSeconds else {
+                    tryFallback()
+                    return
+                }
+                start = CMTime(seconds: highlight.startSeconds, preferredTimescale: 600)
+                next.forwardPlaybackEndTime = CMTime(seconds: highlight.previewEnd, preferredTimescale: 600)
+            } else if highlight.previewEnd > highlight.startSeconds {
+                let duration = highlight.previewEnd - highlight.startSeconds
+                next.forwardPlaybackEndTime = CMTime(seconds: duration, preferredTimescale: 600)
+            }
         }
         player.isMuted = isMuted
         player.pause()
         started = false
+        seeking = false
+        readyForDisplay = false
         player.replaceCurrentItem(with: next)
         item = next
     }
 
     private func restart() {
-        guard let item else { return }
+        guard let item, !seeking else { return }
+        seeking = true
         player.seek(to: start, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
             Task { @MainActor in
                 guard player.currentItem === item else { return }
-                if !finished { tryFallback() } else if !paused { player.play() }
+                seeking = false
+                guard finished else {
+                    tryFallback()
+                    return
+                }
+                readyForDisplay = true
+                if !paused { player.play() }
             }
         }
     }

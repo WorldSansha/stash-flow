@@ -11,6 +11,7 @@ struct PerformersView: View {
     @State private var errorMessage: String?
 
     @State private var searchText: String = ""
+    @State private var searchTask: Task<Void, Never>?
     @State private var sortField: PerformerSortField = .scenesCount
     @State private var sortDescending: Bool = true
     @State private var favoritesOnly: Bool = false
@@ -28,30 +29,16 @@ struct PerformersView: View {
                 ProgressView("正在加载演员...")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let errorMessage, performers.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "person.crop.circle.badge.exclamationmark")
-                        .font(.system(size: 40))
-                        .foregroundColor(.orange)
-                    Text(errorMessage)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 28)
-                    Button("重试") {
-                        Task { await reload() }
-                    }
-                    .buttonStyle(.borderedProminent)
+                SFErrorStateView(title: "无法加载演员", message: errorMessage) {
+                    Task { await reload() }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(SFTheme.canvas)
             } else if performers.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "person.2.slash")
-                        .font(.system(size: 40))
-                        .foregroundColor(.secondary)
-                    Text(favoritesOnly ? "暂无收藏的演员" : "没有找到匹配的演员")
-                        .font(.headline)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                SFEmptyStateView(
+                    icon: favoritesOnly ? "heart.slash" : "person.2.slash",
+                    title: favoritesOnly ? "暂无收藏的演员" : "没有找到匹配的演员"
+                )
+                .background(SFTheme.canvas)
             } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 18) {
@@ -94,11 +81,19 @@ struct PerformersView: View {
         .navigationTitle("演员 (\(totalCount))")
         .searchable(text: $searchText, prompt: "搜索演员姓名")
         .onSubmit(of: .search) {
+            searchTask?.cancel()
             Task { await reload() }
         }
         .onChange(of: searchText) { newValue in
+            searchTask?.cancel()
             if newValue.isEmpty {
                 Task { await reload() }
+            } else {
+                searchTask = Task {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    guard !Task.isCancelled else { return }
+                    await reload()
+                }
             }
         }
         .onChange(of: sortField) { _ in
@@ -275,12 +270,7 @@ private struct PerformerCardView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
         }
-        .background(SFTheme.surface)
-        .cornerRadius(13)
-        .overlay(
-            RoundedRectangle(cornerRadius: 13)
-                .stroke(SFTheme.border, lineWidth: 1)
-        )
+        .sfCardChrome()
         .contentShape(Rectangle())
     }
 }
@@ -289,11 +279,34 @@ struct PerformerDetailView: View {
     @EnvironmentObject private var settings: AppSettings
 
     @State var performer: StashPerformer
+    private let needsHydration: Bool
     var onUpdate: ((StashPerformer) -> Void)? = nil
     @State private var isUpdatingFavorite: Bool = false
     @State private var editing = false
     @State private var updateError: String?
     private let api = StashAPI()
+
+    init(performer: StashPerformer, onUpdate: ((StashPerformer) -> Void)? = nil) {
+        _performer = State(initialValue: performer)
+        self.needsHydration = false
+        self.onUpdate = onUpdate
+    }
+
+    init(summary: StashPerformerSummary, onUpdate: ((StashPerformer) -> Void)? = nil) {
+        _performer = State(initialValue: StashPerformer(
+            id: summary.id,
+            name: summary.name,
+            imagePath: summary.imagePath,
+            favorite: summary.favorite ?? false,
+            rating100: nil,
+            sceneCount: 0,
+            country: nil,
+            birthdate: nil,
+            details: nil
+        ))
+        self.needsHydration = true
+        self.onUpdate = onUpdate
+    }
 
     var body: some View {
         LibraryView(
@@ -305,6 +318,17 @@ struct PerformerDetailView: View {
             isRootTab: false,
             header: AnyView(performerHeader)
         )
+        .task {
+            if needsHydration {
+                if let full = try? await api.fetchPerformer(
+                    baseURL: settings.normalizedStashURL,
+                    apiKey: settings.stashAPIKey,
+                    id: performer.id
+                ) {
+                    performer = full
+                }
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {

@@ -18,9 +18,10 @@ struct LibraryView: View {
     @State private var errorMessage: String?
 
     @State private var searchText: String = ""
-    @State private var sortField = SceneSortField.createdAt.rawValue
+    @State private var searchTask: Task<Void, Never>?
+    @State private var sortField: String
     @State private var requestID = UUID()
-    @State private var pageSort = SceneSortField.createdAt.rawValue
+    @State private var pageSort: String
     @State private var submittedQuery = ""
     @State private var loadedRequest: LibraryRequest?
     @State private var sortDescending: Bool = true
@@ -41,6 +42,7 @@ struct LibraryView: View {
     init(
         title: String = "视频",
         initialFilter: SceneQueryFilter = SceneQueryFilter(),
+        initialSort: SceneSortField = .createdAt,
         isRootTab: Bool = true,
         header: AnyView? = nil
     ) {
@@ -49,39 +51,34 @@ struct LibraryView: View {
         self.isRootTab = isRootTab
         self.header = header
         _activeFilter = State(initialValue: initialFilter)
+        _sortField = State(initialValue: initialSort.rawValue)
+        _pageSort = State(initialValue: initialSort.rawValue)
+    }
+
+    private var activeSortLabel: String {
+        SceneSortField(rawValue: sortField)?.label ?? "自定义"
     }
 
     var body: some View {
         Group {
             if isLoading && scenes.isEmpty {
-                ProgressView("正在连接 Stash 媒体库...")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let errorMessage, scenes.isEmpty {
-                VStack(spacing: 14) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.system(size: 44))
-                        .foregroundColor(.orange)
-                    Text("无法加载 Stash 媒体库")
-                        .font(.headline)
-                    Text(errorMessage)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 32)
-                    HStack(spacing: 12) {
-                        Button("重试") {
-                            Task { await reload() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        if isRootTab {
-                            Button("打开设置") {
-                                showSettingsSheet = true
-                            }
-                            .buttonStyle(.bordered)
-                        }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let header { header }
+                        SFSceneSkeletonGrid(columns: columns)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(SFTheme.canvas)
+            } else if let errorMessage, scenes.isEmpty {
+                SFErrorStateView(
+                    title: "无法加载 Stash 媒体库",
+                    message: errorMessage,
+                    secondaryTitle: isRootTab ? "打开设置" : nil,
+                    secondaryAction: isRootTab ? { showSettingsSheet = true } : nil
+                ) {
+                    Task { await reload() }
+                }
+                .background(SFTheme.canvas)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
@@ -89,26 +86,17 @@ struct LibraryView: View {
                             header
                         }
 
-                        if isRootTab {
-                            quickFilterBar
-                        }
+                        quickFilterBar
 
                         if scenes.isEmpty {
-                            VStack(spacing: 10) {
-                                Image(systemName: "film.stack")
-                                    .font(.system(size: 40))
-                                    .foregroundColor(.secondary)
-                                Text("没有找到匹配的视频")
-                                    .font(.headline)
-                                if !activeFilter.isEmpty || !submittedQuery.isEmpty {
-                                    Button("清除筛选条件") {
-                                        resetFilters()
-                                    }
-                                    .buttonStyle(.bordered)
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 80)
+                            SFEmptyStateView(
+                                icon: "film.stack",
+                                title: "没有找到匹配的视频",
+                                message: !activeFilter.isEmpty || !submittedQuery.isEmpty ? "试试调整或清除当前筛选条件" : nil,
+                                actionTitle: (!activeFilter.isEmpty || !submittedQuery.isEmpty) ? "清除筛选条件" : nil,
+                                action: (!activeFilter.isEmpty || !submittedQuery.isEmpty) ? { resetFilters() } : nil
+                            )
+                            .padding(.vertical, 48)
                         } else {
                             LazyVGrid(columns: columns, spacing: 18) {
                                 ForEach(scenes) { scene in
@@ -140,10 +128,20 @@ struct LibraryView: View {
         .navigationTitle("\(title) (\(totalCount))")
         .searchable(text: $searchText, prompt: "搜索标题 / 文件名 / 标签")
         .onSubmit(of: .search) {
+            searchTask?.cancel()
             submittedQuery = searchText
         }
         .onChange(of: searchText) { newValue in
-            if newValue.isEmpty { submittedQuery = "" }
+            searchTask?.cancel()
+            if newValue.isEmpty {
+                submittedQuery = ""
+            } else {
+                searchTask = Task {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    guard !Task.isCancelled else { return }
+                    submittedQuery = newValue
+                }
+            }
         }
         .task(id: currentRequest) {
             if loadedRequest != currentRequest { await reload() }
@@ -155,7 +153,7 @@ struct LibraryView: View {
                 } label: {
                     let count = activeFilter.activeAdvancedCount
                     Image(systemName: count > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                        .foregroundColor(count > 0 ? .cyan : .primary)
+                        .foregroundColor(count > 0 ? settings.accentColor : SFTheme.ink)
                 }
 
                 Menu {
@@ -250,12 +248,47 @@ struct LibraryView: View {
             } label: {
                 Label("立即播放", systemImage: "play.fill")
             }
+            WatchlistButton(scene: scene)
             Divider()
+            Menu {
+                ForEach(1...5, id: \.self) { star in
+                    Button {
+                        Task { await quickRate(scene: scene, rating100: star * 20) }
+                    } label: {
+                        let current = Int(((Double(scene.rating100 ?? 0)) / 20.0).rounded())
+                        if current == star {
+                            Label("\(star) 星", systemImage: "checkmark")
+                        } else {
+                            Text("\(star) 星")
+                        }
+                    }
+                }
+                if (scene.rating100 ?? 0) > 0 {
+                    Divider()
+                    Button(role: .destructive) {
+                        Task { await quickRate(scene: scene, rating100: nil) }
+                    } label: {
+                        Label("清除评分", systemImage: "star.slash")
+                    }
+                }
+            } label: {
+                Label("快速评分", systemImage: "star")
+            }
+            Button {
+                Task { await quickToggleOrganized(for: scene) }
+            } label: {
+                Label(
+                    scene.organized == true ? "取消已整理" : "标记已整理",
+                    systemImage: scene.organized == true ? "checkmark.seal.fill" : "checkmark.seal"
+                )
+            }
             Button {
                 Task { await quickIncrementO(for: scene) }
             } label: {
                 Label("O-Counter +1 (\(scene.oCounter ?? 0))", systemImage: "flame.fill")
             }
+            Divider()
+            DownloadButton(scene: scene)
         } preview: {
             CardPreviewPopup(
                 scene: scene,
@@ -287,9 +320,75 @@ struct LibraryView: View {
         }
     }
 
+    private func quickRate(scene: StashScene, rating100: Int?) async {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if let updated = try? await api.updateScene(
+            baseURL: settings.normalizedStashURL,
+            apiKey: settings.stashAPIKey,
+            id: scene.id,
+            rating100: rating100,
+            clearRating: rating100 == nil
+        ), let idx = scenes.firstIndex(where: { $0.id == scene.id }) {
+            scenes[idx] = updated
+            settings.mediaRevision += 1
+        }
+    }
+
+    private func quickToggleOrganized(for scene: StashScene) async {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let next = !(scene.organized ?? false)
+        if let updated = try? await api.updateScene(
+            baseURL: settings.normalizedStashURL,
+            apiKey: settings.stashAPIKey,
+            id: scene.id,
+            organized: next
+        ), let idx = scenes.firstIndex(where: { $0.id == scene.id }) {
+            scenes[idx] = updated
+            settings.mediaRevision += 1
+        }
+    }
+
     private var quickFilterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                // Current sort indicator pill
+                Menu {
+                    ForEach(SceneSortField.allCases) { field in
+                        Button {
+                            sortField = field.rawValue
+                        } label: {
+                            if sortField == field.rawValue {
+                                Label(field.label, systemImage: "checkmark")
+                            } else {
+                                Text(field.label)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button {
+                        sortDescending.toggle()
+                    } label: {
+                        Label(
+                            sortDescending ? "当前：降序" : "当前：升序",
+                            systemImage: sortDescending ? "arrow.down" : "arrow.up"
+                        )
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: sortDescending ? "arrow.down" : "arrow.up")
+                            .font(.system(size: 10, weight: .bold))
+                        Text(activeSortLabel)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(SFTheme.inkSoft)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(SFTheme.surfaceElevated)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(SFTheme.topLitBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+
                 if let saved = activeFilter.saved {
                     FilterToggleChip(label: saved.name, systemImage: "bookmark.fill", isActive: true) {
                         resetFilters()
@@ -306,7 +405,7 @@ struct LibraryView: View {
                 FilterToggleChip(
                     label: "1080p+",
                     systemImage: "tv",
-                    isActive: activeFilter.resolution == .hd1080 || activeFilter.resolution == .uhd4k
+                    isActive: activeFilter.resolution == .hd1080
                 ) {
                     activeFilter.resolution = (activeFilter.resolution == .hd1080) ? .any : .hd1080
                 }
@@ -327,12 +426,14 @@ struct LibraryView: View {
                     activeFilter.organizedOnly.toggle()
                 }
 
-                FilterToggleChip(
-                    label: "收藏演员",
-                    systemImage: "heart.fill",
-                    isActive: activeFilter.favoritePerformersOnly
-                ) {
-                    activeFilter.favoritePerformersOnly.toggle()
+                if initialFilter.performerId == nil {
+                    FilterToggleChip(
+                        label: "收藏演员",
+                        systemImage: "heart.fill",
+                        isActive: activeFilter.favoritePerformersOnly
+                    ) {
+                        activeFilter.favoritePerformersOnly.toggle()
+                    }
                 }
 
                 FilterToggleChip(
@@ -347,17 +448,18 @@ struct LibraryView: View {
                     }
                 }
 
-                if !activeFilter.isEmpty {
+                if activeFilter != initialFilter {
                     Button {
                         resetFilters()
                     } label: {
                         Label("重置", systemImage: "xmark.circle.fill")
-                            .font(.caption.weight(.medium))
-                            .foregroundColor(.orange)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SFTheme.gold)
                             .padding(.horizontal, 11)
                             .padding(.vertical, 7)
-                            .background(Color.orange.opacity(0.14))
+                            .background(SFTheme.gold.opacity(0.14))
                             .clipShape(Capsule())
+                            .overlay(Capsule().stroke(SFTheme.gold.opacity(0.28), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                 }
@@ -480,7 +582,7 @@ private struct AdvancedFilterSheet: View {
                             } label: {
                                 HStack {
                                     Image(systemName: "bookmark.circle.fill")
-                                        .foregroundColor(.cyan)
+                                        .foregroundColor(SFTheme.gold)
                                     Text(sf.name)
                                         .foregroundColor(.primary)
                                     Spacer()
@@ -628,6 +730,7 @@ private struct PreviewVideoSurface: UIViewControllerRepresentable {
 // MARK: - Filter Chip & Scene Card
 
 private struct FilterToggleChip: View {
+    @EnvironmentObject private var settings: AppSettings
     let label: String
     let systemImage: String
     let isActive: Bool
@@ -637,17 +740,17 @@ private struct FilterToggleChip: View {
         Button(action: action) {
             Label(label, systemImage: systemImage)
                 .font(.caption.weight(.semibold))
-                .foregroundColor(isActive ? .black : .primary)
+                .foregroundColor(isActive ? settings.accentInkColor : SFTheme.inkSoft)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .background(isActive ? Color.cyan : Color(white: 0.16))
+                .background(isActive ? settings.accentColor : SFTheme.surface)
                 .clipShape(Capsule())
                 .overlay(
                     Capsule()
-                        .stroke(Color.white.opacity(isActive ? 0 : 0.1), lineWidth: 1)
+                        .stroke(isActive ? Color.clear : SFTheme.border, lineWidth: 1)
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SFPressScaleStyle(scale: 0.96))
     }
 }
 
@@ -678,27 +781,24 @@ struct SceneCardView: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     if scene.organized == true {
                         Image(systemName: "checkmark.seal.fill")
                             .font(.caption2)
                             .foregroundColor(SFTheme.success)
-                            .padding(5)
-                            .background(.black.opacity(0.72))
+                            .frame(width: 26, height: 26)
+                            .background(.black.opacity(0.62))
                             .clipShape(Circle())
                     }
                     Button(action: onQuickPlay) {
                         Image(systemName: "play.fill")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundColor(SFTheme.ink)
-                            .frame(width: 28, height: 28)
-                            .background(.black.opacity(0.72))
-                            .clipShape(Circle())
-                            .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                            .sfGlassCircle(size: 28)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(SFPressScaleStyle(scale: 0.92))
                 }
-                .padding(9)
+                .padding(8)
             }
 
             // Card Body (Title, clickable Studio, clickable Performer avatars, clickable Tag chips!)
@@ -707,7 +807,7 @@ struct SceneCardView: View {
                     SceneDetailView(scene: scene)
                 } label: {
                     Text(scene.displayTitle)
-                        .font(.system(size: 15.5, weight: .bold))
+                        .font(.system(size: 15, weight: .bold))
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                         .foregroundColor(SFTheme.ink)
@@ -718,11 +818,7 @@ struct SceneCardView: View {
                 HStack(spacing: 8) {
                     if let studio = scene.studio, !studio.name.isEmpty {
                         NavigationLink {
-                            LibraryView(
-                                title: studio.name,
-                                initialFilter: SceneQueryFilter(studioId: studio.id, studioName: studio.name),
-                                isRootTab: false
-                            )
+                            StudioDetailView(summary: studio)
                         } label: {
                             Text(studio.name)
                                 .foregroundColor(SFTheme.gold)
@@ -749,12 +845,12 @@ struct SceneCardView: View {
                 .font(.caption2)
                 .foregroundColor(SFTheme.muted)
 
-                // AbyssStash Footer Strip: EVERY performer avatar & tag chip is a real NavigationLink!
+                // AbyssStash Footer Strip: EVERY performer avatar & tag chip routes to its Detail view!
                 let performers = scene.performers ?? []
                 let tags = scene.tags ?? []
                 if !performers.isEmpty || !tags.isEmpty {
                     Divider()
-                        .background(Color.white.opacity(0.12))
+                        .background(Color.white.opacity(0.08))
                         .padding(.top, 2)
 
                     HStack(spacing: 8) {
@@ -762,14 +858,10 @@ struct SceneCardView: View {
                             HStack(spacing: -8) {
                                 ForEach(performers.prefix(3)) { perf in
                                     NavigationLink {
-                                        LibraryView(
-                                            title: perf.name,
-                                            initialFilter: SceneQueryFilter(performerId: perf.id, performerName: perf.name),
-                                            isRootTab: false
-                                        )
+                                        PerformerDetailView(summary: perf)
                                     } label: {
                                         SFTheme.surfaceElevated
-                                            .frame(width: 30, height: 30)
+                                            .frame(width: 28, height: 28)
                                             .overlay(alignment: .top) {
                                                 CachedAsyncImage(
                                                     url: settings.resolveStashMediaURL(perf.imagePath),
@@ -782,7 +874,7 @@ struct SceneCardView: View {
                                                 }
                                             }
                                             .clipShape(Circle())
-                                            .overlay(Circle().stroke(SFTheme.surfaceElevated, lineWidth: 1.5))
+                                            .overlay(Circle().stroke(SFTheme.cardFill, lineWidth: 1.5))
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -795,21 +887,17 @@ struct SceneCardView: View {
                             HStack(spacing: 4) {
                                 ForEach(tags.prefix(2)) { tag in
                                     NavigationLink {
-                                        LibraryView(
-                                            title: "#\(tag.name)",
-                                            initialFilter: SceneQueryFilter(tagId: tag.id, tagName: tag.name),
-                                            isRootTab: false
-                                        )
+                                        TagDetailView(entity: tag)
                                     } label: {
                                         Text(tag.name)
                                             .font(.system(size: 10.5, weight: .semibold))
-                                            .foregroundColor(SFTheme.accent)
+                                            .foregroundColor(SFTheme.skyBlue)
                                             .lineLimit(1)
                                             .padding(.horizontal, 7)
                                             .padding(.vertical, 3.5)
-                                            .background(SFTheme.accent.opacity(0.12))
+                                            .background(SFTheme.skyBlue.opacity(0.14))
                                             .clipShape(Capsule())
-                                            .overlay(Capsule().stroke(SFTheme.accent.opacity(0.26), lineWidth: 0.8))
+                                            .overlay(Capsule().stroke(SFTheme.skyBlue.opacity(0.28), lineWidth: 0.8))
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -822,7 +910,7 @@ struct SceneCardView: View {
                                             .foregroundColor(SFTheme.inkSoft)
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 3.5)
-                                            .background(SFTheme.surface.opacity(0.7))
+                                            .background(SFTheme.surfaceElevated)
                                             .clipShape(Capsule())
                                     }
                                     .buttonStyle(.plain)
@@ -833,15 +921,10 @@ struct SceneCardView: View {
                     .padding(.top, 2)
                 }
             }
-            .padding(.horizontal, 11)
+            .padding(.horizontal, 12)
             .padding(.vertical, 10)
         }
-        .background(SFTheme.cardFill)
-        .cornerRadius(12)
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(SFTheme.border, lineWidth: 1)
-        )
+        .sfCardChrome()
     }
 
     private var thumbnailBody: some View {
@@ -860,58 +943,47 @@ struct SceneCardView: View {
                 let colors = SFTheme.ratingTierColors(for: star)
                 HStack(spacing: 3) {
                     Image(systemName: "star.fill")
-                        .font(.system(size: 10))
+                        .font(.system(size: 9.5))
                     Text(String(format: "%.1f", star))
-                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                        .font(.system(size: 11.5, weight: .bold).monospacedDigit())
                 }
                 .foregroundColor(colors.fg)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
                 .background(colors.bg)
                 .clipShape(Capsule())
-                .padding(9)
+                .padding(8)
             }
         }
-        .overlay(alignment: .bottomLeading) {
-            HStack(spacing: 5) {
-                if let res = scene.resolutionLabel {
-                    Text(res.uppercased())
-                        .font(.system(size: 11, weight: .bold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(.black.opacity(0.72))
-                        .foregroundColor(SFTheme.ink)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 1))
-                }
-                if scene.durationSeconds > 0 {
-                    Text(scene.formattedDuration)
-                        .font(.system(size: 11, weight: .bold).monospacedDigit())
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(.black.opacity(0.72))
-                        .foregroundColor(SFTheme.ink)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 1))
-                }
+        .overlay(alignment: .bottomTrailing) {
+            let badgeParts: [String] = [
+                scene.resolutionLabel?.uppercased(),
+                scene.durationSeconds > 0 ? scene.formattedDuration : nil
+            ].compactMap { $0 }
+            if !badgeParts.isEmpty {
+                Text(badgeParts.joined(separator: " · "))
+                    .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.72))
+                    .foregroundColor(SFTheme.ink)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.8))
+                    .padding(.trailing, 8)
+                    .padding(.bottom, scene.resumeProgress != nil ? 10 : 8)
             }
-            .padding(.leading, 9)
-            .padding(.bottom, scene.resumeProgress != nil ? 22 : 9)
         }
         .overlay(alignment: .bottom) {
             if let progress = scene.resumeProgress {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.black.opacity(0.66))
-                        Capsule()
-                            .fill(SFTheme.ink.opacity(0.92))
-                            .frame(width: max(6, geo.size.width * progress))
+                        Rectangle().fill(Color.black.opacity(0.55))
+                        Rectangle()
+                            .fill(SFTheme.accent.opacity(0.95))
+                            .frame(width: max(4, geo.size.width * progress))
                     }
                 }
-                .frame(height: 5)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 9)
+                .frame(height: 3)
             }
         }
     }

@@ -8,7 +8,16 @@ struct StashFlowApp: App {
     var body: some Scene {
         WindowGroup {
             PrivacyGate {
-                MainTabView().id(settings.libraryID)
+                if settings.profilesUnavailable {
+                    VStack(spacing: 16) {
+                        Label("暂时无法读取服务器配置", systemImage: "lock")
+                        Text("请解锁设备后重试，原配置会保留。")
+                            .foregroundColor(SFTheme.muted)
+                        Button("重试") { settings.loadServers() }
+                            .buttonStyle(.bordered)
+                    }
+                } else {
+                    WatchlistScope(server: settings.activeServer).id(settings.libraryID)
                     .alert("离线下载", isPresented: Binding(
                         get: { downloads.errorMessage != nil },
                         set: { if !$0 { downloads.errorMessage = nil } }
@@ -17,6 +26,7 @@ struct StashFlowApp: App {
                     } message: {
                         Text(downloads.errorMessage ?? "")
                     }
+                }
             }
             .environmentObject(settings)
             .environmentObject(downloads)

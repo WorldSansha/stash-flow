@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 struct SceneHighlight: Decodable, Identifiable {
     let marker: StashSceneMarker
@@ -7,6 +7,13 @@ struct SceneHighlight: Decodable, Identifiable {
     let tags: [StashNamedEntity]
 
     var id: String { marker.id }
+    var startSeconds: Double { max(0, marker.seconds) }
+
+    // Range markers use their explicit end. A point marker previews up to 20s.
+    var previewEnd: Double {
+        let end = endSeconds.flatMap { $0 > startSeconds ? $0 : nil } ?? (startSeconds + 20)
+        return scene.durationSeconds > 0 ? min(end, scene.durationSeconds) : end
+    }
 
     private enum CodingKeys: String, CodingKey {
         case scene, tags
@@ -20,7 +27,8 @@ struct SceneHighlight: Decodable, Identifiable {
         scene = try fields.decode(StashScene.self, forKey: .scene)
         endSeconds = try fields.decodeIfPresent(Double.self, forKey: .endSeconds)
         let additional = try fields.decode([StashNamedEntity].self, forKey: .tags)
-        tags = (marker.primaryTag.map { [$0] } ?? []) + additional.filter { $0.id != marker.primaryTag?.id }
+        var seen = Set<String>()
+        tags = ((marker.primaryTag.map { [$0] } ?? []) + additional).filter { seen.insert($0.id).inserted }
     }
 }
 
@@ -48,7 +56,7 @@ private struct MarkerTagPayload: Decodable {
 extension StashAPI {
     func fetchMarkers(
         baseURL: String, apiKey: String, page: Int, perPage: Int = 36,
-        tagID: String? = nil, random: Bool = false
+        tagID: String? = nil, sort: String = "created_at"
     ) async throws -> MarkerPage {
         let query = """
         query MarkerPage($filter: FindFilterType, $markers: SceneMarkerFilterType) {
@@ -66,7 +74,7 @@ extension StashAPI {
         var variables: [String: Any] = [
             "filter": [
                 "page": page, "per_page": perPage,
-                "sort": random ? "random" : "created_at", "direction": "DESC"
+                "sort": sort, "direction": "DESC"
             ]
         ]
         if let tagID {
@@ -98,7 +106,15 @@ extension StashAPI {
     }
 }
 
+#if os(iOS)
+import SwiftUI
+
 struct MarkersView: View {
+    private struct Request: Equatable {
+        let tagID: String?
+        let revision: Int
+    }
+
     @EnvironmentObject private var settings: AppSettings
     @State private var tags: [StashNamedEntity] = []
     @State private var tagID: String?
@@ -109,8 +125,17 @@ struct MarkersView: View {
     @State private var isLoading = false
     @State private var failure: (message: String, page: Int)?
     @State private var launchRequest: PlaybackLaunchRequest?
-    @State private var loadedRevision: Int?
+    @State private var loadedRequest: Request?
+    @State private var loadID = UUID()
     private let api = StashAPI()
+
+    init(initialTagID: String? = nil) {
+        _tagID = State(initialValue: initialTagID)
+    }
+
+    private var request: Request {
+        Request(tagID: tagID, revision: settings.mediaRevision)
+    }
 
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: settings.cardDensity.sceneMinWidth,
@@ -120,20 +145,30 @@ struct MarkersView: View {
     var body: some View {
         VStack(spacing: 0) {
             if !tags.isEmpty || tagID != nil || tagLoadFailed {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        filterButton("全部", id: nil)
-                        ForEach(tags) { tag in
-                            filterButton(tag.name, id: tag.id)
+                HStack(spacing: 8) {
+                    filterButton("全部", id: nil).fixedSize()
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(tags) { tag in
+                                    filterButton(tag.name, id: tag.id)
+                                }
+                                if tagLoadFailed {
+                                    Button("重新加载标签") { Task { await loadTags() } }
+                                        .font(.subheadline)
+                                }
+                            }
                         }
-                        if tagLoadFailed {
-                            Button("重新加载标签") { Task { await loadTags() } }
-                                .font(.subheadline)
+                        .task(id: tags) {
+                            if let tagID { proxy.scrollTo(tagID, anchor: .center) }
+                        }
+                        .onChange(of: tagID) { id in
+                            if let id { proxy.scrollTo(id, anchor: .center) }
                         }
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
                 }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
             }
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 18) {
@@ -166,10 +201,7 @@ struct MarkersView: View {
                             Text("播放视频时，轻点顶栏的书签图标添加高光。")
                                 .font(.subheadline).foregroundColor(SFTheme.muted)
                         } else {
-                            Button("查看全部") {
-                                page = 0
-                                tagID = nil
-                            }
+                            Button("查看全部") { tagID = nil }
                         }
                     }
                     .padding(.vertical, 80)
@@ -183,11 +215,14 @@ struct MarkersView: View {
         }
         .background(SFTheme.canvas)
         .navigationTitle("场景标记 (\(total))")
-        .task { await loadTags() }
-        .task(id: tagID) {
-            if page == 0 || loadedRevision != settings.mediaRevision {
-                await load(page: 1)
-            }
+        .task(id: settings.mediaRevision) { await loadTags() }
+        .task(id: request) {
+            guard loadedRequest != request else { return }
+            loadedRequest = nil
+            markers.removeAll()
+            total = 0
+            page = 0
+            await load(page: 1)
         }
         .fullScreenCover(item: $launchRequest) { request in
             PlayerView(scene: request.scene, initialStartTime: request.startAt)
@@ -197,12 +232,6 @@ struct MarkersView: View {
 
     private func filterButton(_ title: String, id: String?) -> some View {
         Button {
-            guard tagID != id else { return }
-            markers.removeAll()
-            total = 0
-            page = 0
-            isLoading = false
-            failure = nil
             tagID = id
         } label: {
             Text(title)
@@ -219,7 +248,7 @@ struct MarkersView: View {
         let marker = highlight.marker
         return VStack(alignment: .leading, spacing: 0) {
             Button {
-                launchRequest = PlaybackLaunchRequest(scene: highlight.scene, startAt: marker.seconds, preferredMode: nil)
+                launchRequest = PlaybackLaunchRequest(scene: highlight.scene, startAt: highlight.startSeconds, preferredMode: nil)
             } label: {
                 VStack(alignment: .leading, spacing: 0) {
                     BoundedAsyncImage(
@@ -237,24 +266,30 @@ struct MarkersView: View {
                             .background(.ultraThinMaterial, in: Capsule())
                             .padding(10)
                     }
-                    HStack {
-                        Text(marker.displayTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        if let tag = marker.primaryTag, tag.name != marker.displayTitle {
-                            Text(tag.name)
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                                .foregroundColor(SFTheme.skyBlue)
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(SFTheme.skyBlue.opacity(0.14), in: Capsule())
+                    Text(marker.displayTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 10)
+                }
+                .foregroundColor(SFTheme.ink)
+            }
+            if !highlight.tags.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(highlight.tags) { tag in
+                            Button { tagID = tag.id } label: {
+                                Text(tag.name)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(SFTheme.skyBlue)
+                                    .padding(.horizontal, 9).padding(.vertical, 5)
+                                    .background(SFTheme.skyBlue.opacity(0.14), in: Capsule())
+                            }
                         }
                     }
                     .padding(.horizontal, 12)
-                    .padding(.top, 10)
                 }
-                .foregroundColor(SFTheme.ink)
+                .padding(.top, 8)
             }
             NavigationLink {
                 SceneDetailView(scene: highlight.scene)
@@ -288,19 +323,20 @@ struct MarkersView: View {
     }
 
     private func load(page requestedPage: Int) async {
-        guard !isLoading else { return }
-        let selectedID = tagID
-        let revision = settings.mediaRevision
+        guard requestedPage == 1 || (!isLoading && loadedRequest == request) else { return }
+        let requested = request
+        let ticket = UUID()
+        loadID = ticket
         isLoading = true
         failure = nil
-        defer { if selectedID == tagID { isLoading = false } }
+        defer { if ticket == loadID { isLoading = false } }
         do {
             let result = try await api.fetchMarkers(
                 baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey,
-                page: requestedPage, tagID: selectedID
+                page: requestedPage, tagID: requested.tagID
             )
-            guard !Task.isCancelled, selectedID == tagID else { return }
-            loadedRevision = revision
+            guard !Task.isCancelled, ticket == loadID, requested == request else { return }
+            loadedRequest = requested
             if requestedPage == 1 {
                 markers = result.markers
             } else {
@@ -310,7 +346,10 @@ struct MarkersView: View {
             total = result.count
             page = requestedPage
         } catch {
-            if !Task.isCancelled, selectedID == tagID { failure = (error.localizedDescription, requestedPage) }
+            if !Task.isCancelled, ticket == loadID, requested == request {
+                failure = (error.localizedDescription, requestedPage)
+            }
         }
     }
 }
+#endif

@@ -11,6 +11,7 @@ struct StudiosView: View {
     @State private var errorMessage: String?
 
     @State private var searchText: String = ""
+    @State private var searchTask: Task<Void, Never>?
     @State private var sortField: StudioSortField = .scenesCount
     @State private var sortDescending: Bool = true
     @State private var favoritesOnly: Bool = false
@@ -28,43 +29,26 @@ struct StudiosView: View {
                 ProgressView("正在加载工作室...")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let errorMessage, studios.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "building.2.crop.circle")
-                        .font(.system(size: 40))
-                        .foregroundColor(.orange)
-                    Text(errorMessage)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 28)
-                    Button("重试") {
-                        Task { await reload() }
-                    }
-                    .buttonStyle(.borderedProminent)
+                SFErrorStateView(title: "无法加载工作室", message: errorMessage) {
+                    Task { await reload() }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(SFTheme.canvas)
             } else if studios.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "building.2")
-                        .font(.system(size: 40))
-                        .foregroundColor(.secondary)
-                    Text(favoritesOnly ? "暂无收藏的工作室" : "没有找到匹配的工作室")
-                        .font(.headline)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                SFEmptyStateView(
+                    icon: favoritesOnly ? "heart.slash" : "building.2",
+                    title: favoritesOnly ? "暂无收藏的工作室" : "没有找到匹配的工作室"
+                )
+                .background(SFTheme.canvas)
             } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 16) {
                         ForEach(studios) { studio in
                             NavigationLink {
-                                LibraryView(
-                                    title: studio.name,
-                                    initialFilter: SceneQueryFilter(
-                                        studioId: studio.id,
-                                        studioName: studio.name
-                                    ),
-                                    isRootTab: false
-                                )
+                                StudioDetailView(studio: studio) { updated in
+                                    if let idx = studios.firstIndex(where: { $0.id == updated.id }) {
+                                        studios[idx] = updated
+                                    }
+                                }
                             } label: {
                                 StudioCardView(
                                     studio: studio,
@@ -97,11 +81,19 @@ struct StudiosView: View {
         .navigationTitle("工作室 (\(totalCount))")
         .searchable(text: $searchText, prompt: "搜索工作室名称")
         .onSubmit(of: .search) {
+            searchTask?.cancel()
             Task { await reload() }
         }
         .onChange(of: searchText) { newValue in
+            searchTask?.cancel()
             if newValue.isEmpty {
                 Task { await reload() }
+            } else {
+                searchTask = Task {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    guard !Task.isCancelled else { return }
+                    await reload()
+                }
             }
         }
         .onChange(of: sortField) { _ in
@@ -257,12 +249,158 @@ private struct StudioCardView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
         }
-        .background(SFTheme.surface)
-        .cornerRadius(13)
-        .overlay(
-            RoundedRectangle(cornerRadius: 13)
-                .stroke(SFTheme.border, lineWidth: 1)
-        )
+        .sfCardChrome()
         .contentShape(Rectangle())
+    }
+}
+
+struct StudioDetailView: View {
+    @EnvironmentObject private var settings: AppSettings
+
+    @State var studio: StashStudio
+    private let needsHydration: Bool
+    var onUpdate: ((StashStudio) -> Void)? = nil
+    @State private var isUpdatingFavorite = false
+    @State private var updateError: String?
+    private let api = StashAPI()
+
+    init(studio: StashStudio, onUpdate: ((StashStudio) -> Void)? = nil) {
+        _studio = State(initialValue: studio)
+        self.needsHydration = false
+        self.onUpdate = onUpdate
+    }
+
+    init(summary: StashStudioSummary, onUpdate: ((StashStudio) -> Void)? = nil) {
+        _studio = State(initialValue: StashStudio(
+            id: summary.id,
+            name: summary.name,
+            imagePath: summary.imagePath,
+            favorite: false,
+            rating100: nil,
+            sceneCount: 0
+        ))
+        self.needsHydration = true
+        self.onUpdate = onUpdate
+    }
+
+    var body: some View {
+        LibraryView(
+            title: studio.name,
+            initialFilter: SceneQueryFilter(studioId: studio.id, studioName: studio.name),
+            isRootTab: false,
+            header: AnyView(studioHeader)
+        )
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    Task { await toggleFavorite() }
+                } label: {
+                    Image(systemName: studio.favorite ? "heart.fill" : "heart")
+                        .foregroundColor(studio.favorite ? .pink : SFTheme.ink)
+                }
+                .disabled(isUpdatingFavorite)
+            }
+        }
+        .task {
+            if needsHydration {
+                if let full = try? await api.fetchStudio(
+                    baseURL: settings.normalizedStashURL,
+                    apiKey: settings.stashAPIKey,
+                    id: studio.id
+                ) {
+                    studio = full
+                }
+            }
+        }
+        .alert("收藏更新失败", isPresented: Binding(
+            get: { updateError != nil }, set: { if !$0 { updateError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(updateError ?? "")
+        }
+    }
+
+    private var studioHeader: some View {
+        HStack(spacing: 16) {
+            SFTheme.surfaceElevated
+                .frame(width: 92, height: 64)
+                .overlay {
+                    CachedAsyncImage(
+                        url: settings.resolveStashMediaURL(studio.imagePath),
+                        apiKey: settings.stashAPIKey,
+                        contentMode: .fit
+                    ) {
+                        Image(systemName: "building.2.fill")
+                            .font(.title2)
+                            .foregroundColor(SFTheme.gold)
+                    }
+                    .padding(8)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(SFTheme.border, lineWidth: 1))
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(studio.name)
+                        .font(.title3.bold())
+                        .foregroundColor(SFTheme.ink)
+                    if studio.favorite {
+                        Image(systemName: "heart.fill")
+                            .foregroundColor(.pink)
+                            .font(.subheadline)
+                    }
+                }
+                HStack(spacing: 12) {
+                    if studio.sceneCount > 0 {
+                        Label("\(studio.sceneCount) 部视频", systemImage: "film")
+                            .font(.caption)
+                            .foregroundColor(SFTheme.muted)
+                    }
+                    if let r = studio.rating100, r > 0 {
+                        Label(String(format: "%.1f", Double(r) / 20.0), systemImage: "star.fill")
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(SFTheme.gold)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+
+            Button {
+                Task { await toggleFavorite() }
+            } label: {
+                Label(studio.favorite ? "已收藏" : "收藏", systemImage: studio.favorite ? "heart.fill" : "heart")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(studio.favorite ? .pink : SFTheme.ink)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(studio.favorite ? Color.pink.opacity(0.15) : SFTheme.surfaceElevated, in: Capsule())
+                    .overlay(Capsule().stroke(studio.favorite ? Color.pink.opacity(0.35) : SFTheme.border, lineWidth: 1))
+            }
+            .buttonStyle(SFPressScaleStyle())
+            .disabled(isUpdatingFavorite)
+        }
+        .padding(16)
+        .sfCardChrome()
+        .padding(.horizontal, 18)
+        .padding(.top, 8)
+    }
+
+    private func toggleFavorite() async {
+        isUpdatingFavorite = true
+        let target = !studio.favorite
+        do {
+            let updated = try await api.updateStudioFavorite(
+                baseURL: settings.normalizedStashURL,
+                apiKey: settings.stashAPIKey,
+                id: studio.id,
+                favorite: target
+            )
+            studio.favorite = updated
+            onUpdate?(studio)
+        } catch {
+            updateError = error.localizedDescription
+        }
+        isUpdatingFavorite = false
     }
 }

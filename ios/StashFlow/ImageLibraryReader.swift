@@ -1,3 +1,6 @@
+import AVFoundation
+import AVKit
+import Combine
 import SwiftUI
 import UIKit
 
@@ -9,6 +12,7 @@ struct ImageLibraryReader: View {
     @AppStorage("imageRightToLeft") private var rightToLeft = false
     @State private var index: Int
     @State private var showControls = true
+    @State private var movie: ImageLibraryItem?
 
     init(library: ImageLibrary, initialItem: ImageLibraryItem) {
         self.library = library
@@ -34,7 +38,16 @@ struct ImageLibraryReader: View {
                     let items = Array(library.items.dropFirst(start).prefix(step))
                     ZoomableSpread(
                         content: ImageSpread(items: items, settings: settings, rightToLeft: rightToLeft),
-                        toggleControls: { withAnimation(.easeInOut(duration: 0.16)) { showControls.toggle() } }
+                        onTapZone: { zone in
+                            switch zone {
+                            case .center:
+                                withAnimation(.easeInOut(duration: 0.16)) { showControls.toggle() }
+                            case .leading:
+                                stepPage(rightToLeft ? 1 : -1)
+                            case .trailing:
+                                stepPage(rightToLeft ? -1 : 1)
+                            }
+                        }
                     )
                     .id(items.map(\.id))
                     .tag(page)
@@ -42,7 +55,7 @@ struct ImageLibraryReader: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
-            .id(doublePage)
+            .id([doublePage, rightToLeft])
             .ignoresSafeArea()
             if showControls, library.items.indices.contains(index) {
                 let item = library.items[index]
@@ -63,11 +76,17 @@ struct ImageLibraryReader: View {
                 .padding(.vertical, 10)
                 .foregroundColor(SFTheme.ink)
                 .buttonStyle(.plain)
+            } else if !library.items.indices.contains(index) {
+                Button("返回图片列表") { dismiss() }.buttonStyle(.bordered)
             }
         }
         .statusBarHidden()
         .onAppear { prefetch() }
         .onChange(of: index) { _ in prefetch() }
+        .onChange(of: library.items.count) { _ in prefetch() }
+        .fullScreenCover(item: $movie) { item in
+            ImageLibraryMovie(item: item)
+        }
         .alert("保存失败", isPresented: Binding(
             get: { library.editError != nil },
             set: { if !$0 { library.editError = nil } }
@@ -89,6 +108,13 @@ struct ImageLibraryReader: View {
                 .padding(.horizontal, 16).padding(.vertical, 10)
                 .background(.ultraThinMaterial, in: Capsule())
             Spacer(minLength: 0)
+            if item.isVideo {
+                Button { movie = item } label: {
+                    Image(systemName: "play.fill").frame(width: 44, height: 44)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .accessibilityLabel("播放当前视频")
+            }
             Menu {
                 Picker("阅读模式", selection: $doublePage) {
                     Label("单页", systemImage: "rectangle.portrait").tag(false)
@@ -105,58 +131,151 @@ struct ImageLibraryReader: View {
     }
 
     private func bottomBar(_ item: ImageLibraryItem) -> some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 0) {
-                ForEach(first..<min(first + step, library.items.count), id: \.self) { position in
-                    Button { index = position } label: {
-                        Text("\(position + 1)")
-                            .frame(minWidth: 38, minHeight: 36)
-                            .foregroundColor(position == index ? SFTheme.accentInk : SFTheme.ink)
-                            .background(position == index ? SFTheme.accent : Color.clear, in: Capsule())
-                    }
-                    .accessibilityLabel("选中第 \(position + 1) 张")
+        VStack(spacing: 10) {
+            if library.items.count > 1 {
+                HStack(spacing: 10) {
+                    Text("\(index + 1)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(SFTheme.inkSoft)
+                        .frame(width: 32, alignment: .trailing)
+                    Slider(
+                        value: Binding(
+                            get: { Double(index) },
+                            set: { index = min(max(0, Int($0.rounded())), library.items.count - 1) }
+                        ),
+                        in: 0...Double(max(1, library.items.count - 1)),
+                        step: 1
+                    )
+                    .tint(settings.accentColor)
+                    .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
+                    Text("\(library.items.count)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(SFTheme.inkSoft)
+                        .frame(width: 32, alignment: .leading)
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .sfGlassCapsule()
+                .frame(maxWidth: 420)
             }
-            .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
-            Text("/ \(library.count)").foregroundColor(SFTheme.inkSoft)
-            Divider().frame(height: 18).padding(.horizontal, 4)
-            Button { save(.favorite(!item.favorite), item: item) } label: {
-                Image(systemName: item.favorite ? "heart.fill" : "heart")
-                    .foregroundColor(item.favorite ? .pink : SFTheme.ink)
-                    .frame(width: 40, height: 42)
-            }
-            .accessibilityLabel(item.favorite ? "取消收藏" : "收藏")
-            .disabled(library.saving)
-            Menu {
-                ImageRatingButtons(item: item) { save($0, item: item) }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: item.rating100 == nil ? "star" : "star.fill")
-                    if let rating = item.rating100 {
-                        Text(String(format: "%.1f", Double(rating) / 20)).font(.caption)
+
+            HStack(spacing: 6) {
+                HStack(spacing: 0) {
+                    ForEach(first..<min(first + step, library.items.count), id: \.self) { position in
+                        Button { index = position } label: {
+                            Text("\(position + 1)")
+                                .frame(minWidth: 38, minHeight: 36)
+                                .foregroundColor(position == index ? SFTheme.accentInk : SFTheme.ink)
+                                .background(position == index ? SFTheme.accent : Color.clear, in: Capsule())
+                        }
+                        .accessibilityLabel("选中第 \(position + 1) 张")
                     }
                 }
-                .foregroundColor(item.rating100 == nil ? SFTheme.ink : SFTheme.gold)
-                .frame(minWidth: 40, minHeight: 42)
+                .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
+                Text("/ \(library.count)").foregroundColor(SFTheme.inkSoft)
+                Divider().frame(height: 18).padding(.horizontal, 4)
+                Button { save(.favorite(!item.favorite), item: item) } label: {
+                    Image(systemName: item.favorite ? "heart.fill" : "heart")
+                        .foregroundColor(item.favorite ? .pink : SFTheme.ink)
+                        .frame(width: 40, height: 42)
+                }
+                .accessibilityLabel(item.favorite ? "取消收藏" : "收藏")
+                .disabled(library.saving)
+                Menu {
+                    ImageRatingButtons(item: item) { save($0, item: item) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: item.rating100 == nil ? "star" : "star.fill")
+                        if let rating = item.rating100 {
+                            Text(String(format: "%.1f", Double(rating) / 20)).font(.caption)
+                        }
+                    }
+                    .foregroundColor(item.rating100 == nil ? SFTheme.ink : SFTheme.gold)
+                    .frame(minWidth: 40, minHeight: 42)
+                }
+                .accessibilityLabel("评分")
+                .disabled(library.saving)
             }
-            .accessibilityLabel("评分")
-            .disabled(library.saving)
+            .font(.subheadline.weight(.semibold))
+            .monospacedDigit()
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .sfGlassCapsule()
         }
-        .font(.subheadline.weight(.semibold))
-        .monospacedDigit()
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(.ultraThinMaterial, in: Capsule())
+    }
+
+    private func stepPage(_ delta: Int) {
+        let target = index + delta * step
+        guard library.items.indices.contains(target) else { return }
+        withAnimation(.easeInOut(duration: 0.18)) {
+            index = target
+        }
     }
 
     private func prefetch() {
-        if index >= library.items.count - 8 {
+        if library.items.count < library.count, index >= library.items.count - 8 {
             Task { await library.loadNext(settings) }
         }
     }
 
     private func save(_ edit: ImageLibraryEdit, item: ImageLibraryItem) {
         Task { await library.save(edit, for: item, settings: settings) }
+    }
+}
+
+private struct ImageLibraryMovie: View {
+    let item: ImageLibraryItem
+    @EnvironmentObject private var settings: AppSettings
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var player = AVPlayer()
+    @State private var media: AVPlayerItem?
+    @State private var source: URL?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let media {
+                VideoPlayer(player: player)
+                    .onReceive(media.publisher(for: \.status).receive(on: RunLoop.main)) { status in
+                        guard status == .failed, player.currentItem === media else { return }
+                        if let preview = settings.resolveStashMediaURL(item.paths.preview), preview != source {
+                            play(preview)
+                        } else {
+                            player.replaceCurrentItem(with: nil)
+                            self.media = nil
+                        }
+                    }
+            } else {
+                Text("此视频暂时无法播放").foregroundColor(SFTheme.muted)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark").frame(width: 44, height: 44)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .accessibilityLabel("关闭")
+            .padding(14)
+        }
+        .onAppear {
+            if let url = settings.resolveStashMediaURL(item.paths.image) ?? settings.resolveStashMediaURL(item.paths.preview) {
+                play(url)
+            }
+        }
+        .onChange(of: phase) { if $0 != .active { player.pause() } }
+        .onDisappear {
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+        }
+    }
+
+    private func play(_ url: URL) {
+        let video = settings.mediaItem(for: url)
+        source = url
+        media = video
+        player.replaceCurrentItem(with: video)
+        if phase == .active { player.play() }
     }
 }
 
@@ -177,11 +296,15 @@ private struct ImageSpread: View {
                         url: settings.resolveStashMediaURL(item.fullSize), apiKey: settings.stashAPIKey,
                         aspectRatio: ratio, contentMode: .fit
                     ) {
-                        BoundedAsyncImage(
-                            url: settings.resolveStashMediaURL(item.paths.thumbnail), apiKey: settings.stashAPIKey,
-                            aspectRatio: ratio, contentMode: .fit
-                        ) {
-                            Image(systemName: "photo").foregroundColor(SFTheme.muted)
+                        if item.isVideo {
+                            Image(systemName: "film").foregroundColor(SFTheme.muted)
+                        } else {
+                            BoundedAsyncImage(
+                                url: settings.resolveStashMediaURL(item.paths.thumbnail), apiKey: settings.stashAPIKey,
+                                aspectRatio: ratio, contentMode: .fit
+                            ) {
+                                Image(systemName: "photo").foregroundColor(SFTheme.muted)
+                            }
                         }
                     }
                     .frame(width: width, height: height, alignment: alignment)
@@ -194,25 +317,29 @@ private struct ImageSpread: View {
 }
 
 // Let the outer page view handle swipes until the reader zooms into a spread.
+private enum ReaderTapZone {
+    case leading, center, trailing
+}
+
 private struct ZoomableSpread: UIViewControllerRepresentable {
     let content: ImageSpread
-    let toggleControls: () -> Void
+    let onTapZone: (ReaderTapZone) -> Void
 
     func makeUIViewController(context: Context) -> Controller {
         let controller = Controller()
         controller.host = UIHostingController(rootView: content)
-        controller.toggleControls = toggleControls
+        controller.onTapZone = onTapZone
         return controller
     }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.host.rootView = content
-        controller.toggleControls = toggleControls
+        controller.onTapZone = onTapZone
     }
 
     final class Controller: UIViewController, UIScrollViewDelegate {
         var host: UIHostingController<ImageSpread>!
-        var toggleControls: (() -> Void)?
+        var onTapZone: ((ReaderTapZone) -> Void)?
         private let scroll = UIScrollView()
         private var lastSize: CGSize = .zero
 
@@ -230,7 +357,7 @@ private struct ZoomableSpread: UIViewControllerRepresentable {
             scroll.addSubview(host.view)
             host.didMove(toParent: self)
 
-            let singleTap = UITapGestureRecognizer(target: self, action: #selector(toggle))
+            let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
             let doubleTap = UITapGestureRecognizer(target: self, action: #selector(zoom(_:)))
             doubleTap.numberOfTapsRequired = 2
             singleTap.require(toFail: doubleTap)
@@ -254,7 +381,21 @@ private struct ZoomableSpread: UIViewControllerRepresentable {
             scrollView.panGestureRecognizer.isEnabled = scrollView.zoomScale > 1
         }
 
-        @objc private func toggle() { toggleControls?() }
+        @objc private func handleSingleTap(_ tap: UITapGestureRecognizer) {
+            if scroll.zoomScale > 1.05 {
+                onTapZone?(.center)
+                return
+            }
+            let x = tap.location(in: view).x
+            let w = max(1, view.bounds.width)
+            if x < w * 0.22 {
+                onTapZone?(.leading)
+            } else if x > w * 0.78 {
+                onTapZone?(.trailing)
+            } else {
+                onTapZone?(.center)
+            }
+        }
 
         @objc private func zoom(_ tap: UITapGestureRecognizer) {
             if scroll.zoomScale > 1 {

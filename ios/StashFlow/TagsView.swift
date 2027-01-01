@@ -11,6 +11,7 @@ struct TagsView: View {
     @State private var errorMessage: String?
 
     @State private var searchText: String = ""
+    @State private var searchTask: Task<Void, Never>?
     @State private var sortField: TagSortField = .scenesCount
     @State private var sortDescending: Bool = true
 
@@ -27,30 +28,13 @@ struct TagsView: View {
                 ProgressView("正在加载标签...")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let errorMessage, tags.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "tag.slash")
-                        .font(.system(size: 40))
-                        .foregroundColor(.orange)
-                    Text(errorMessage)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 28)
-                    Button("重试") {
-                        Task { await reload() }
-                    }
-                    .buttonStyle(.borderedProminent)
+                SFErrorStateView(title: "无法加载标签", message: errorMessage) {
+                    Task { await reload() }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(SFTheme.canvas)
             } else if tags.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "tag")
-                        .font(.system(size: 40))
-                        .foregroundColor(.secondary)
-                    Text("没有找到匹配的标签")
-                        .font(.headline)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                SFEmptyStateView(icon: "tag", title: "没有找到匹配的标签")
+                    .background(SFTheme.canvas)
             } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 12) {
@@ -113,11 +97,19 @@ struct TagsView: View {
         .navigationTitle("标签 (\(totalCount))")
         .searchable(text: $searchText, prompt: "搜索标签")
         .onSubmit(of: .search) {
+            searchTask?.cancel()
             Task { await reload() }
         }
         .onChange(of: searchText) { newValue in
+            searchTask?.cancel()
             if newValue.isEmpty {
                 Task { await reload() }
+            } else {
+                searchTask = Task {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    guard !Task.isCancelled else { return }
+                    await reload()
+                }
             }
         }
         .onChange(of: sortField) { _ in
@@ -215,9 +207,32 @@ struct TagsView: View {
 }
 
 struct TagDetailView: View {
+    @EnvironmentObject private var settings: AppSettings
     @State var tag: StashTag
+    private let needsHydration: Bool
     var onUpdate: ((StashTag) -> Void)? = nil
     @State private var editing = false
+    private let api = StashAPI()
+
+    init(tag: StashTag, onUpdate: ((StashTag) -> Void)? = nil) {
+        _tag = State(initialValue: tag)
+        self.needsHydration = false
+        self.onUpdate = onUpdate
+    }
+
+    init(entity: StashNamedEntity, onUpdate: ((StashTag) -> Void)? = nil) {
+        _tag = State(initialValue: StashTag(
+            id: entity.id,
+            name: entity.name,
+            description: nil,
+            aliases: nil,
+            imagePath: nil,
+            favorite: false,
+            sceneCount: 0
+        ))
+        self.needsHydration = true
+        self.onUpdate = onUpdate
+    }
 
     var body: some View {
         LibraryView(
@@ -226,6 +241,17 @@ struct TagDetailView: View {
             isRootTab: false,
             header: AnyView(header)
         )
+        .task {
+            if needsHydration {
+                if let full = try? await api.fetchTag(
+                    baseURL: settings.normalizedStashURL,
+                    apiKey: settings.stashAPIKey,
+                    id: tag.id
+                ) {
+                    tag = full
+                }
+            }
+        }
         .sheet(isPresented: $editing) {
             TagEditor(tag: tag) { updated in
                 tag = updated

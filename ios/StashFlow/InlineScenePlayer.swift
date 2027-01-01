@@ -12,6 +12,8 @@ struct InlineScenePlayer: View {
     let capture: (Double) -> Void
     @State private var scrub: Double?
     @State private var showBar = true
+    @State private var isMuted = false
+    @State private var autoHideTask: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 8) {
@@ -21,7 +23,12 @@ struct InlineScenePlayer: View {
                         .allowsHitTesting(false)
                 }
                 .overlay {
-                    Color.clear.contentShape(Rectangle()).onTapGesture { showBar.toggle() }
+                    Color.clear.contentShape(Rectangle()).onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            showBar.toggle()
+                        }
+                        if showBar { scheduleAutoHide() } else { autoHideTask?.cancel() }
+                    }
                 }
                 .overlay {
                     if let error = player.errorMessage {
@@ -52,19 +59,39 @@ struct InlineScenePlayer: View {
             }
         }
         .onAppear {
+            isMuted = player.player.isMuted
             sprites.load(vttURL: settings.resolveStashMediaURL(scene.paths.vtt),
                          spriteURL: settings.resolveStashMediaURL(scene.paths.sprite),
                          apiKey: settings.stashAPIKey)
+            scheduleAutoHide()
         }
-        .onDisappear { sprites.cancel() }
+        .onDisappear {
+            autoHideTask?.cancel()
+            sprites.cancel()
+        }
         .onChange(of: phase) { if $0 == .background { player.player.pause() } }
-        .onChange(of: player.didReachEndTick) { _ in showBar = true }
+        .onChange(of: player.didReachEndTick) { _ in
+            autoHideTask?.cancel()
+            showBar = true
+        }
+    }
+
+    private func scheduleAutoHide() {
+        autoHideTask?.cancel()
+        autoHideTask = Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled, scrub == nil, player.isPlaying else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                showBar = false
+            }
+        }
     }
 
     private var controls: some View {
         HStack(spacing: 8) {
             Button {
                 player.togglePlayPause(scene: scene, settings: settings)
+                scheduleAutoHide()
             } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                     .frame(width: 32, height: 40)
@@ -73,11 +100,23 @@ struct InlineScenePlayer: View {
             Text(formatTime(scrub ?? player.currentTime)).font(.caption.monospacedDigit())
             Slider(value: Binding(get: { scrub ?? player.currentTime }, set: { scrub = $0 }),
                    in: 0...player.totalDuration, onEditingChanged: { dragging in
-                if !dragging, let position = scrub {
+                if dragging {
+                    autoHideTask?.cancel()
+                } else if let position = scrub {
                     player.seek(to: position, scene: scene, settings: settings)
                     scrub = nil
+                    scheduleAutoHide()
                 }
             }).tint(SFTheme.accent)
+            Button {
+                isMuted.toggle()
+                player.player.isMuted = isMuted
+                scheduleAutoHide()
+            } label: {
+                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .frame(width: 32, height: 40)
+            }
+            .accessibilityLabel(isMuted ? "取消静音" : "静音")
             Button {
                 player.player.pause()
                 capture(player.currentTime)
@@ -93,18 +132,20 @@ struct InlineScenePlayer: View {
             .disabled(!player.hasStartedPlaying)
         }
         .font(.body.weight(.semibold))
-        .padding(.horizontal, 8)
-        .background(.ultraThinMaterial, in: Capsule())
+        .padding(.horizontal, 10)
+        .sfGlassCapsule()
         .padding(10)
     }
 
     private var timeline: some View {
-        let count = min(60, max(1, Int(ceil(player.totalDuration / 10))))
-        let step = player.totalDuration / Double(count)
+        let times = sprites.sampleTimes(duration: player.totalDuration)
+        let position = scrub ?? player.currentTime
+        let active = times.lastIndex { $0 <= position }
+        let showTenths = (times.last ?? 0) < 10
         return ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 4) {
-                ForEach(0..<count, id: \.self) { i in
-                    let time = step * Double(i)
+                ForEach(times.indices, id: \.self) { i in
+                    let time = times[i]
                     if let image = sprites.thumbnail(at: time) {
                         Button {
                             player.seek(to: time, scene: scene, settings: settings)
@@ -115,12 +156,13 @@ struct InlineScenePlayer: View {
                                     Image(uiImage: image).resizable().scaledToFill()
                                 }
                                 .overlay(alignment: .bottomTrailing) {
-                                    Text(formatTime(time)).font(.caption2.monospacedDigit())
+                                    Text(showTenths ? String(format: "%.1fs", time) : formatTime(time))
+                                        .font(.caption2.monospacedDigit())
                                         .padding(3).background(.black.opacity(0.7)).cornerRadius(4).padding(4)
                                 }
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                                 .overlay {
-                                    if player.currentTime >= time && player.currentTime < time + step {
+                                    if active == i {
                                         RoundedRectangle(cornerRadius: 6).strokeBorder(SFTheme.accent, lineWidth: 2)
                                     }
                                 }

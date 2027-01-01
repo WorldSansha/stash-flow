@@ -7,44 +7,54 @@ struct ServersSection: View {
 
     var body: some View {
         Section("Stash 服务器") {
-            ForEach(settings.profiles) { profile in
-                HStack {
-                    Button {
-                        guard profile.id != settings.activeServer.id else { return }
-                        do {
-                            try settings.setServers([profile] + settings.profiles.filter { $0.id != profile.id })
-                        } catch {
-                            message = error.localizedDescription
-                        }
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: profile.id == settings.activeServer.id ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(profile.id == settings.activeServer.id ? SFTheme.success : SFTheme.muted)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(profile.name).foregroundColor(SFTheme.ink)
-                                Text(profile.stashURL.isEmpty ? "请点右侧编辑按钮填写 Stash 地址" : profile.stashURL)
-                                .font(.caption).foregroundColor(SFTheme.muted)
-                            }
-                            Spacer()
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    Button { editing = profile } label: {
-                        Image(systemName: "pencil.circle").font(.title3).frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("编辑 \(profile.name)")
-                }
-                .buttonStyle(.plain)
+            if settings.profilesUnavailable {
+                Text("无法读取已保存的配置。请在设备解锁后重试。")
+                    .font(.footnote).foregroundColor(SFTheme.gold)
+                Button("重新读取配置") { settings.loadServers() }
+            } else {
+                profileRows
             }
-            Button { editing = ServerProfile() } label: {
-                Label("添加服务器", systemImage: "plus.circle")
-            }
-            if let message { Text(message).font(.caption).foregroundColor(.orange) }
         }
         .listRowBackground(SFTheme.surface)
         .sheet(item: $editing) { profile in
             ServerEditor(profile: profile)
         }
+    }
+
+    @ViewBuilder private var profileRows: some View {
+        ForEach(settings.profiles) { profile in
+            HStack {
+                Button {
+                    guard profile.id != settings.activeServer.id else { return }
+                    do {
+                        try settings.setServers([profile] + settings.profiles.filter { $0.id != profile.id })
+                    } catch {
+                        message = error.localizedDescription
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: profile.id == settings.activeServer.id ? "checkmark.circle.fill" : "circle")
+                            .foregroundColor(profile.id == settings.activeServer.id ? SFTheme.success : SFTheme.muted)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(profile.name).foregroundColor(SFTheme.ink)
+                            Text(profile.stashURL.isEmpty ? "请点右侧编辑按钮填写 Stash 地址" : profile.stashURL)
+                                .font(.caption).foregroundColor(SFTheme.muted)
+                        }
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                Button { editing = profile } label: {
+                    Image(systemName: "pencil.circle").font(.title3).frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("编辑 \(profile.name)")
+            }
+            .buttonStyle(.plain)
+        }
+        Button { editing = ServerProfile() } label: {
+            Label("添加服务器", systemImage: "plus.circle")
+        }
+        if let message { Text(message).font(.caption).foregroundColor(.orange) }
     }
 }
 
@@ -70,6 +80,9 @@ private struct ServerEditor: View {
                     TextField("如 http://192.168.1.50:9905", text: $profile.gatewayURL)
                         .keyboardType(.URL)
                 }
+                Section("连接测试") {
+                    ServerConnectionTest(profile: profile.normalized)
+                }
                 if let message { Text(message).foregroundColor(.orange).font(.subheadline) }
                 if !isNew && settings.activeServer.id != profile.id {
                     Button("移除配置", role: .destructive) { confirmRemoval = true }
@@ -92,12 +105,8 @@ private struct ServerEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isNew ? "保存并切换" : "保存") {
-                        profile.name = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        profile.stashURL = AppSettings.normalizeBaseURL(profile.stashURL)
-                        profile.gatewayURL = AppSettings.normalizeBaseURL(profile.gatewayURL)
-                        profile.apiKey = profile.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !profile.name.isEmpty, valid(profile.stashURL),
-                              profile.gatewayURL.isEmpty || valid(profile.gatewayURL) else {
+                        let profile = self.profile.normalized
+                        guard !profile.name.isEmpty, profile.validAddresses else {
                             message = "请填写名称，并检查服务器和网关的 HTTP 或 HTTPS 地址。"
                             return
                         }
@@ -112,12 +121,6 @@ private struct ServerEditor: View {
                 }
             }
         }
-    }
-
-    private func valid(_ value: String) -> Bool {
-        guard let url = URL(string: value), let scheme = url.scheme?.lowercased(),
-              ["http", "https"].contains(scheme), let host = url.host, !host.isEmpty else { return false }
-        return url.query == nil && url.fragment == nil && url.user == nil && url.password == nil
     }
 
     private func save(_ profiles: [ServerProfile]) {

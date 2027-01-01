@@ -369,7 +369,7 @@ final class StashAPI {
         clearRating: Bool = false,
         organized: Bool? = nil,
         tagIds: [String]? = nil,
-        metadata: SceneMetadata? = nil
+        metadata: [String: Any]? = nil
     ) async throws -> StashScene {
         let gql = """
         mutation SceneUpdate($input: SceneUpdateInput!) {
@@ -391,11 +391,7 @@ final class StashAPI {
             input["tag_ids"] = tagIds
         }
         if let metadata {
-            input["title"] = metadata.title
-            input["details"] = metadata.details
-            input["date"] = metadata.date.isEmpty ? NSNull() : metadata.date as Any
-            input["studio_id"] = metadata.studioID as Any? ?? NSNull()
-            input["performer_ids"] = metadata.performerIDs
+            input.merge(metadata) { current, _ in current }
         }
 
         let payload: SceneUpdatePayload = try await execute(
@@ -568,6 +564,20 @@ final class StashAPI {
         return payload.findPerformers
     }
 
+    func fetchPerformer(baseURL: String, apiKey: String, id: String) async throws -> StashPerformer {
+        struct Payload: Decodable { let findPerformer: StashPerformer? }
+        let gql = """
+        query FindPerformer($id: ID!) {
+          findPerformer(id: $id) {
+            id name image_path favorite rating100 scene_count country birthdate details
+          }
+        }
+        """
+        let payload: Payload = try await execute(baseURL: baseURL, apiKey: apiKey, query: gql, variables: ["id": id])
+        guard let performer = payload.findPerformer else { throw StashAPIError.emptyData }
+        return performer
+    }
+
     func updatePerformerFavorite(baseURL: String, apiKey: String, id: String, favorite: Bool) async throws -> Bool {
         let gql = """
         mutation PerformerUpdate($input: PerformerUpdateInput!) {
@@ -635,6 +645,20 @@ final class StashAPI {
         return payload.findStudios
     }
 
+    func fetchStudio(baseURL: String, apiKey: String, id: String) async throws -> StashStudio {
+        struct Payload: Decodable { let findStudio: StashStudio? }
+        let gql = """
+        query FindStudio($id: ID!) {
+          findStudio(id: $id) {
+            id name image_path favorite rating100 scene_count
+          }
+        }
+        """
+        let payload: Payload = try await execute(baseURL: baseURL, apiKey: apiKey, query: gql, variables: ["id": id])
+        guard let studio = payload.findStudio else { throw StashAPIError.emptyData }
+        return studio
+    }
+
     func updateStudioFavorite(baseURL: String, apiKey: String, id: String, favorite: Bool) async throws -> Bool {
         let gql = """
         mutation StudioUpdate($input: StudioUpdateInput!) {
@@ -696,6 +720,20 @@ final class StashAPI {
             variables: vars
         )
         return payload.findTags
+    }
+
+    func fetchTag(baseURL: String, apiKey: String, id: String) async throws -> StashTag {
+        struct Payload: Decodable { let findTag: StashTag? }
+        let gql = """
+        query FindTag($id: ID!) {
+          findTag(id: $id) {
+            id name description aliases image_path favorite scene_count
+          }
+        }
+        """
+        let payload: Payload = try await execute(baseURL: baseURL, apiKey: apiKey, query: gql, variables: ["id": id])
+        guard let tag = payload.findTag else { throw StashAPIError.emptyData }
+        return tag
     }
 
     // MARK: - Saved Filters & Scene Markers
