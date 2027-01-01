@@ -56,7 +56,7 @@ private struct MarkerTagPayload: Decodable {
 extension StashAPI {
     func fetchMarkers(
         baseURL: String, apiKey: String, page: Int, perPage: Int = 36,
-        tagID: String? = nil, sort: String = "created_at"
+        tagID: String? = nil, sort: String = "created_at", search: String = ""
     ) async throws -> MarkerPage {
         let query = """
         query MarkerPage($filter: FindFilterType, $markers: SceneMarkerFilterType) {
@@ -73,7 +73,7 @@ extension StashAPI {
         """
         var variables: [String: Any] = [
             "filter": [
-                "page": page, "per_page": perPage,
+                "page": page, "per_page": perPage, "q": search,
                 "sort": sort, "direction": "DESC"
             ]
         ]
@@ -128,8 +128,10 @@ struct MarkersView: View {
     @State private var loadedRequest: Request?
     @State private var loadID = UUID()
     private let api = StashAPI()
+    private let search: String
 
-    init(initialTagID: String? = nil) {
+    init(initialTagID: String? = nil, search: String = "") {
+        self.search = search
         _tagID = State(initialValue: initialTagID)
     }
 
@@ -214,7 +216,7 @@ struct MarkersView: View {
             }
         }
         .background(SFTheme.canvas)
-        .navigationTitle("场景标记 (\(total))")
+        .navigationTitle(search.isEmpty ? "场景标记 (\(total))" : "标记 · \(search) (\(total))")
         .task(id: settings.mediaRevision) { await loadTags() }
         .task(id: request) {
             guard loadedRequest != request else { return }
@@ -333,7 +335,7 @@ struct MarkersView: View {
         do {
             let result = try await api.fetchMarkers(
                 baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey,
-                page: requestedPage, tagID: requested.tagID
+                page: requestedPage, tagID: requested.tagID, search: search
             )
             guard !Task.isCancelled, ticket == loadID, requested == request else { return }
             loadedRequest = requested

@@ -49,6 +49,7 @@ struct SpotlightHeroView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var phase
     @Environment(\.stashDestinationActive) private var destinationActive
+    @Environment(\.stashMediaAllowed) private var mediaAllowed
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var currentIndex: Int = 0
@@ -72,7 +73,7 @@ struct SpotlightHeroView: View {
                         scene: scene,
                         heroHeight: heroHeight,
                         isWide: sizeClass == .regular,
-                        isActive: destinationActive && idx == currentIndex && inViewport && hasFocus && phase == .active && !reduceMotion,
+                        isActive: mediaAllowed && destinationActive && idx == currentIndex && inViewport && hasFocus && phase == .active && !reduceMotion,
                         onAdvance: {
                             guard scenes.count > 1, currentIndex == idx, hasFocus, inViewport else { return }
                             withAnimation(.easeInOut(duration: 0.45)) {

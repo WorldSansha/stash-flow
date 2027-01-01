@@ -1,247 +1,4 @@
-import AVKit
-import Combine
-import CryptoKit
 import SwiftUI
-
-private struct OfflineVideo: Codable, Identifiable {
-    static let directory = URL.documentsDirectory.appendingPathComponent("Downloads", isDirectory: true)
-    let id: UUID
-    let server: Data
-    let profileID: UUID?
-    let sceneID: String
-    let title: String
-    let fileExtension: String
-    let size: Int64?
-
-    var fileURL: URL {
-        Self.directory.appendingPathComponent(id.uuidString).appendingPathExtension(fileExtension)
-    }
-
-    static func serverID(_ baseURL: String) -> Data {
-        Data(SHA256.hash(data: Data(baseURL.utf8)))
-    }
-
-    func owner(in profiles: [ServerProfile]) -> ServerProfile? {
-        let candidates = profiles.filter {
-            (profileID == nil || profileID == $0.id) && server == Self.serverID(AppSettings.normalizeBaseURL($0.stashURL))
-        }
-        // Older records only have the endpoint. Never guess between two accounts.
-        return candidates.count == 1 ? candidates[0] : nil
-    }
-
-    func validate(_ url: URL) throws {
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        let actual = (attributes[.size] as? NSNumber)?.int64Value ?? 0
-        guard actual > 0, (size ?? 0) <= 0 || size == actual else {
-            throw URLError(.cannotDecodeContentData)
-        }
-    }
-}
-
-private struct DownloadTransfer: Identifiable {
-    let video: OfflineVideo
-    let task: URLSessionDownloadTask
-    var id: UUID { video.id }
-}
-
-@MainActor
-final class OfflineDownloads: ObservableObject {
-    @Published var errorMessage: String?
-    @Published fileprivate private(set) var transfers: [DownloadTransfer] = []
-    @Published fileprivate private(set) var saved: [OfflineVideo] = []
-    @Published fileprivate private(set) var interrupted: [OfflineVideo] = []
-    @Published fileprivate private(set) var unavailable = false
-    var activeTransferCount: Int { transfers.count }
-    var savedCount: Int { saved.count }
-    private let index = OfflineVideo.directory.appendingPathComponent("Downloads.json")
-    private let session = URLSession(configuration: .ephemeral)
-    private var observers = Set<AnyCancellable>()
-
-    init() {
-        restore()
-        let center = NotificationCenter.default
-        center.publisher(for: UIApplication.didEnterBackgroundNotification)
-            .sink { [weak self] _ in
-                self?.transfers.forEach { if $0.task.state == .running { $0.task.suspend() } }
-            }.store(in: &observers)
-        center.publisher(for: UIApplication.didBecomeActiveNotification)
-            .sink { [weak self] _ in
-                guard let self else { return }
-                if self.unavailable { self.restore() }
-                self.transfers.forEach { if $0.task.state == .suspended { $0.task.resume() } }
-            }.store(in: &observers)
-    }
-
-    // Write the entry before starting a transfer. Only a complete file at its
-    // final URL counts as saved, even if the app exits during the callback.
-    private func store(_ records: [OfflineVideo]) throws {
-        var folder = OfflineVideo.directory
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try folder.setResourceValues(values)
-        try JSONEncoder().encode(records).write(to: index, options: [.atomic, .completeFileProtection])
-    }
-
-    fileprivate func restore() {
-        guard UIApplication.shared.isProtectedDataAvailable else {
-            unavailable = true
-            return
-        }
-        do {
-            let defaults = UserDefaults.standard
-            let records: [OfflineVideo]
-            if FileManager.default.fileExists(atPath: index.path) {
-                records = try JSONDecoder().decode([OfflineVideo].self, from: Data(contentsOf: index))
-            } else if let data = defaults.data(forKey: "offlineVideos") {
-                records = try JSONDecoder().decode([OfflineVideo].self, from: data)
-                for video in records where FileManager.default.fileExists(atPath: video.fileURL.path) {
-                    try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: video.fileURL.path)
-                }
-                try store(records)
-                defaults.removeObject(forKey: "offlineVideos")
-            } else {
-                records = []
-            }
-            saved = []
-            interrupted = []
-            for video in records {
-                do {
-                    try video.validate(video.fileURL)
-                    saved.append(video)
-                } catch {
-                    interrupted.append(video)
-                }
-            }
-            unavailable = false
-        } catch {
-            unavailable = true
-        }
-    }
-
-    private var records: [OfflineVideo] { transfers.map(\.video) + interrupted + saved }
-
-    fileprivate func cancel(_ transfer: DownloadTransfer) {
-        guard transfers.contains(where: { $0.id == transfer.id }) else { return }
-        transfer.task.cancel()
-        transfers.removeAll { $0.id == transfer.id }
-        do {
-            try store(records)
-        } catch {
-            errorMessage = "下载已取消，无法更新本机下载记录。"
-        }
-    }
-
-    fileprivate func retry(_ video: OfflineVideo, settings: AppSettings) async {
-        let library = settings.libraryID
-        guard video.owner(in: settings.profiles)?.id == settings.activeServer.id else { return }
-        do {
-            let scene = try await StashAPI().fetchScene(
-                baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey, id: video.sceneID
-            )
-            guard settings.libraryID == library, interrupted.contains(where: { $0.id == video.id }) else { return }
-            download(scene, settings: settings)
-        } catch {
-            if settings.libraryID == library { errorMessage = "无法重新获取视频信息，请检查服务器连接。" }
-        }
-    }
-
-    fileprivate func download(_ scene: StashScene, settings: AppSettings) {
-        guard !unavailable else {
-            errorMessage = "无法读取下载记录，请解锁设备后再试。"
-            return
-        }
-        let server = OfflineVideo.serverID(settings.normalizedStashURL)
-        let profileID = settings.activeServer.id
-        func matches(_ video: OfflineVideo) -> Bool {
-            video.sceneID == scene.id && video.owner(in: settings.profiles)?.id == profileID
-        }
-        guard !saved.contains(where: matches), !transfers.contains(where: { matches($0.video) }) else { return }
-        if let previous = interrupted.first(where: matches), FileManager.default.fileExists(atPath: previous.fileURL.path) {
-            errorMessage = "本地副本不完整，请在离线下载中移除该副本后重新下载。"
-            return
-        }
-        guard let base = URL(string: settings.normalizedStashURL),
-              let url = settings.resolveStashMediaURL(scene.paths.stream),
-              url.host == base.host, url.scheme == base.scheme, url.port == base.port else {
-            errorMessage = "原片地址无效或与当前服务器不符。"
-            return
-        }
-
-        let ext = ((scene.primaryFile?.path ?? "") as NSString).pathExtension.lowercased()
-        let video = OfflineVideo(
-            id: UUID(), server: server, profileID: profileID, sceneID: scene.id, title: scene.displayTitle,
-            fileExtension: !ext.isEmpty && ext.allSatisfy({ $0.isLetter || $0.isNumber }) ? ext : "mp4",
-            size: scene.primaryFile?.size
-        )
-        do {
-            let disk = try URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-            if let free = disk.volumeAvailableCapacityForImportantUsage, let size = video.size, free < size {
-                errorMessage = "本机剩余空间不足，无法下载原片。"
-                return
-            }
-            try store([video] + records.filter { !matches($0) })
-            interrupted.removeAll(where: matches)
-        } catch {
-            errorMessage = error.localizedDescription
-            return
-        }
-
-        var request = URLRequest(url: url)
-        let key = settings.stashAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !key.isEmpty { request.setValue(key, forHTTPHeaderField: "ApiKey") }
-        let task = session.downloadTask(with: request) { [weak self] tempURL, response, error in
-            // URLSession removes its temporary file as soon as this callback returns.
-            let result = Result<Void, Error> {
-                if let error { throw error }
-                guard let tempURL, let http = response as? HTTPURLResponse else {
-                    throw URLError(.badServerResponse)
-                }
-                guard http.statusCode == 200 else {
-                    throw StashAPIError.httpError(http.statusCode, "无法下载原片")
-                }
-                let mime = http.mimeType?.lowercased() ?? ""
-                guard !mime.hasPrefix("text/"), !mime.contains("json"), !mime.contains("mpegurl") else {
-                    throw URLError(.cannotDecodeContentData)
-                }
-                try video.validate(tempURL)
-                try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: tempURL.path)
-                try FileManager.default.moveItem(at: tempURL, to: video.fileURL)
-            }
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                guard self.transfers.contains(where: { $0.id == video.id }) else {
-                    // A cancellation can arrive after URLSession has already moved the file.
-                    if case .success = result { try? FileManager.default.removeItem(at: video.fileURL) }
-                    return
-                }
-                self.transfers.removeAll { $0.id == video.id }
-                switch result {
-                case .success:
-                    self.saved.insert(video, at: 0)
-                case .failure(let error):
-                    self.interrupted.insert(video, at: 0)
-                    self.errorMessage = "下载失败，可在离线下载中重试。\(error.localizedDescription)"
-                }
-            }
-        }
-        transfers.insert(DownloadTransfer(video: video, task: task), at: 0)
-        task.resume()
-    }
-
-    fileprivate func remove(_ video: OfflineVideo) {
-        do {
-            if FileManager.default.fileExists(atPath: video.fileURL.path) {
-                try FileManager.default.removeItem(at: video.fileURL)
-            }
-            try store(records.filter { $0.id != video.id })
-            saved.removeAll { $0.id == video.id }
-            interrupted.removeAll { $0.id == video.id }
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-}
 
 struct DownloadButton: View {
     @EnvironmentObject private var settings: AppSettings
@@ -254,6 +11,9 @@ struct DownloadButton: View {
 
     var body: some View {
         if let transfer = downloads.transfers.first(where: { matches($0.video) }) {
+            Button { downloads.togglePause(transfer) } label: {
+                Label(transfer.paused ? "继续下载" : "暂停下载", systemImage: transfer.paused ? "play.circle" : "pause.circle")
+            }
             Button(role: .cancel) { downloads.cancel(transfer) } label: {
                 Label("取消下载", systemImage: "xmark.circle")
             }
@@ -283,14 +43,17 @@ struct DownloadCircleButton: View {
 
     var body: some View {
         if let transfer = downloads.transfers.first(where: { matches($0.video) }) {
-            Button { downloads.cancel(transfer) } label: {
+            Button { downloads.togglePause(transfer) } label: {
                 DownloadProgressRing(transfer: transfer)
                     .frame(width: 40, height: 40)
                     .background(SFTheme.surfaceElevated.opacity(0.82), in: Circle())
                     .overlay(Circle().stroke(SFTheme.topLitBorder, lineWidth: 1))
             }
             .buttonStyle(SFPressScaleStyle(scale: 0.94))
-            .accessibilityLabel("取消下载")
+            .accessibilityLabel(transfer.paused ? "继续下载" : "暂停下载")
+            .contextMenu {
+                Button("取消下载", role: .destructive) { downloads.cancel(transfer) }
+            }
         } else if downloads.saved.contains(where: matches) {
             Image(systemName: "arrow.down.circle.fill")
                 .font(.subheadline.weight(.semibold))
@@ -331,7 +94,7 @@ private struct DownloadProgressRing: View {
                     .stroke(SFTheme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .frame(width: 24, height: 24)
-                Image(systemName: "xmark")
+                Image(systemName: transfer.paused ? "play.fill" : "pause.fill")
                     .font(.system(size: 8.5, weight: .bold))
                     .foregroundColor(SFTheme.ink)
             }
@@ -356,7 +119,10 @@ struct DownloadsView: View {
         let transfers = downloads.transfers.filter { showAll || current($0.video) }
         let interrupted = downloads.interrupted.filter { showAll || current($0) }
         Group {
-            if downloads.unavailable {
+            if downloads.restoring {
+                ProgressView("正在恢复下载…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if downloads.unavailable {
                 VStack(spacing: 12) {
                     Text("无法读取本机下载记录，请解锁设备后重试。")
                     Button("重试") { downloads.restore() }
@@ -383,9 +149,9 @@ struct DownloadsView: View {
                             ForEach(transfers) { transfer in transferRow(transfer) }
                                 .listRowBackground(SFTheme.surface)
                         } header: {
-                            Text("正在下载")
+                            Text("下载任务 (\(transfers.count))")
                         } footer: {
-                            Text("进入后台会暂停下载，返回应用后继续。若应用退出，可在这里重新下载。")
+                            Text("切到后台后，系统会继续调度下载。手动关闭应用会中断任务，重新打开后可在「未完成」中重试。")
                         }
                     }
                     if !interrupted.isEmpty {
@@ -398,7 +164,14 @@ struct DownloadsView: View {
                         Section("已下载 (\(saved.count))") {
                             ForEach(saved) { video in
                                 HStack(spacing: 12) {
-                                    Button { playing = video } label: {
+                                    Button {
+                                        if (try? video.validFile(at: video.fileURL)) == true {
+                                            playing = video
+                                        } else {
+                                            downloads.restore()
+                                            downloads.errorMessage = "本地副本不存在或不完整，请重新下载。"
+                                        }
+                                    } label: {
                                         HStack(spacing: 12) {
                                             Image(systemName: "play.fill")
                                                 .foregroundColor(SFTheme.accentInk)
@@ -427,6 +200,7 @@ struct DownloadsView: View {
         }
         .background(SFTheme.canvas)
         .navigationTitle("离线下载")
+        .onAppear { downloads.restore() }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
@@ -463,7 +237,7 @@ struct DownloadsView: View {
                     let fraction = expected > 0 ? min(1, Double(received) / Double(expected)) : nil
                     HStack(spacing: 10) {
                         ProgressView(value: fraction).progressViewStyle(.linear).tint(SFTheme.accent)
-                        Text(ByteCountFormatter.string(fromByteCount: received, countStyle: .file))
+                        Text(transfer.paused ? "已暂停" : ByteCountFormatter.string(fromByteCount: received, countStyle: .file))
                         if let fraction {
                             Text(fraction, format: .percent.precision(.fractionLength(0)))
                         }
@@ -472,6 +246,12 @@ struct DownloadsView: View {
                     .foregroundColor(SFTheme.inkSoft)
                 }
             }
+            Button { downloads.togglePause(transfer) } label: {
+                Image(systemName: transfer.paused ? "play.circle" : "pause.circle")
+                    .font(.title2).frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(transfer.paused ? "继续下载" : "暂停下载")
             Button { downloads.cancel(transfer) } label: {
                 Image(systemName: "xmark.circle").font(.title2).frame(width: 44, height: 44)
             }
@@ -509,6 +289,7 @@ struct DownloadsView: View {
 
     private func videoInfo(_ video: OfflineVideo) -> some View {
         let profile = video.owner(in: settings.profiles)
+        let position = UserDefaults.standard.double(forKey: video.positionKey)
         return VStack(alignment: .leading, spacing: 6) {
             Text(video.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
             HStack(spacing: 8) {
@@ -520,6 +301,11 @@ struct DownloadsView: View {
             }
             .font(.caption)
             .foregroundColor(SFTheme.muted)
+            if position > 0 && position.isFinite {
+                Label("上次播放至 \(formatTime(position))", systemImage: "play.circle")
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(SFTheme.inkSoft)
+            }
         }
         .padding(.vertical, 6)
     }

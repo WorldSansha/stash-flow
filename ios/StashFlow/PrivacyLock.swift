@@ -2,8 +2,18 @@ import SwiftUI
 import LocalAuthentication
 import UIKit
 
+private struct StashMediaAllowedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var stashMediaAllowed: Bool {
+        get { self[StashMediaAllowedKey.self] }
+        set { self[StashMediaAllowedKey.self] = newValue }
+    }
+}
+
 struct PrivacyGate<Content: View>: View {
-    @AppStorage("privacyLockEnabled") private var enabled = false
     @StateObject private var lock = PrivacyLock()
     private let content: () -> Content
 
@@ -14,38 +24,47 @@ struct PrivacyGate<Content: View>: View {
     var body: some View {
         ZStack {
             SFTheme.canvas.ignoresSafeArea()
-            // Delay the first load only. Relocking must preserve drafts and navigation.
-            if !enabled || lock.opened {
-                content().environmentObject(lock)
+            if lock.state.opened {
+                content()
+                    .environmentObject(lock)
+                    .environment(\.stashMediaAllowed, lock.state.mediaAllowed)
+                    .allowsHitTesting(!lock.state.covered)
+                    .accessibilityHidden(lock.state.covered)
             }
+            // This also covers the first frame before the scene window is attached.
+            if lock.state.covered { lock.cover }
         }
         .background(PrivacySceneAnchor(lock: lock))
-        .onChange(of: enabled) { lock.settingChanged($0) }
     }
 }
 
 struct PrivacyLockSection: View {
-    @AppStorage("privacyLockEnabled") private var enabled = false
     @EnvironmentObject private var lock: PrivacyLock
 
     var body: some View {
         Section {
-            Toggle(isOn: Binding(get: { enabled }, set: { value in
-                lock.authenticate(changeTo: value) { enabled = value }
-            })) {
+            Toggle(isOn: Binding(
+                get: { lock.state.enabled },
+                set: { lock.authenticate(.setEnabled($0)) }
+            )) {
                 Label("隐私锁", systemImage: "lock.shield")
             }
-            .disabled(lock.checking)
+            .disabled(lock.state.checking)
+            if lock.state.enabled {
+                Button { lock.lockAllWindows() } label: {
+                    Label("立即锁定", systemImage: "lock.fill")
+                }
+                .disabled(lock.state.checking)
+            }
             if let message = lock.settingsError {
                 Text(message).font(.footnote).foregroundColor(SFTheme.gold)
             }
         } footer: {
-            Text("开启后，离开应用时会遮住画面。启动或从后台返回时，使用面容 ID、触控 ID 或设备密码解锁。")
+            Text("开启后，离开应用时会遮住画面。启动或从后台返回时，使用面容 ID、触控 ID 或设备密码解锁。立即锁定会锁住所有窗口。")
         }
     }
 }
 
-// Bind each shield to its own scene, including during iPad multitasking.
 private struct PrivacySceneAnchor: UIViewRepresentable {
     let lock: PrivacyLock
 
@@ -54,8 +73,7 @@ private struct PrivacySceneAnchor: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            guard let scene = window?.windowScene else { return }
-            lock?.attach(to: scene)
+            if let window { lock?.attach(to: window) }
         }
     }
 
@@ -71,154 +89,214 @@ private struct PrivacySceneAnchor: UIViewRepresentable {
 
 @MainActor
 private final class PrivacyLock: NSObject, ObservableObject {
-    @Published private(set) var opened = false
-    @Published private(set) var checking = false
+    private static let preference = "privacyLockEnabled"
+    private static let changed = Notification.Name("StashFlowPrivacySettingChanged")
+    private static let lockAll = Notification.Name("StashFlowLockAllWindows")
+    private static weak var promptOwner: PrivacyLock?
+
+    @Published private(set) var state = PrivacyState(enabled: UserDefaults.standard.bool(forKey: PrivacyLock.preference))
     @Published private(set) var settingsError: String?
-    private var enabled = UserDefaults.standard.bool(forKey: "privacyLockEnabled")
-    private var locked = true
-    private var promptOnActivation = true
-    private var unlockError: String?
-    private var pending: LAContext?
+    @Published private var unlockError: String?
+    private var context: LAContext?
     private weak var scene: UIWindowScene?
+    private weak var appWindow: UIWindow?
     private weak var previousKeyWindow: UIWindow?
     private var shield: UIWindow?
 
-    func attach(to scene: UIWindowScene) {
+    var cover: PrivacyCover {
+        PrivacyCover(
+            locked: state.locked, checking: state.checking || !state.dataAvailable,
+            error: unlockError, unlock: { [weak self] in self?.authenticate(.unlock) }
+        )
+    }
+
+    func attach(to window: UIWindow) {
+        guard let scene = window.windowScene else { return }
+        appWindow = window
         guard scene !== self.scene else { return }
         let center = NotificationCenter.default
         center.removeObserver(self)
+        if self.scene != nil {
+            state.background()
+            cancelPrompt()
+            hideShield(restoreFocus: false)
+        }
         self.scene = scene
         for name in [UIScene.willDeactivateNotification, UIScene.didEnterBackgroundNotification,
                      UIScene.didActivateNotification, UIScene.didDisconnectNotification] {
             center.addObserver(self, selector: #selector(sceneChanged(_:)), name: name, object: scene)
         }
-        center.addObserver(self, selector: #selector(sceneChanged(_:)),
-                           name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
-        DispatchQueue.main.async { [weak self] in self?.updateVisibility() }
+        for name in [UIApplication.protectedDataWillBecomeUnavailableNotification,
+                     UIApplication.protectedDataDidBecomeAvailableNotification, Self.changed, Self.lockAll] {
+            center.addObserver(self, selector: #selector(sceneChanged(_:)), name: name, object: nil)
+        }
+        DispatchQueue.main.async { [weak self, weak scene] in
+            guard let self, let scene, scene === self.scene else { return }
+            self.synchronize()
+        }
+    }
+
+    func lockAllWindows() {
+        NotificationCenter.default.post(name: Self.lockAll, object: nil)
     }
 
     @objc private func sceneChanged(_ note: Notification) {
         switch note.name {
         case UIScene.willDeactivateNotification:
-            // System authentication also causes a temporary loss of focus.
-            if enabled { showShield() }
-        case UIScene.didEnterBackgroundNotification, UIApplication.protectedDataWillBecomeUnavailableNotification:
-            resetAuthentication()
-            if enabled { showShield() }
+            state.deactivate()
+        case UIScene.didEnterBackgroundNotification:
+            state.background()
+            clearErrors()
+        case UIApplication.protectedDataWillBecomeUnavailableNotification:
+            state.setDataAvailable(false)
+            clearErrors()
         case UIScene.didDisconnectNotification:
-            resetAuthentication()
-            hideShield()
+            state.background()
+            cancelPrompt()
+            hideShield(restoreFocus: false)
+            NotificationCenter.default.removeObserver(self)
             scene = nil
+            appWindow = nil
+            return
+        case Self.lockAll:
+            state.lockNow()
+            clearErrors()
+        case Self.changed:
+            guard (note.object as? PrivacyLock) !== self else { return }
+            state.preferenceChanged(UserDefaults.standard.bool(forKey: Self.preference))
+            clearErrors()
         default:
-            updateVisibility()
-        }
-    }
-
-    private func resetAuthentication() {
-        pending?.invalidate()
-        pending = nil
-        checking = false
-        locked = true
-        promptOnActivation = true
-        unlockError = nil
-        settingsError = nil
-    }
-
-    func settingChanged(_ enabled: Bool) {
-        guard enabled != self.enabled else { return }
-        // A setting changed in a different window has not authenticated this one.
-        resetAuthentication()
-        self.enabled = enabled
-        updateVisibility()
-    }
-
-    private func updateVisibility() {
-        guard let scene else { return }
-        if !enabled || (!locked && scene.activationState == .foregroundActive) {
-            hideShield()
+            synchronize()
             return
         }
-        showShield()
-        if locked && promptOnActivation && scene.activationState == .foregroundActive {
-            promptOnActivation = false
-            authenticate()
-        }
+        render()
     }
 
-    func authenticate(changeTo target: Bool? = nil, onSuccess: (() -> Void)? = nil) {
-        guard pending == nil, scene?.activationState == .foregroundActive else { return }
+    private func synchronize() {
+        guard let scene else { return }
+        let available = UIApplication.shared.isProtectedDataAvailable
+        if available {
+            state.preferenceChanged(UserDefaults.standard.bool(forKey: Self.preference))
+        }
+        let previous = state.enabled
+        if scene.activationState != .foregroundActive { state.deactivate() }
+        state.setDataAvailable(available)
+        if scene.activationState == .foregroundActive { state.activate() }
+        persistChange(from: previous)
+        render()
+    }
+
+    private func persistChange(from previous: Bool) {
+        guard previous != state.enabled else { return }
+        UserDefaults.standard.set(state.enabled, forKey: Self.preference)
+        NotificationCenter.default.post(name: Self.changed, object: self)
+    }
+
+    private func clearErrors() {
+        settingsError = nil
+        unlockError = nil
+    }
+
+    private func cancelPrompt() {
+        context?.invalidate()
+        context = nil
+        if Self.promptOwner === self { Self.promptOwner = nil }
+    }
+
+    private func render() {
+        if !state.checking { cancelPrompt() }
+        if state.covered { showShield() } else { hideShield() }
+        if state.shouldPrompt { authenticate(.unlock) }
+    }
+
+    func authenticate(_ action: PrivacyState.Action) {
+        guard scene?.activationState == .foregroundActive,
+              UIApplication.shared.isProtectedDataAvailable,
+              let attempt = state.begin(action) else { return }
+        clearErrors()
+        if let owner = Self.promptOwner, owner !== self {
+            finish(attempt, success: false, message: "请先在另一个窗口完成验证。")
+            return
+        }
         let reason: String
-        if let target {
-            reason = target ? "确认开启 StashFlow 隐私锁" : "确认关闭 StashFlow 隐私锁"
-            settingsError = nil
-        } else {
-            reason = "解锁 StashFlow"
-            unlockError = nil
+        switch action {
+        case .unlock: reason = "验证身份后查看媒体库"
+        case .setEnabled(let enabled): reason = enabled ? "确认开启隐私锁" : "确认关闭隐私锁"
         }
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            let message = error?.localizedDescription ?? "请先在系统设置中启用设备密码。"
-            if target == nil {
-                unlockError = message
-                showShield()
-            } else {
-                settingsError = message
-            }
+            finish(attempt, success: false, message: error?.localizedDescription ?? "请先在系统设置中启用设备密码。")
             return
         }
-        pending = context
-        let attempt = ObjectIdentifier(context)
-        checking = true
-        if target == nil { showShield() }
-        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { [weak self] success, failure in
+        Self.promptOwner = self
+        self.context = context
+        if state.covered { showShield() }
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { [weak self] success, error in
             DispatchQueue.main.async {
-                guard let self, let pending = self.pending, ObjectIdentifier(pending) == attempt else { return }
-                self.pending = nil
-                self.checking = false
-                if success {
-                    self.opened = true
-                    self.locked = false
-                    if let target { self.enabled = target }
-                    onSuccess?()
-                } else if target == nil {
-                    self.unlockError = failure?.localizedDescription ?? "验证未通过，请重试。"
-                } else {
-                    self.settingsError = failure?.localizedDescription ?? "验证未通过，设置保持不变。"
-                }
-                self.updateVisibility()
+                self?.finish(attempt, success: success, message: error?.localizedDescription)
             }
         }
     }
 
-    // A separate scene window covers presented sheets, the reader and the player too.
+    private func finish(_ attempt: PrivacyState.Attempt, success: Bool, message: String?) {
+        guard state.pending == attempt, let scene else { return }
+        cancelPrompt()
+        if scene.activationState == .background || scene.activationState == .unattached {
+            state.background()
+        } else if !UIApplication.shared.isProtectedDataAvailable {
+            state.setDataAvailable(false)
+        } else {
+            if scene.activationState != .foregroundActive { state.deactivate() }
+            let previous = state.enabled
+            state.finish(attempt, success: success)
+            persistChange(from: previous)
+            if !success {
+                switch attempt.action {
+                case .unlock: unlockError = message ?? "验证未通过，请重试。"
+                case .setEnabled: settingsError = message ?? "验证未通过，设置保持不变。"
+                }
+            }
+        }
+        render()
+    }
+
+    // An opaque window covers modals and full-screen playback before UIKit snapshots the scene.
     private func showShield() {
         guard let scene else { return }
-        let cover = PrivacyCover(locked: locked, checking: checking, error: unlockError) { [weak self] in
-            self?.authenticate()
-        }
-        if let host = shield?.rootViewController as? UIHostingController<PrivacyCover> {
+        let window: UIWindow
+        if let shield, let host = shield.rootViewController as? UIHostingController<PrivacyCover> {
+            window = shield
             host.rootView = cover
-            return
+        } else {
+            previousKeyWindow = scene.keyWindow
+            window = UIWindow(windowScene: scene)
+            window.windowLevel = .alert + 1
+            window.overrideUserInterfaceStyle = .dark
+            window.backgroundColor = UIColor(SFTheme.canvas)
+            let host = UIHostingController(rootView: cover)
+            host.view.backgroundColor = .clear
+            host.view.accessibilityViewIsModal = true
+            window.rootViewController = host
+            shield = window
         }
-        previousKeyWindow = scene.keyWindow
-        let window = UIWindow(windowScene: scene)
-        window.windowLevel = .alert + 1
-        window.overrideUserInterfaceStyle = .dark
-        let host = UIHostingController(rootView: cover)
-        host.view.backgroundColor = .clear
-        host.view.accessibilityViewIsModal = true
-        window.rootViewController = host
-        shield = window
-        window.makeKeyAndVisible()
+        if window.isHidden { window.isHidden = false }
+        if state.active && state.locked && !window.isKeyWindow { window.makeKey() }
     }
 
-    private func hideShield() {
+    private func hideShield(restoreFocus: Bool = true) {
         guard let shield else { return }
+        let wasKey = shield.isKeyWindow
         shield.isHidden = true
         self.shield = nil
-        previousKeyWindow?.makeKey()
+        let previous = previousKeyWindow
         previousKeyWindow = nil
+        guard restoreFocus, wasKey || scene?.keyWindow == nil else { return }
+        if let previous, previous.windowScene === scene, !previous.isHidden {
+            previous.makeKey()
+        } else if let appWindow, appWindow.windowScene === scene, !appWindow.isHidden {
+            appWindow.makeKey()
+        }
     }
 }
 

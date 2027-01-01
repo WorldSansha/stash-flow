@@ -120,6 +120,12 @@ struct TagsView: View {
         .onSubmit(of: .search) { Task { await reload() } }
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
+                NavigationLink {
+                    TagHierarchyView(search: searchText)
+                } label: {
+                    Label("标签层级", systemImage: "list.bullet.indent")
+                }
+
                 Menu {
                     ForEach(TagSortField.allCases) { field in
                         Button {
@@ -208,6 +214,153 @@ struct TagsView: View {
                 loaded = nil
             }
             failedPage = page
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct TagHierarchyView: View {
+    @EnvironmentObject private var settings: AppSettings
+    @State private var search: String
+    @State private var tree: TagHierarchy?
+    @State private var expanded: Set<[String]> = []
+    @State private var loadedRevision: Int?
+    @State private var requestID = UUID()
+    @State private var errorMessage: String?
+
+    private struct Payload: Decodable { let findTags: TagHierarchy }
+    private var searching: Bool { !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    init(search: String) {
+        _search = State(initialValue: search)
+    }
+
+    var body: some View {
+        Group {
+            if let errorMessage {
+                SFErrorStateView(title: "无法加载标签层级", message: errorMessage) {
+                    Task { await reload() }
+                }
+            } else if let tree {
+                let rows = tree.rows(search: search, expanded: expanded)
+                if rows.isEmpty {
+                    SFEmptyStateView(
+                        icon: "tag",
+                        title: searching ? "没有匹配的标签" : "暂无标签",
+                        actionTitle: searching ? "清除搜索" : "重新加载"
+                    ) {
+                        if searching { search = "" } else { Task { await reload() } }
+                    }
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 8) {
+                            HStack {
+                                Text(searching ? "已展开匹配标签的上级" : "\(tree.roots.count) 个根标签 · 共 \(tree.count) 个标签")
+                                    .foregroundColor(SFTheme.muted)
+                                Spacer()
+                                if !searching && !expanded.isEmpty {
+                                    Button("全部折叠") { expanded.removeAll() }
+                                        .foregroundColor(SFTheme.skyBlue)
+                                }
+                            }
+                            .font(.subheadline)
+                            .frame(minHeight: 44)
+                            ForEach(rows) { row in
+                                hierarchyRow(row)
+                            }
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 16)
+                    }
+                    .refreshable { await reload() }
+                }
+            } else {
+                ProgressView("正在加载标签层级…")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(SFTheme.canvas)
+        .navigationTitle("标签层级")
+        .searchable(text: $search, prompt: "搜索标签")
+        .task(id: settings.mediaRevision) {
+            if loadedRevision != settings.mediaRevision { await reload() }
+        }
+    }
+
+    private func hierarchyRow(_ row: TagHierarchy.Row) -> some View {
+        HStack(spacing: 0) {
+            if row.hasChildren && !searching {
+                Button {
+                    if row.expanded { expanded.remove(row.id) } else { expanded.insert(row.id) }
+                } label: {
+                    Image(systemName: row.expanded ? "chevron.down" : "chevron.right")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(SFTheme.skyBlue)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("\(row.expanded ? "折叠" : "展开") \(row.node.name)")
+            }
+            NavigationLink {
+                TagDetailView(entity: StashNamedEntity(id: row.node.id, name: row.node.name))
+            } label: {
+                HStack(spacing: 9) {
+                    if !row.hasChildren || searching || row.node.favorite {
+                        Image(systemName: row.node.favorite ? "heart.fill" : "tag.fill")
+                            .font(.caption)
+                            .foregroundColor(row.node.favorite ? .pink : SFTheme.skyBlue)
+                    }
+                    Text(row.node.name)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(row.matches ? SFTheme.ink : SFTheme.muted)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Text("\(row.node.sceneCount)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(SFTheme.inkSoft)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                        .accessibilityLabel("\(row.node.sceneCount) 部视频")
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(SFTheme.muted)
+                }
+                .padding(.leading, row.hasChildren && !searching ? 0 : 14)
+                .padding(.trailing, 12)
+                .frame(minHeight: 46)
+                .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .sfCardChrome(radius: 11, fill: SFTheme.surface)
+        .padding(.leading, CGFloat(min(8, row.id.count - 1)) * 14)
+    }
+
+    private func reload() async {
+        let id = UUID()
+        let revision = settings.mediaRevision
+        let library = settings.libraryID
+        requestID = id
+        errorMessage = nil
+        do {
+            let result: Payload = try await StashAPI().execute(
+                baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey,
+                query: """
+                query Hierarchy {
+                  findTags(filter: {per_page: -1, sort: "name", direction: ASC}) {
+                    tags { id name scene_count favorite parents { id name } }
+                  }
+                }
+                """, variables: [:]
+            )
+            guard !Task.isCancelled, id == requestID, revision == settings.mediaRevision,
+                  library == settings.libraryID else { return }
+            tree = result.findTags
+            loadedRevision = revision
+        } catch {
+            guard !Task.isCancelled, id == requestID, revision == settings.mediaRevision,
+                  library == settings.libraryID else { return }
             errorMessage = error.localizedDescription
         }
     }

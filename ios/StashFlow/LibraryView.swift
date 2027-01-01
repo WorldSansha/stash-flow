@@ -491,6 +491,7 @@ struct LibraryView: View {
                     if (activeFilter.minRating100 ?? 0) >= 79 {
                         activeFilter.minRating100 = nil
                     } else {
+                        activeFilter.unratedOnly = false
                         activeFilter.minRating100 = 79
                     }
                 }
@@ -653,6 +654,7 @@ private struct AdvancedFilterSheet: View {
                 }
 
                 Section("画质与时长") {
+                    Toggle("仅看竖屏视频", isOn: $filter.verticalOnly)
                     Picker("最低分辨率", selection: $filter.resolution) {
                         ForEach(ResolutionFilter.allCases) { res in
                             Text(res.label).tag(res)
@@ -672,6 +674,8 @@ private struct AdvancedFilterSheet: View {
                 }
 
                 Section("评分与状态") {
+                    Toggle("仅看未评分视频", isOn: $filter.unratedOnly)
+                        .onChange(of: filter.unratedOnly) { if $0 { filter.minRating100 = nil } }
                     Picker("最低评分", selection: Binding(
                         get: { filter.minRating100 ?? 0 },
                         set: { filter.minRating100 = $0 == 0 ? nil : $0 }
@@ -681,6 +685,7 @@ private struct AdvancedFilterSheet: View {
                         Text("4★ 以上").tag(79)
                         Text("5★ 满分").tag(99)
                     }
+                    .disabled(filter.unratedOnly)
 
                     Toggle("仅看未播放视频", isOn: $filter.unwatchedOnly)
                     Toggle("仅看已整理视频", isOn: $filter.organizedOnly)
@@ -722,6 +727,8 @@ private struct AdvancedFilterSheet: View {
 // MARK: - Long-Press Card Muted Preview Popup
 
 private struct CardPreviewPopup: View {
+    @Environment(\.stashMediaAllowed) private var mediaAllowed
+    @Environment(\.scenePhase) private var phase
     @EnvironmentObject private var settings: AppSettings
     let scene: StashScene
     let previewURL: URL?
@@ -768,12 +775,15 @@ private struct CardPreviewPopup: View {
             .padding(.bottom, 12)
         }
         .background(Color(white: 0.12))
-        .onAppear {
-            if let previewURL {
+        .task(id: mediaAllowed && phase == .active) {
+            if mediaAllowed, phase == .active, let previewURL {
                 let p = AVPlayer(playerItem: settings.mediaItem(for: previewURL))
                 p.isMuted = true
                 p.play()
                 player = p
+            } else {
+                player?.pause()
+                player = nil
             }
         }
         .onDisappear {

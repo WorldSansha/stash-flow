@@ -228,6 +228,7 @@ private struct ImageLibraryMovie: View {
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
+    @Environment(\.stashMediaAllowed) private var mediaAllowed
     @State private var player = AVPlayer()
     @State private var media: AVPlayerItem?
     @State private var source: URL?
@@ -264,6 +265,7 @@ private struct ImageLibraryMovie: View {
             }
         }
         .onChange(of: phase) { if $0 != .active { player.pause() } }
+        .onChange(of: mediaAllowed) { if !$0 { player.pause() } }
         .onDisappear {
             player.pause()
             player.replaceCurrentItem(with: nil)
@@ -275,7 +277,7 @@ private struct ImageLibraryMovie: View {
         source = url
         media = video
         player.replaceCurrentItem(with: video)
-        if phase == .active { player.play() }
+        if mediaAllowed && phase == .active { player.play() }
     }
 }
 

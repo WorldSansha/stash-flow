@@ -191,3 +191,118 @@ precondition(timeline.sampleTimes(duration: 12) == [0, 0.916, 1.833, 2.833, 3.75
 let invalid = SpriteTimeline(vtt: "00:02.000 --> 00:01.000\nx#xywh=0,0,4,5\n\n00:02.000 --> 00:03.000\nx#xywh=0,0,0,5")
 precondition(invalid.cues.isEmpty && invalid.index(at: 1) == nil)
 print("Passed sprite checks at 81 frame boundaries and midpoints.")
+
+var gate = PrivacyState(enabled: true)
+precondition(gate.covered && !gate.mediaAllowed && !gate.shouldPrompt)
+gate.setDataAvailable(true)
+gate.activate()
+precondition(gate.shouldPrompt && !gate.mediaAllowed)
+let old = gate.begin(.unlock)!
+precondition(gate.begin(.unlock) == nil)
+gate.background()
+gate.activate()
+let live = gate.begin(.unlock)!
+gate.finish(old, success: true)
+precondition(gate.pending == live && gate.covered)
+gate.deactivate()
+gate.finish(live, success: true)
+precondition(gate.covered && !gate.mediaAllowed)
+gate.activate()
+precondition(gate.opened && gate.mediaAllowed)
+gate.lockNow()
+precondition(gate.opened && !gate.shouldPrompt && !gate.mediaAllowed)
+let retry = gate.begin(.unlock)!
+gate.finish(retry, success: false)
+precondition(gate.locked && !gate.shouldPrompt && !gate.checking)
+let authorized = gate.begin(.unlock)!
+gate.finish(authorized, success: true)
+let disabling = gate.begin(.setEnabled(false))!
+gate.setDataAvailable(false)
+gate.finish(disabling, success: true)
+precondition(gate.enabled && gate.covered && !gate.mediaAllowed)
+gate.setDataAvailable(true)
+precondition(gate.shouldPrompt)
+var other = PrivacyState(enabled: false)
+other.setDataAvailable(true)
+other.activate()
+precondition(other.mediaAllowed)
+other.preferenceChanged(true)
+precondition(other.covered && !other.shouldPrompt)
+print("Passed privacy checks for cold start, interrupted authentication, lock, retry and multiple windows.")
+
+var access = PlaybackAccess(foreground: false, allowed: true)
+precondition(!access.canPlay)
+access.pictureInPicture = true
+precondition(access.canPlay)
+access.protectedPlayer = true
+precondition(!access.canPlay)
+access.protectedPlayer = false
+access.original = false
+precondition(!access.canPlay)
+access.foreground = true
+access.allowed = false
+precondition(!access.canPlay)
+var intent = PlaybackIntent()
+intent.update(allowed: false)
+intent.play()
+precondition(!intent.wantsPlayback)
+intent.update(allowed: true)
+precondition(!intent.wantsPlayback)
+intent.play()
+precondition(intent.wantsPlayback)
+intent.pause()
+intent.update(allowed: true)
+precondition(!intent.wantsPlayback)
+print("Passed playback checks for delayed callbacks, foreground return, PiP and manual pause.")
+
+let verticalDrag = CGSize(width: 3, height: -40)
+precondition(PlayerGestureMath.dragMode(startX: 20, translation: verticalDrag, width: 320, zoom: 1) == .brightness)
+precondition(PlayerGestureMath.dragMode(startX: 220, translation: verticalDrag, width: 320, zoom: 1) == .volume)
+precondition(PlayerGestureMath.dragMode(startX: 20, translation: verticalDrag, width: 320, zoom: 2) == .pan)
+precondition(PlayerGestureMath.dragMode(startX: 20, translation: CGSize(width: 20, height: 20), width: 320, zoom: 1) == .undecided)
+precondition(PlayerGestureMath.seek(start: 3, translation: 250, width: 1000, duration: 12) == 6)
+precondition(PlayerGestureMath.seek(start: 100, translation: 1000, width: 1000, duration: 3600) == 340)
+precondition(PlayerGestureMath.scrub(x: 250, width: 1000, duration: 120) == 30)
+let pan = PlayerGestureMath.boundedPan(CGSize(width: 999, height: 999), zoom: 2,
+                                      viewport: CGSize(width: 400, height: 400),
+                                      video: CGSize(width: 1600, height: 800), fit: true, quarterTurn: false)
+precondition(pan == CGSize(width: 200, height: 0))
+print("Passed gesture direction, seek sensitivity, scrub and zoom boundary checks.")
+
+let (a,b,c,d) = (UUID(), UUID(), UUID(), UUID())
+let plan = OfflineRecoveryPlan(records: [a,b,c], complete: [a], tasks: [a,b,d])
+precondition(plan.saved == [a] && plan.attached == [b] && plan.interrupted == [c])
+precondition(plan.orphaned == Set([a,d]))
+precondition(OfflineTransferPolicy.accepts(status: 200, mime: "video/mp4"))
+precondition(!OfflineTransferPolicy.accepts(status: 200, mime: "text/html"))
+precondition(!OfflineTransferPolicy.accepts(status: 200, mime: "application/x-mpegURL"))
+precondition(!OfflineTransferPolicy.accepts(status: 403, mime: "video/mp4"))
+precondition(OfflineTransferPolicy.accepts(status: 206, mime: "video/mp4", contentRange: "bytes 5-9/10", fileSize: 10))
+precondition(!OfflineTransferPolicy.accepts(status: 206, mime: "video/mp4", contentRange: "bytes 5-9/10", fileSize: 5))
+precondition(!OfflineTransferPolicy.complete(bytes: 5, expected: 6))
+precondition(OfflineTransferPolicy.complete(bytes: 5, expected: nil))
+precondition(!OfflineTransferPolicy.hasCapacity(free: 100, requested: 60, remaining: [41]))
+precondition(OfflineTransferPolicy.hasCapacity(free: 100, requested: 60, remaining: [40]))
+print("Passed download recovery, truncated response, partial content and storage reservation checks.")
+
+let times = LibraryActivity.events([
+    .init(id: "1", play_history: ["2025-10-01T02:00:00Z", "invalid"], o_history: nil),
+    .init(id: "2", play_history: ["2025-10-01T09:00:00+08:00"], o_history: ["2025-10-01T02:00:00.900Z"])
+])
+precondition(times.map(\.sceneID) == ["2", "1", "2"] && times.first?.counter == true)
+print("Passed activity timeline time zone and timestamp checks.")
+
+let tagTree = """
+    {"tags":[
+        {"id":"1","name":"A","scene_count":1,"favorite":false,"parents":[]},
+        {"id":"2","name":"B","scene_count":1,"favorite":false,"parents":[]},
+        {"id":"3","name":"Shared","scene_count":1,"favorite":false,"parents":[{"id":"1","name":"A"},{"id":"2","name":"B"}]},
+        {"id":"4","name":"Cycle","scene_count":0,"favorite":false,"parents":[{"id":"5","name":"Loop"}]},
+        {"id":"5","name":"Loop","scene_count":0,"favorite":false,"parents":[{"id":"4","name":"Cycle"}]}
+    ]}
+    """
+let hierarchy = try JSONDecoder().decode(TagHierarchy.self, from: Data(tagTree.utf8))
+let branches = hierarchy.rows(search: "shared", expanded: [])
+precondition(branches.map(\.id) == [["1"], ["1","3"], ["2"], ["2","3"]])
+precondition(hierarchy.rows(search: "loop", expanded: []).map(\.id) == [["4"], ["4","5"]])
+print("Passed tag hierarchy checks for multiple parents and cycles.")

@@ -4,6 +4,7 @@ import SwiftUI
 struct InlineScenePlayer: View {
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.scenePhase) private var phase
+    @Environment(\.stashMediaAllowed) private var mediaAllowed
     @StateObject private var sprites = SpritePreviewManager()
     @ObservedObject var player: PlayerViewModel
     let scene: StashScene
@@ -33,7 +34,7 @@ struct InlineScenePlayer: View {
                 .overlay {
                     if let error = player.errorMessage {
                         Text(error).font(.caption).padding()
-                    } else if player.isBuffering || !player.hasStartedPlaying {
+                    } else if !player.waitingForPlay && (player.isBuffering || !player.hasStartedPlaying) {
                         ProgressView()
                     }
                 }
@@ -69,8 +70,17 @@ struct InlineScenePlayer: View {
             autoHideTask?.cancel()
             sprites.cancel()
         }
-        .onChange(of: phase) { if $0 != .active { player.player.pause() } }
-        .onChange(of: player.isPlaying) { if $0 && phase != .active { player.player.pause() } }
+        .onChange(of: phase == .active && mediaAllowed) { allowed in
+            player.updateAccess(allowed: allowed, background: phase == .background)
+            if !allowed {
+                autoHideTask?.cancel()
+                showBar = true
+                scrub = nil
+            }
+        }
+        .onChange(of: player.isPlaying) { playing in
+            if playing { scheduleAutoHide() } else { showBar = true }
+        }
         .onChange(of: player.didReachEndTick) { _ in
             autoHideTask?.cancel()
             showBar = true
@@ -119,7 +129,7 @@ struct InlineScenePlayer: View {
             }
             .accessibilityLabel(isMuted ? "取消静音" : "静音")
             Button {
-                player.player.pause()
+                player.pauseForInterruption()
                 capture(player.currentTime)
             } label: {
                 Image(systemName: "camera").frame(width: 34, height: 40)

@@ -174,6 +174,8 @@ struct SceneQueryFilter: Hashable {
     var favoritePerformersOnly: Bool = false
     var unwatchedOnly: Bool = false
     var hasResumeOnly: Bool = false
+    var verticalOnly = false
+    var unratedOnly = false
     var minRating100: Int? = nil
     var resolution: ResolutionFilter = .any
     var minDurationMinutes: Int? = nil
@@ -187,6 +189,7 @@ struct SceneQueryFilter: Hashable {
         !favoritePerformersOnly &&
         !unwatchedOnly &&
         !hasResumeOnly &&
+        !verticalOnly && !unratedOnly &&
         minRating100 == nil &&
         resolution == .any &&
         minDurationMinutes == nil && saved == nil
@@ -197,6 +200,8 @@ struct SceneQueryFilter: Hashable {
         if organizedOnly { c += 1 }
         if favoritePerformersOnly { c += 1 }
         if unwatchedOnly { c += 1 }
+        if verticalOnly { c += 1 }
+        if unratedOnly { c += 1 }
         if minRating100 != nil { c += 1 }
         if resolution != .any { c += 1 }
         if minDurationMinutes != nil { c += 1 }

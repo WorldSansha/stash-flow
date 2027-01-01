@@ -49,6 +49,7 @@ struct ImageLibraryQuery: Equatable {
     var search = ""
     var favoritesOnly = false
     var fileOrder = false
+    var randomSort: String?
 }
 
 enum ImageLibraryEdit {
@@ -110,7 +111,7 @@ private extension StashAPI {
         }
         let filter: [String: Any] = [
             "q": query.search, "page": page, "per_page": ImageLibraryQuery.pageSize,
-            "sort": query.fileOrder ? "path" : "created_at",
+            "sort": query.randomSort ?? (query.fileOrder ? "path" : "created_at"),
             "direction": query.fileOrder ? "ASC" : "DESC"
         ]
         let response: ImageLibraryResponse = try await execute(

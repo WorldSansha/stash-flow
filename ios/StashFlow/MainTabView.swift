@@ -20,6 +20,7 @@ enum SidebarDestination: String, Hashable, Identifiable {
     case groups
     case markers
     case watchlist
+    case activity
     case downloads
     case reels
     case performers
@@ -48,6 +49,7 @@ struct MainTabView: View {
     private let mediaLinks: [(destination: SidebarDestination, label: String, icon: String)] = [
         (.scenes, "全部视频", "film.stack"),
         (.watchlist, "稍后观看", "clock"),
+        (.activity, "媒体库统计", "chart.bar"),
         (.groups, "合集", "rectangle.stack"),
         (.galleries, "图库", "photo.on.rectangle.angled"),
         (.images, "图片", "photo"),
@@ -208,6 +210,8 @@ struct MainTabView: View {
             MarkersView()
         case .watchlist:
             WatchlistView()
+        case .activity:
+            ActivityView()
         case .downloads:
             DownloadsView()
         case .reels:

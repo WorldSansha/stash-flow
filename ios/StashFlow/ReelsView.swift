@@ -5,8 +5,10 @@ import SwiftUI
 import UIKit
 
 private enum ReelMode: String, CaseIterable {
-    case scenes = "随机视频"
-    case markers = "高光标记"
+    case scenes = "随机"
+    case vertical = "竖屏"
+    case markers = "高光"
+    case images = "图片"
 }
 
 struct ReelsView: View {
@@ -17,7 +19,13 @@ struct ReelsView: View {
     var body: some View {
         ZStack(alignment: .top) {
             SFTheme.canvasDeep.ignoresSafeArea()
-            ReelFeed(mode: mode, isMuted: $isMuted)
+            Group {
+                if mode == .images {
+                    ImageFeed()
+                } else {
+                    ReelFeed(mode: mode, isMuted: $isMuted)
+                }
+            }
                 .id(mode)
                 .id(batch)
             HStack {
@@ -27,7 +35,7 @@ struct ReelsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 232)
+                .frame(maxWidth: 360)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 9))
 
                 Spacer(minLength: 8)
@@ -35,7 +43,7 @@ struct ReelsView: View {
                 Button {
                     batch = UUID()
                 } label: {
-                    Label("换一批", systemImage: "shuffle")
+                    Label("换一批", systemImage: "shuffle").labelStyle(.iconOnly)
                         .font(.caption.weight(.semibold))
                         .foregroundColor(SFTheme.ink)
                         .padding(.horizontal, 12)
@@ -61,6 +69,7 @@ private struct ReelFeed: View {
     @Binding var isMuted: Bool
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.scenePhase) private var phase
+    @Environment(\.stashMediaAllowed) private var mediaAllowed
 
     @State private var entries: [ReelEntry] = []
     @State private var index = 0
@@ -93,7 +102,7 @@ private struct ReelFeed: View {
         ZStack {
             if entries.indices.contains(index) {
                 let entry = entries[index]
-                if visible, hasFocus, phase == .active, launchRequest == nil, drilldownFilter == nil {
+                if mediaAllowed, visible, hasFocus, phase == .active, launchRequest == nil, drilldownFilter == nil {
                     ZStack {
                         BoundedAsyncImage(
                             url: settings.resolveStashMediaURL(entry.highlight?.marker.screenshot ?? entry.scene.paths.screenshot),
@@ -376,10 +385,11 @@ private struct ReelFeed: View {
             let batch: [ReelEntry]
             let count: Int
             switch mode {
-            case .scenes:
+            case .scenes, .vertical:
                 let result = try await api.fetchScenes(
                     baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey,
-                    page: nextPage, perPage: pageSize, sortOverride: randomSort
+                    page: nextPage, perPage: pageSize, sortOverride: randomSort,
+                    sceneFilter: SceneQueryFilter(verticalOnly: mode == .vertical)
                 )
                 batch = result.scenes.map { ReelEntry(scene: $0, highlight: nil) }
                 count = result.count
@@ -390,6 +400,7 @@ private struct ReelFeed: View {
                 )
                 batch = result.markers.map { ReelEntry(scene: $0.scene, highlight: $0) }
                 count = result.count
+            case .images: return
             }
             guard !Task.isCancelled, revision == settings.mediaRevision else { return }
             loadedRevision = revision

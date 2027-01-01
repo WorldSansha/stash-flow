@@ -8,7 +8,7 @@ struct ImagesView: View {
     var body: some View { ImageLibraryGrid(galleries: false) }
 }
 
-private struct ImageLibraryGrid: View {
+struct ImageLibraryGrid: View {
     @EnvironmentObject private var settings: AppSettings
     @StateObject private var library = ImageLibrary()
     @State private var search = ""
@@ -16,10 +16,11 @@ private struct ImageLibraryGrid: View {
     @State private var selection: ImageLibraryItem?
     private let title: String
 
-    init(galleries: Bool, album: ImageLibraryItem? = nil) {
+    init(galleries: Bool, album: ImageLibraryItem? = nil, initialQuery: String = "") {
         title = album?.name ?? (galleries ? "图库" : "图片")
+        _search = State(initialValue: initialQuery)
         _query = State(initialValue: ImageLibraryQuery(
-            galleries: galleries, galleryID: album?.id, fileOrder: album != nil
+            galleries: galleries, galleryID: album?.id, search: initialQuery, fileOrder: album != nil
         ))
     }
 

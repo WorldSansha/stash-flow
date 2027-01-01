@@ -1,9 +1,19 @@
 import SwiftUI
+import UIKit
+
+@MainActor
+final class StashFlowDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        OfflineDownloads.shared.handleBackgroundEvents(identifier: identifier, completionHandler: completionHandler)
+    }
+}
 
 @main
 struct StashFlowApp: App {
+    @UIApplicationDelegateAdaptor(StashFlowDelegate.self) private var delegate
     @StateObject private var settings = AppSettings()
-    @StateObject private var downloads = OfflineDownloads()
+    @StateObject private var downloads = OfflineDownloads.shared
 
     var body: some Scene {
         WindowGroup {

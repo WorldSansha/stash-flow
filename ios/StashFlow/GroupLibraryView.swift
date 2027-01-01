@@ -3,6 +3,10 @@ import SwiftUI
 struct GroupsView: View {
     @State private var searchText = ""
 
+    init(initialQuery: String = "") {
+        _searchText = State(initialValue: initialQuery)
+    }
+
     var body: some View {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         GroupCatalog(query: query)
@@ -151,7 +155,7 @@ private struct GroupCard: View {
     }
 }
 
-private struct GroupDetailView: View {
+struct GroupDetailView: View {
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.horizontalSizeClass) private var sizeClass
     let group: StashGroup

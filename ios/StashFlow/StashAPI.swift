@@ -280,7 +280,12 @@ final class StashAPI {
         if sceneFilter.favoritePerformersOnly {
             sf["performer_favorite"] = true
         }
-        if let minRating = sceneFilter.minRating100, minRating > 0 {
+        if sceneFilter.verticalOnly {
+            sf["orientation"] = ["value": ["PORTRAIT"]]
+        }
+        if sceneFilter.unratedOnly {
+            sf["rating100"] = ["value": 0, "modifier": "IS_NULL"]
+        } else if let minRating = sceneFilter.minRating100, minRating > 0 {
             sf["rating100"] = [
                 "value": minRating,
                 "modifier": "GREATER_THAN"
