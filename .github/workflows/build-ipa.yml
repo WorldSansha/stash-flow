@@ -3,15 +3,27 @@ run-name: StashFlow IPA · ${{ github.ref_name }} · ${{ github.sha }}
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS runner label
+        type: choice
+        default: macos-latest
+        options:
+          - macos-latest
+          - macos-14
+          - macos-15
+          - macos-15-intel
 
 jobs:
   build-ipa:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: brew install xcodegen
 
       - name: Generate Xcode project
