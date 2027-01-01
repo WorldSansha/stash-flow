@@ -398,7 +398,7 @@ struct HomeView: View {
             mostPlayed = pl?.scenes ?? []
             topPerformers = pf?.performers ?? []
             if spotlightScenes.isEmpty {
-                spotlightScenes = Array((rnd?.scenes ?? rec?.scenes ?? []).prefix(6))
+                spotlightScenes = Array((rnd?.scenes ?? rec?.scenes ?? []).prefix(8))
             }
         }
         isLoading = false
@@ -409,7 +409,7 @@ struct HomeView: View {
             baseURL: settings.normalizedStashURL,
             apiKey: settings.stashAPIKey,
             page: 1,
-            perPage: 6,
+            perPage: 8,
             sort: .random,
             descending: true
         ) {
