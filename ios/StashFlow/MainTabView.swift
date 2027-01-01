@@ -70,7 +70,8 @@ struct MainTabView: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.stashMediaAllowed) private var mediaAllowed
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var showSidebar = true
+    @State private var columns: NavigationSplitViewVisibility = .automatic
+    @State private var detailWidth: CGFloat?
     @State private var selection: SidebarDestination = .home
     @State private var visitedDestinations: [SidebarDestination] = [.home]
     @State private var compactTab: Int = 0
@@ -105,9 +106,7 @@ struct MainTabView: View {
         // Every sidebar accent is light enough for the dark Abyss foreground.
         // Style the two parts separately so the sidebar's symbol tint cannot win.
         let ink = SFTheme.accentInk
-        return Button {
-            navigate(to: destination)
-        } label: {
+        return NavigationLink(value: destination) {
             Label {
                 HStack {
                     Text(title)
@@ -134,13 +133,14 @@ struct MainTabView: View {
                     .foregroundStyle(selected ? ink : accent)
             }
             .labelStyle(.titleAndIcon)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .listRowBackground(RoundedRectangle(cornerRadius: 16).fill(selected ? accent : Color.clear))
-        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("sidebar.\(destination.id)")
+    }
+
+    private var needsDetailToggle: Bool {
+        // On iPadOS 26 the system places Hide Sidebar in the sidebar itself.
+        if #available(iOS 26, *) { return columns == .detailOnly }
+        return true
     }
 
     private func sidebarDetail(_ dest: SidebarDestination) -> some View {
@@ -149,11 +149,13 @@ struct MainTabView: View {
             NavigationStack {
                 detailContent(for: dest)
                     .toolbar {
-                        ToolbarItem(placement: .navigationBarLeading) {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.22)) { showSidebar.toggle() }
-                            } label: {
-                                Label("切换侧边栏", systemImage: "sidebar.left")
+                        if needsDetailToggle {
+                            ToolbarItem(placement: .navigationBarLeading) {
+                                Button {
+                                    withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+                                } label: {
+                                    Label("切换侧边栏", systemImage: "sidebar.left")
+                                }
                             }
                         }
                     }
@@ -173,9 +175,13 @@ struct MainTabView: View {
         .accessibilityHidden(!active)
     }
 
-    private var sidebar: some View {
-        NavigationStack {
-            List {
+    private var iPadSidebarLayout: some View {
+        let current = Binding<SidebarDestination?>(
+            get: { selection },
+            set: { if let target = $0 { navigate(to: target) } }
+        )
+        return NavigationSplitView(columnVisibility: $columns) {
+            List(selection: current) {
                 Section("发现") {
                     sidebarLink(.home, "首页", "house.fill")
                     sidebarLink(.search, "全局搜索", "magnifyingglass")
@@ -203,25 +209,24 @@ struct MainTabView: View {
             }
             .listStyle(.sidebar)
             .navigationTitle("StashFlow")
-            .navigationBarTitleDisplayMode(.inline)
+        } detail: {
+            // Let the system size and animate both columns. Keep the cached stacks
+            // outside its shared navigation controller so each owns its own bar.
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { detailWidth = proxy.size.width }
+                    .onChange(of: proxy.size.width) { detailWidth = $0 }
+            }
+            .toolbar(.hidden, for: .navigationBar)
         }
-    }
-
-    private var iPadSidebarLayout: some View {
-        // Sibling stacks have no enclosing navigation bar to merge or hide their tools.
-        GeometryReader { proxy in
-            let width = min(330, max(244, proxy.size.width * 0.275))
-            HStack(spacing: 0) {
-                sidebar
-                    .frame(width: width)
-                    .frame(width: showSidebar ? width : 0, alignment: .trailing)
-                    .clipped()
-                    .allowsHitTesting(showSidebar)
-                    .accessibilityHidden(!showSidebar)
+        .navigationSplitViewStyle(.balanced)
+        .overlay(alignment: .trailing) {
+            if let detailWidth {
                 ZStack {
                     ForEach(visitedDestinations) { dest in sidebarDetail(dest) }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(width: detailWidth)
+                .clipped()
             }
         }
         .onChange(of: selection) { $0.recordVisit() }

@@ -174,20 +174,21 @@ final class GridTests: XCTestCase {
             XCTAssertEqual(actions.filter { $0 == "排序" }.count, title == "首页" ? 0 : 1, "\(actions)")
             XCTAssertEqual(actions.filter { $0 == "自定义首页" }.count, title == "首页" ? 1 : 0, "\(actions)")
             if !detail {
-                XCTAssertEqual(actions.filter { $0 == "切换侧边栏" }.count, 1, "\(actions)")
-                XCTAssertFalse(actions.contains("Hide Sidebar") || actions.contains("Show Sidebar"), "\(actions)")
+                let toggles = ["Hide Sidebar", "Show Sidebar", "隐藏侧边栏", "显示侧边栏", "切换侧边栏"]
+                XCTAssertEqual(actions.filter { toggles.contains($0) }.count, 1, "\(actions)")
             }
             return bar
         }
 
-        check("首页", refresh: "刷新首页")
-        let toggle = app.navigationBars.buttons["切换侧边栏"]
+        check("首页", refresh: "刷新首页", capture: "Native sidebar")
         let sidebar = app.navigationBars["StashFlow"]
-        XCTAssertTrue(sidebar.exists)
-        toggle.tap()
+        let hide = sidebar.buttons.firstMatch
+        XCTAssertTrue(hide.exists && hide.isHittable, app.debugDescription)
+        hide.tap()
         XCTAssertFalse(sidebar.exists && sidebar.isHittable, app.debugDescription)
-        XCTAssertTrue(toggle.isHittable)
-        toggle.tap()
+        let show = app.navigationBars.buttons["切换侧边栏"]
+        XCTAssertTrue(show.waitForExistence(timeout: 6) && show.isHittable, app.debugDescription)
+        show.tap()
         XCTAssertTrue(sidebar.waitForExistence(timeout: 6))
         open("scenes")
         check("全部视频", refresh: "刷新视频")
