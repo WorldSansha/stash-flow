@@ -20,52 +20,6 @@ extension EnvironmentValues {
     }
 }
 
-// The split view hides its outer navigation bar. Keep these controls inside
-// the hosted page, independent of the player's auto-hiding controls.
-struct PageBar<Actions: View>: View {
-    @Environment(\.stashToggleSidebar) private var toggleSidebar
-    let title: String
-    var backTitle: String = "返回"
-    var backID: String = "detail.back"
-    var back: (() -> Void)?
-    @ViewBuilder var actions: () -> Actions
-
-    var body: some View {
-        HStack(spacing: 8) {
-            if let toggleSidebar {
-                Button(action: toggleSidebar) {
-                    Label("切换侧边栏", systemImage: "sidebar.left")
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-            }
-            if let back {
-                Button(action: back) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.backward").accessibilityHidden(true)
-                        Text(backTitle)
-                    }
-                    .frame(minHeight: 44).contentShape(Rectangle())
-                }
-                .accessibilityLabel(Text(backTitle))
-                .accessibilityIdentifier(backID)
-            }
-            Text(title)
-                .font(.headline)
-                .foregroundColor(SFTheme.ink)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.leading, back == nil ? 0 : 12)
-            Spacer(minLength: 0)
-            actions()
-        }
-        .labelStyle(.iconOnly)
-        .lineLimit(1)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 3)
-        .background(.regularMaterial)
-        .accessibilityElement(children: .contain)
-    }
-}
-
 private extension View {
     @ViewBuilder func nativePageBars(isHome: Bool = false) -> some View {
         if #available(iOS 26.0, *) {
@@ -118,7 +72,9 @@ private struct SidebarPage<Content: View>: UIViewControllerRepresentable {
     @ViewBuilder let content: () -> Content
 
     func makeUIViewController(context: Context) -> UIHostingController<Content> {
-        UIHostingController(rootView: content())
+        let controller = UIHostingController(rootView: content())
+        controller.view.backgroundColor = .clear
+        return controller
     }
 
     func updateUIViewController(_ controller: UIHostingController<Content>, context: Context) {
@@ -221,9 +177,8 @@ struct MainTabView: View {
             NavigationStack {
                 detailContent(for: dest)
                     .nativePageBars(isHome: dest == .home)
-                    .toolbar(dest == .home ? .hidden : .visible, for: .navigationBar)
                     .toolbar {
-                        if dest != .home && needsDetailToggle {
+                        if needsDetailToggle {
                             ToolbarItem(placement: .navigationBarLeading) {
                                 Button(action: toggleSidebar) {
                                     Label("切换侧边栏", systemImage: "sidebar.left")
@@ -243,6 +198,7 @@ struct MainTabView: View {
             .environment(\.stashToggleSidebar, toggleSidebar)
             .tint(settings.accentColor)
         }
+        .ignoresSafeArea()
         // A restored page can predate the other cached hosts in the stack.
         .zIndex(active ? 1 : 0)
         .opacity(active ? 1 : 0)

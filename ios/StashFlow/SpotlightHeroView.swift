@@ -490,12 +490,17 @@ private struct SpotlightPreview: UIViewRepresentable {
 
         func stop() {
             observers.removeAll()
-            if let boundary { video.player?.removeTimeObserver(boundary) }
+            let player = video.player
+            if let boundary { player?.removeTimeObserver(boundary) }
             boundary = nil
-            video.player?.pause()
-            video.player?.replaceCurrentItem(with: nil)
             video.player = nil
             removeFromSuperview()
+            if let player {
+                player.pause()
+                DispatchQueue.global(qos: .utility).async {
+                    player.replaceCurrentItem(with: nil)
+                }
+            }
         }
     }
 

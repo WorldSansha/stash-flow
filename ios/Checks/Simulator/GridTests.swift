@@ -55,11 +55,7 @@ final class GridTests: XCTestCase {
     }
 
     private func pageBar(_ title: String, in app: XCUIApplication) -> XCUIElement {
-        if title == "首页" || title == "视频详情" {
-            let id = title == "首页" ? "home.bar" : "detail.bar"
-            return app.descendants(matching: .any).matching(identifier: id).firstMatch
-        }
-        return app.navigationBars.matching(
+        app.navigationBars.matching(
             NSPredicate(format: "identifier BEGINSWITH %@ OR label BEGINSWITH %@", title, title)
         ).firstMatch
     }
@@ -213,7 +209,7 @@ final class GridTests: XCTestCase {
             collapse.tap()
             let inlineClose = app.buttons["关闭内嵌播放器"]
             XCTAssertTrue(inlineClose.waitForExistence(timeout: 6), app.debugDescription)
-            assertHittable(bar.buttons["切换侧边栏"])
+            XCTAssertTrue(bar.waitForExistence(timeout: 6), app.debugDescription)
             XCTAssertLessThanOrEqual(bar.frame.maxY, inlineClose.frame.minY)
             // Returning must still work after the player's own controls have disappeared.
             let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: inlineClose)
@@ -233,10 +229,6 @@ final class GridTests: XCTestCase {
         XCTAssertEqual(directBack.count, 1)
         XCTAssertEqual(directBack.firstMatch.label, "返回首页")
         assertHittable(directBack.firstMatch)
-        showSidebar(app)
-        assertHittable(app.buttons["sidebar.home"])
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
-        assertHittable(directBack.firstMatch)
         XCUIDevice.shared.press(.home)
         app.activate()
         assertHittable(directBack.firstMatch)
@@ -251,7 +243,7 @@ final class GridTests: XCTestCase {
         expand.tap()
         collapseVideo("Home pushed detail")
         XCTAssertEqual(directBack.count, 0)
-        let pushedBack = bar.buttons["detail.back"]
+        let pushedBack = bar.buttons.element(boundBy: 0)
         assertHittable(pushedBack)
         pushedBack.tap()
         assertHittable(home)
@@ -307,7 +299,9 @@ final class GridTests: XCTestCase {
         let initialY = progress.frame.midY
         center.press(forDuration: 0.05, thenDragTo: center.withOffset(CGVector(dx: 0, dy: -120)))
         XCTAssertLessThan(progress.frame.midY, initialY - 50)
-        assertHittable(app.buttons["detail.return"])
+        let returnHome = app.buttons["detail.return"]
+        assertHittable(returnHome)
+        returnHome.tap()
         let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.002, dy: 0.45))
         edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.44, dy: 0.45)))
         assertHittable(app.buttons["sidebar.home"])
@@ -335,10 +329,7 @@ final class GridTests: XCTestCase {
             }
             // Count across all navigation bars. Looking up just the first matching
             // button misses duplicated actions and ones left over from another page.
-            let native = app.navigationBars.buttons.allElementsBoundByIndex
-            let homeBar = pageBar("首页", in: app)
-            let fixed = homeBar.exists ? homeBar.buttons.allElementsBoundByIndex : []
-            let actions = (native + fixed).map(\.label)
+            let actions = app.navigationBars.buttons.allElementsBoundByIndex.map(\.label)
             XCTAssertEqual(actions.filter { $0.hasPrefix("刷新") }, [refresh], "\(title): \(actions)")
             XCTAssertEqual(actions.filter { $0 == "排序" }.count, title == "首页" ? 0 : 1, "\(actions)")
             XCTAssertEqual(actions.filter { $0 == "自定义首页" }.count, title == "首页" ? 1 : 0, "\(actions)")

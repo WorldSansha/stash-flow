@@ -5,7 +5,6 @@ struct HomeView: View {
     var onNavigate: ((SidebarDestination) -> Void)? = nil
 
     @Environment(\.stashDestinationActive) private var destinationActive
-    @Environment(\.stashToggleSidebar) private var toggleSidebar
     @EnvironmentObject private var settings: AppSettings
     @AppStorage("homeLayout") private var layoutData = Data()
     @State private var showLayout = false
@@ -43,11 +42,9 @@ struct HomeView: View {
     private var homeActions: some View {
         Button { showLayout = true } label: {
             Label("自定义首页", systemImage: "slider.horizontal.3")
-                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         Button { Task { await loadDashboard(refresh: true) } } label: {
             Label("刷新首页", systemImage: "arrow.clockwise")
-                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .disabled(loadingID != nil || visible.isEmpty)
     }
@@ -93,16 +90,9 @@ struct HomeView: View {
         .background(SFTheme.canvas)
         .refreshable { await loadDashboard(refresh: true) }
         .navigationTitle("首页")
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if toggleSidebar != nil {
-                PageBar(title: "首页") { homeActions }
-                    .accessibilityIdentifier("home.bar")
-            }
-        }
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if toggleSidebar == nil {
-                ToolbarItemGroup(placement: .navigationBarTrailing) { homeActions }
-            }
+            ToolbarItemGroup(placement: .navigationBarTrailing) { homeActions }
         }
         .sheet(isPresented: $showLayout) { HomeLayoutEditor(data: $layoutData) }
         .task(id: destinationActive ? request : nil) {

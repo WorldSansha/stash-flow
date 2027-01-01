@@ -36,6 +36,7 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
         private var expanded: Bool
         private var reduceMotion: Bool
         private var visible = true
+        private var appeared = false
         private var disposed = false
         private var progress: CGFloat = 0
         private var displayLink: CADisplayLink?
@@ -58,7 +59,10 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
             let anchor = PlayerStageAnchor()
             anchor.backgroundColor = .black
             anchor.clipsToBounds = true
-            anchor.windowChanged = { [weak self] in self?.place(animated: false) }
+            anchor.windowChanged = { [weak self] in
+                guard let self else { return }
+                if !self.expanded || self.appeared { self.place(animated: false) }
+            }
             view = anchor
         }
 
@@ -80,22 +84,24 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             visible = true
-            place(animated: false)
+            if !expanded { place(animated: false) }
         }
 
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
-            if container.parent == nil { place(animated: false) }
+            if container.parent == nil && (!expanded || appeared) { place(animated: false) }
         }
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
+            appeared = true
             if displayLink == nil { place(animated: false) }
         }
 
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
             visible = false
+            appeared = false
             place(animated: false)
         }
 
