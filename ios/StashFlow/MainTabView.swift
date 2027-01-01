@@ -42,34 +42,27 @@ private struct SidebarPage<Content: View>: UIViewControllerRepresentable {
     let active: Bool
     @ViewBuilder let content: () -> Content
 
-    struct Root: View {
-        let content: Content
-        let environment: EnvironmentValues
-
-        var body: some View {
-            NavigationStack { content }
-                // Forward the scene, privacy gate and server-scoped stores.
-                .environment(\.self, environment)
-        }
+    func makeUIViewController(context: Context) -> UIHostingController<Content> {
+        UIHostingController(rootView: content())
     }
 
-    func makeUIViewController(context: Context) -> UIHostingController<Root> {
-        UIHostingController(rootView: Root(content: content(), environment: context.environment))
-    }
-
-    func updateUIViewController(_ controller: UIHostingController<Root>, context: Context) {
+    func updateUIViewController(_ controller: UIHostingController<Content>, context: Context) {
         if !active && controller.view.isUserInteractionEnabled {
             controller.view.endEditing(true)
         }
         controller.view.isUserInteractionEnabled = active
         controller.view.accessibilityElementsHidden = !active
-        controller.rootView = Root(content: content(), environment: context.environment)
+        controller.rootView = content()
     }
 }
 
 struct MainTabView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var downloads: OfflineDownloads
+    @EnvironmentObject private var watchlist: WatchlistStore
+    @EnvironmentObject private var lock: PrivacyLock
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.stashMediaAllowed) private var mediaAllowed
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var selection: SidebarDestination? = .home
@@ -137,8 +130,38 @@ struct MainTabView: View {
         .accessibilityIdentifier("sidebar.\(destination.id)")
     }
 
+    private func sidebarDetail(_ dest: SidebarDestination) -> some View {
+        let active = (selection ?? .home) == dest
+        return SidebarPage(active: active) {
+            NavigationStack {
+                detailContent(for: dest)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button {
+                                withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+                            } label: {
+                                Label("切换侧边栏", systemImage: "sidebar.left")
+                            }
+                        }
+                    }
+            }
+            // Carry app state across the hosting boundary without inheriting
+            // the split column's hidden navigation bar or its navigation path.
+            .environmentObject(settings)
+            .environmentObject(downloads)
+            .environmentObject(watchlist)
+            .environmentObject(lock)
+            .environment(\.scenePhase, phase)
+            .environment(\.stashMediaAllowed, mediaAllowed)
+            .environment(\.stashDestinationActive, active)
+            .tint(settings.accentColor)
+        }
+        .opacity(active ? 1 : 0)
+        .allowsHitTesting(active)
+        .accessibilityHidden(!active)
+    }
+
     private var iPadSidebarLayout: some View {
-        let active = selection ?? .home
         return NavigationSplitView(columnVisibility: $columns) {
             List(selection: Binding(get: { selection }, set: { if let target = $0 { navigate(to: target) } })) {
                 Section("发现") {
@@ -170,25 +193,7 @@ struct MainTabView: View {
             .navigationTitle("StashFlow")
         } detail: {
             ZStack {
-                ForEach(visitedDestinations) { dest in
-                    SidebarPage(active: active == dest) {
-                        detailContent(for: dest)
-                            .toolbar(.visible, for: .navigationBar)
-                            .toolbar {
-                                ToolbarItem(placement: .navigationBarLeading) {
-                                    Button {
-                                        withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
-                                    } label: {
-                                        Label("切换侧边栏", systemImage: "sidebar.left")
-                                    }
-                                }
-                            }
-                    }
-                    .environment(\.stashDestinationActive, active == dest)
-                    .opacity(active == dest ? 1 : 0)
-                    .allowsHitTesting(active == dest)
-                    .accessibilityHidden(active != dest)
-                }
+                ForEach(visitedDestinations) { dest in sidebarDetail(dest) }
             }
             .toolbar(.hidden, for: .navigationBar)
         }

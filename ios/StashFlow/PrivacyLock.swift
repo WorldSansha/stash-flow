@@ -97,7 +97,7 @@ private final class PrivacyShieldWindow: UIWindow {
 }
 
 @MainActor
-private final class PrivacyLock: NSObject, ObservableObject {
+final class PrivacyLock: NSObject, ObservableObject {
     private static let preference = "privacyLockEnabled"
     private static let changed = Notification.Name("StashFlowPrivacySettingChanged")
     private static let lockAll = Notification.Name("StashFlowLockAllWindows")
@@ -111,7 +111,7 @@ private final class PrivacyLock: NSObject, ObservableObject {
     private weak var appWindow: UIWindow?
     private var shield: UIWindow?
 
-    var cover: PrivacyCover {
+    fileprivate var cover: PrivacyCover {
         PrivacyCover(
             locked: state.locked, checking: state.checking || !state.dataAvailable,
             error: unlockError, unlock: { [weak self] in self?.authenticate(.unlock) }

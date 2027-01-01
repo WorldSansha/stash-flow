@@ -27,6 +27,12 @@ final class GridTests: XCTestCase {
             ).firstMatch
             XCTAssertTrue(bar.waitForExistence(timeout: 6), "\(id)\n\(app.debugDescription)")
             XCTAssertEqual(home.exists && home.isHittable, id == "home")
+            if id == "watchlist" || id == "smart4K" {
+                let shot = XCTAttachment(screenshot: app.screenshot())
+                shot.name = "Sidebar \(id)"
+                shot.lifetime = .keepAlways
+                add(shot)
+            }
         }
 
         XCTAssertTrue(home.waitForExistence(timeout: 12) && home.isHittable, app.debugDescription)
@@ -70,6 +76,10 @@ final class GridTests: XCTestCase {
         XCTAssertFalse(sort.exists && sort.isHittable)
         open("performers", title: "演员 (52)", towardTop: true)
         XCTAssertTrue(sort.isHittable && last.isHittable, app.debugDescription)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Sidebar restored grid"
+        shot.lifetime = .keepAlways
+        add(shot)
         XCTAssertEqual(last.frame.midY, originalY, accuracy: 2)
     }
 
