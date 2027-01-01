@@ -31,39 +31,52 @@ jobs:
         working-directory: ios
         run: xcodegen generate
 
-      - name: Check media, gestures, privacy and download recovery
-        working-directory: ios
-        run: |
-          swiftc -swift-version 5 StashFlow/Models.swift StashFlow/StashAPI.swift \
-            StashFlow/SavedSceneFilters.swift StashFlow/SpriteTimeline.swift \
-            StashFlow/SubtitleParser.swift StashFlow/ImageSizing.swift \
-            StashFlow/MarkerLibrary.swift StashFlow/GroupLibraryAPI.swift StashFlow/MetadataChanges.swift \
-            StashFlow/PlaybackProgress.swift StashFlow/WatchlistQuery.swift \
-            StashFlow/PlaybackAccess.swift StashFlow/PlayerGestureMath.swift \
-            StashFlow/PrivacyState.swift StashFlow/OfflineTransferPolicy.swift \
-            StashFlow/LibraryActivity.swift StashFlow/TagHierarchy.swift \
-            StashFlow/WirelessDebug.swift StashFlow/DebugPerformance.swift \
-            Checks/main.swift -o "$RUNNER_TEMP/stash-checks"
-          "$RUNNER_TEMP/stash-checks"
+      - name: Restore Xcode DerivedData cache
+        uses: actions/cache@v4
+        with:
+          path: ios/build/DerivedData
+          key: ${{ runner.os }}-ipa-derived-${{ hashFiles('ios/project.yml', 'ios/StashFlow/**') }}
+          restore-keys: |
+            ${{ runner.os }}-ipa-derived-
 
-      - name: Check wireless debug opt-in, redaction and suspension
+      - name: Run Swift unit and wireless debug checks
         working-directory: ios
         run: |
-          swiftc -swift-version 5 -parse-as-library StashFlow/WirelessDebug.swift \
-            StashFlow/DebugPerformance.swift Checks/WirelessDebugChecks.swift -o "$RUNNER_TEMP/debug-checks"
-          "$RUNNER_TEMP/debug-checks"
+          (
+            swiftc -swift-version 5 StashFlow/Models.swift StashFlow/StashAPI.swift \
+              StashFlow/SavedSceneFilters.swift StashFlow/SpriteTimeline.swift \
+              StashFlow/SubtitleParser.swift StashFlow/ImageSizing.swift \
+              StashFlow/MarkerLibrary.swift StashFlow/GroupLibraryAPI.swift StashFlow/MetadataChanges.swift \
+              StashFlow/PlaybackProgress.swift StashFlow/WatchlistQuery.swift \
+              StashFlow/PlaybackAccess.swift StashFlow/PlayerGestureMath.swift \
+              StashFlow/PrivacyState.swift StashFlow/OfflineTransferPolicy.swift \
+              StashFlow/LibraryActivity.swift StashFlow/TagHierarchy.swift \
+              StashFlow/WirelessDebug.swift StashFlow/DebugPerformance.swift \
+              Checks/main.swift -o "$RUNNER_TEMP/stash-checks" && "$RUNNER_TEMP/stash-checks"
+          ) &
+          p1=$!
+          (
+            swiftc -swift-version 5 -parse-as-library StashFlow/WirelessDebug.swift \
+              StashFlow/DebugPerformance.swift Checks/WirelessDebugChecks.swift -o "$RUNNER_TEMP/debug-checks" && "$RUNNER_TEMP/debug-checks"
+          ) &
+          p2=$!
+          wait "$p1"
+          wait "$p2"
 
       - name: Build unsigned Archive
         working-directory: ios
         run: |
           xcodebuild \
+            -quiet \
             -project StashFlow.xcodeproj \
             -scheme StashFlow \
             -configuration Release \
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
             -archivePath build/StashFlow.xcarchive \
             archive \
+            SWIFT_COMPILATION_MODE=incremental \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
