@@ -10,12 +10,20 @@ struct GridProbe: View {
         VStack {
             Text(result).accessibilityIdentifier("grid.result")
             if ready {
+                CachedAsyncImage(url: base.appendingPathComponent("studio/1/image"), contentMode: .fit, animateGIF: true) {
+                    Color.gray
+                }
+                .frame(width: 32, height: 32)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Studio logo")
+                .accessibilityIdentifier("grid.logo")
                 Button("Check requests") {
                     Task {
                         let requests = try? await counts()
                         result = requests?["page1"] == 1 && requests?["page2"] == 1 &&
-                            requests?["/portrait/1"] == 1 && requests?["/portrait/52"] == 1
-                            ? "Grid passed" : "Unexpected page or portrait requests"
+                            requests?["/portrait/1"] == 1 && requests?["/portrait/52"] == 1 &&
+                            requests?["/studio/1/image"] == 1
+                            ? "Grid passed" : "Unexpected page, portrait or logo requests"
                     }
                 }
                 NavigationStack { PerformersView() }

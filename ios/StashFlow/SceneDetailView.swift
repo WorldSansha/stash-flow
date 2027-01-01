@@ -373,7 +373,8 @@ struct SceneDetailView: View {
                                     CachedAsyncImage(
                                         url: settings.resolveStashMediaURL(studio.imagePath),
                                         apiKey: settings.stashAPIKey,
-                                        contentMode: .fit
+                                        contentMode: .fit,
+                                        animateGIF: true
                                     ) {
                                         Image(systemName: "building.2.fill")
                                             .font(.callout)

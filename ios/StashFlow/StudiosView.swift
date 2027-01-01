@@ -222,7 +222,7 @@ private struct StudioCardView: View {
             SFTheme.surfaceElevated
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .overlay {
-                    CachedAsyncImage(url: imageURL, apiKey: apiKey, contentMode: .fit, prefetchURL: prefetchURL) {
+                    CachedAsyncImage(url: imageURL, apiKey: apiKey, contentMode: .fit, animateGIF: true, prefetchURL: prefetchURL) {
                         Image(systemName: "building.2.fill")
                             .font(.title)
                             .foregroundColor(.secondary.opacity(0.6))
@@ -344,7 +344,8 @@ struct StudioDetailView: View {
                     CachedAsyncImage(
                         url: settings.resolveStashMediaURL(studio.imagePath),
                         apiKey: settings.stashAPIKey,
-                        contentMode: .fit
+                        contentMode: .fit,
+                        animateGIF: true
                     ) {
                         Image(systemName: "building.2.fill")
                             .font(.title2)

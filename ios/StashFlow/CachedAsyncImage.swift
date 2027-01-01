@@ -1,28 +1,42 @@
 import SwiftUI
 import UIKit
 import ImageIO
+import UniformTypeIdentifiers
 
 enum ImageTarget: Hashable {
     case original
-    case display(width: Int, height: Int, fill: Bool)
+    case display(width: Int, height: Int, fill: Bool, animateGIF: Bool = false)
 
     // Round up in device pixels. Small layout fluctuations reuse the same render.
-    static func card(_ size: CGSize, scale: CGFloat, mode: ContentMode) -> ImageTarget {
+    static func card(_ size: CGSize, scale: CGFloat, mode: ContentMode, animateGIF: Bool = false) -> ImageTarget {
         func pixels(_ points: CGFloat) -> Int { Int(ceil(points * scale / 32)) * 32 }
-        return .display(width: pixels(size.width), height: pixels(size.height), fill: mode == .fill)
+        return .display(width: pixels(size.width), height: pixels(size.height), fill: mode == .fill, animateGIF: animateGIF)
     }
 }
 
+private struct ImageAsset {
+    let poster: UIImage
+    var gifData: Data? = nil
+}
+
 private actor ImageDecoder {
-    func decode(_ data: Data, for target: ImageTarget) -> UIImage? {
+    func decode(_ data: Data, for target: ImageTarget) -> ImageAsset? {
         guard !Task.isCancelled else { return nil }
-        guard case let .display(width, height, fill) = target,
-              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              CGImageSourceGetCount(source) == 1,
+        func fallback() -> ImageAsset? { UIImage(data: data).map { ImageAsset(poster: $0) } }
+        guard case let .display(width, height, fill, animateGIF) = target,
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+        else { return fallback() }
+        // Stash serves logos at /studio/<id>/image, without a file extension.
+        let count = CGImageSourceGetCount(source)
+        if animateGIF, count > 1, CGImageSourceGetType(source) as String? == UTType.gif.identifier,
+           let first = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+            return ImageAsset(poster: UIImage(cgImage: first), gifData: data)
+        }
+        guard count == 1,
               let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = info[kCGImagePropertyPixelWidth] as? Int, w > 0,
               let h = info[kCGImagePropertyPixelHeight] as? Int, h > 0 else {
-            return UIImage(data: data)
+            return fallback()
         }
         let rotated = (5...8).contains(info[kCGImagePropertyOrientation] as? Int ?? 1)
         let x = Double(width) / Double(rotated ? h : w)
@@ -37,8 +51,8 @@ private actor ImageDecoder {
             kCGImageSourceThumbnailMaxPixelSize: longest
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        else { return UIImage(data: data) }
-        return UIImage(cgImage: image)
+        else { return fallback() }
+        return ImageAsset(poster: UIImage(cgImage: image))
     }
 }
 
@@ -53,14 +67,14 @@ final class ImageCacheManager {
 
     private final class Variants {
         let key: String
-        var images: [ImageTarget: UIImage] = [:]
+        var images: [ImageTarget: ImageAsset] = [:]
         init(key: String) { self.key = key }
     }
 
     // A visible cell can join a prefetch or share its download with a larger view.
     private final class Batch {
         let download: Task<Data?, Never>
-        var renders: [ImageTarget: Task<UIImage?, Never>] = [:]
+        var renders: [ImageTarget: Task<ImageAsset?, Never>] = [:]
         var consumers: Set<UUID> = []
 
         init(download: Task<Data?, Never>) { self.download = download }
@@ -96,11 +110,17 @@ final class ImageCacheManager {
     }
 
     func cachedImage(for url: URL, apiKey: String, target: ImageTarget) -> UIImage? {
+        cachedAsset(for: url, apiKey: apiKey, target: target)?.poster
+    }
+
+    fileprivate func cachedAsset(for url: URL, apiKey: String, target: ImageTarget) -> ImageAsset? {
         guard let bucket = memory.object(forKey: url as NSURL), bucket.key == apiKey else { return nil }
         if let exact = bucket.images[target] { return exact }
-        guard case let .display(width, height, fill) = target else { return nil }
+        guard case let .display(width, height, fill, animateGIF) = target else { return nil }
         for (size, image) in bucket.images {
-            if case let .display(w, h, mode) = size, fill == mode, w >= width, h >= height {
+            if animateGIF, image.gifData != nil { return image }
+            if case let .display(w, h, mode, animated) = size, animateGIF == animated,
+               fill == mode, w >= width, h >= height {
                 return image
             }
         }
@@ -132,8 +152,12 @@ final class ImageCacheManager {
     }
 
     func loadImage(from url: URL, apiKey: String, target: ImageTarget = .original) async -> UIImage? {
+        await loadAsset(from: url, apiKey: apiKey, target: target)?.poster
+    }
+
+    fileprivate func loadAsset(from url: URL, apiKey: String, target: ImageTarget) async -> ImageAsset? {
         guard !Task.isCancelled else { return nil }
-        if let hit = cachedImage(for: url, apiKey: apiKey, target: target) { return hit }
+        if let hit = cachedAsset(for: url, apiKey: apiKey, target: target) { return hit }
         let source = Source(url: url, key: apiKey)
         let batch: Batch
         if let running = pending[source] {
@@ -144,7 +168,7 @@ final class ImageCacheManager {
         }
         let ticket = UUID()
         batch.consumers.insert(ticket)
-        let render: Task<UIImage?, Never>
+        let render: Task<ImageAsset?, Never>
         if let running = batch.renders[target] {
             render = running
         } else {
@@ -178,8 +202,8 @@ final class ImageCacheManager {
         if bucket.images[target] == nil {
             bucket.images[target] = result
             let cost = bucket.images.values.reduce(0) { cost, image in
-                guard let cg = image.cgImage else { return cost }
-                return cost + cg.bytesPerRow * cg.height
+                guard let cg = image.poster.cgImage else { return cost }
+                return cost + cg.bytesPerRow * cg.height + (image.gifData?.count ?? 0)
             }
             memory.setObject(bucket, forKey: url as NSURL, cost: cost)
         }
@@ -219,12 +243,50 @@ private struct ImageRequest: Equatable {
     let target: ImageTarget
 }
 
+private struct AnimatedGIF: View {
+    let poster: UIImage
+    let data: Data
+    let contentMode: ContentMode
+    @StateObject private var playback = Playback()
+
+    var body: some View {
+        Image(uiImage: playback.frame ?? poster)
+            .resizable()
+            .aspectRatio(contentMode: contentMode)
+            .onAppear { playback.start(data) }
+            .onDisappear { playback.stop() }
+    }
+
+    private final class Playback: ObservableObject {
+        @Published private(set) var frame: UIImage?
+        private var generation = 0
+
+        func start(_ data: Data) {
+            generation += 1
+            // ImageIO delivers frames on the main queue using the GIF's own delays and loop count.
+            CGAnimateImageDataWithBlock(data as CFData, nil) { [weak self, generation] _, image, stop in
+                guard let self, self.generation == generation else {
+                    stop.pointee = true
+                    return
+                }
+                self.frame = UIImage(cgImage: image)
+            }
+        }
+
+        func stop() {
+            generation += 1
+            frame = nil
+        }
+    }
+}
+
 struct CachedAsyncImage<Placeholder: View>: View {
     let url: URL?
     var apiKey: String = ""
     var contentMode: ContentMode = .fill
     var alignment: Alignment = .center
     var original = false
+    var animateGIF = false
     var prefetchURL: URL?
     @ViewBuilder let placeholder: () -> Placeholder
 
@@ -232,17 +294,22 @@ struct CachedAsyncImage<Placeholder: View>: View {
     @Environment(\.stashDestinationActive) private var active
     @Environment(\.scenePhase) private var phase
     @Environment(\.stashMediaAllowed) private var mediaAllowed
-    @State private var loaded: (request: ImageRequest, image: UIImage)?
+    @State private var loaded: (request: ImageRequest, asset: ImageAsset)?
 
     var body: some View {
         GeometryReader { proxy in
             let size = proxy.size
-            let target: ImageTarget = original ? .original : .card(size, scale: scale, mode: contentMode)
+            let target: ImageTarget = original ? .original : .card(size, scale: scale, mode: contentMode, animateGIF: animateGIF)
             let request = url.map { ImageRequest(url: $0, apiKey: apiKey, target: target) }
             let visible = active && mediaAllowed && phase == .active && size.width > 0 && size.height > 0
             Group {
-                if let request, let image = image(for: request) {
-                    Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
+                if let request, let asset = asset(for: request) {
+                    if visible, animateGIF, let data = asset.gifData {
+                        AnimatedGIF(poster: asset.poster, data: data, contentMode: contentMode)
+                            .id(ObjectIdentifier(asset.poster))
+                    } else {
+                        Image(uiImage: asset.poster).resizable().aspectRatio(contentMode: contentMode)
+                    }
                 } else {
                     placeholder()
                 }
@@ -250,8 +317,8 @@ struct CachedAsyncImage<Placeholder: View>: View {
             .frame(width: size.width, height: size.height, alignment: alignment)
             .task(id: visible ? request : nil) {
                 guard visible, let request, loaded?.request != request else { return }
-                let image = await ImageCacheManager.shared.loadImage(from: request.url, apiKey: apiKey, target: target)
-                if !Task.isCancelled { loaded = image.map { (request, $0) } }
+                let asset = await ImageCacheManager.shared.loadAsset(from: request.url, apiKey: apiKey, target: target)
+                if !Task.isCancelled { loaded = asset.map { (request, $0) } }
             }
             .background {
                 if visible, let next = prefetchURL, next != url {
@@ -267,13 +334,13 @@ struct CachedAsyncImage<Placeholder: View>: View {
         }
     }
 
-    private func image(for request: ImageRequest) -> UIImage? {
-        if let loaded, loaded.request == request { return loaded.image }
-        if let cached = ImageCacheManager.shared.cachedImage(for: request.url, apiKey: apiKey, target: request.target) {
+    private func asset(for request: ImageRequest) -> ImageAsset? {
+        if let loaded, loaded.request == request { return loaded.asset }
+        if let cached = ImageCacheManager.shared.cachedAsset(for: request.url, apiKey: apiKey, target: request.target) {
             return cached
         }
         // Keep the old size of this exact image on screen during rotation.
-        if let loaded, loaded.request.url == request.url, loaded.request.apiKey == request.apiKey { return loaded.image }
+        if let loaded, loaded.request.url == request.url, loaded.request.apiKey == request.apiKey { return loaded.asset }
         return nil
     }
 }

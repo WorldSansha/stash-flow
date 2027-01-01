@@ -2,6 +2,7 @@
 from collections import Counter
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+import base64
 import json
 import time
 
@@ -42,6 +43,13 @@ class GridFixture(BaseHTTPRequestHandler):
         self.send_bytes(json.dumps(result).encode(), "application/json")
 
     def do_GET(self):
+        if self.path == "/studio/1/image":
+            # Extensionless, looping GIF with red (250 ms) and blue (350 ms) frames.
+            self.requests[self.path] += 1
+            return self.send_bytes(base64.b64decode(
+                "R0lGODlhAQABAIAAAP8AAAAA/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQEGQAAACwAAAAAAQABAAAC"
+                "AkQBACH5BAQjAAAALAAAAAABAAEAAAICTAEAOw=="
+            ), "image/gif")
         if self.path == "/preview.mp4":
             # AVPlayer probes byte ranges before requesting the clip.
             data = Path("clip.mp4").read_bytes()

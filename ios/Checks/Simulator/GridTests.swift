@@ -82,6 +82,8 @@ final class GridTests: XCTestCase {
         let check = app.buttons["Check requests"]
         XCTAssertTrue(check.waitForExistence(timeout: 20), app.debugDescription)
         print(result.label)
+        let logo = app.descendants(matching: .any).matching(identifier: "grid.logo").firstMatch
+        assertLogoLoops(logo)
         let last = app.descendants(matching: .any).matching(
             NSPredicate(format: "label CONTAINS %@", "Actor 52")
         ).firstMatch
@@ -95,8 +97,28 @@ final class GridTests: XCTestCase {
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertTrue(last.waitForExistence(timeout: 6) && last.isHittable)
+        assertLogoLoops(logo)
         check.tap()
         let passed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Grid passed'"), object: result)
         XCTAssertEqual(XCTWaiter.wait(for: [passed], timeout: 6), .completed, result.label)
+    }
+
+    // Sample the actual rendered view. A decoded poster or one pass through the GIF must fail.
+    private func assertLogoLoops(_ logo: XCUIElement) {
+        XCTAssertTrue(logo.waitForExistence(timeout: 5))
+        let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
+        let pixel = context.data!.assumingMemoryBound(to: UInt8.self)
+        var colors = ""
+        let deadline = Date().addingTimeInterval(6)
+        while colors.count < 3 && Date() < deadline {
+            guard let image = logo.screenshot().image.cgImage else { return XCTFail("No logo screenshot") }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            if pixel[0] > 180 && pixel[2] < 80 && colors.last != "R" { colors.append("R") }
+            if pixel[2] > 180 && pixel[0] < 80 && colors.last != "B" { colors.append("B") }
+            Thread.sleep(forTimeInterval: 0.09)
+        }
+        XCTAssertTrue(colors == "RBR" || colors == "BRB", "Studio logo failed to loop: \(colors)")
     }
 }
