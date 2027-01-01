@@ -28,6 +28,7 @@ enum SceneSortField: String, CaseIterable, Identifiable {
     case createdAt = "created_at"
     case date = "date"
     case updatedAt = "updated_at"
+    case lastPlayedAt = "last_played_at"
     case playCount = "play_count"
     case rating = "rating"
     case oCounter = "o_counter"
@@ -42,6 +43,7 @@ enum SceneSortField: String, CaseIterable, Identifiable {
         case .createdAt: return "最新入库"
         case .date: return "发布日期"
         case .updatedAt: return "最近更新"
+        case .lastPlayedAt: return "最近播放"
         case .playCount: return "播放次数"
         case .rating: return "评分"
         case .oCounter: return "O-Counter"
@@ -142,6 +144,7 @@ struct SceneQueryFilter: Hashable {
     var organizedOnly: Bool = false
     var favoritePerformersOnly: Bool = false
     var unwatchedOnly: Bool = false
+    var hasResumeOnly: Bool = false
     var minRating100: Int? = nil
     var resolution: ResolutionFilter = .any
     var minDurationMinutes: Int? = nil
@@ -153,6 +156,7 @@ struct SceneQueryFilter: Hashable {
         !organizedOnly &&
         !favoritePerformersOnly &&
         !unwatchedOnly &&
+        !hasResumeOnly &&
         minRating100 == nil &&
         resolution == .any &&
         minDurationMinutes == nil
@@ -185,6 +189,37 @@ struct StashSavedFilter: Codable, Identifiable, Hashable {
         let q: String?
         let sort: String?
         let direction: String?
+    }
+}
+
+struct StashStats: Codable {
+    let sceneCount: Int
+    let scenesSize: Double
+    let scenesDuration: Double
+    let performerCount: Int
+    let studioCount: Int
+    let tagCount: Int
+    let totalOCount: Int
+    let totalPlayCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case sceneCount = "scene_count"
+        case scenesSize = "scenes_size"
+        case scenesDuration = "scenes_duration"
+        case performerCount = "performer_count"
+        case studioCount = "studio_count"
+        case tagCount = "tag_count"
+        case totalOCount = "total_o_count"
+        case totalPlayCount = "total_play_count"
+    }
+
+    var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: Int64(scenesSize), countStyle: .file)
+    }
+
+    var formattedDurationHours: String {
+        let hours = Int(scenesDuration / 3600.0)
+        return "\(hours) 小时"
     }
 }
 

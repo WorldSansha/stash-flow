@@ -65,6 +65,26 @@ struct SettingsView: View {
                 }
             }
 
+            Section("外观与布局") {
+                Picker("主题强调色", selection: $settings.accentPresetRaw) {
+                    ForEach(AccentPreset.allCases) { preset in
+                        HStack {
+                            Circle()
+                                .fill(preset.color)
+                                .frame(width: 12, height: 12)
+                            Text(preset.label)
+                        }
+                        .tag(preset.rawValue)
+                    }
+                }
+
+                Picker("视频网格密度", selection: $settings.cardDensityRaw) {
+                    ForEach(CardDensity.allCases) { density in
+                        Text(density.label).tag(density.rawValue)
+                    }
+                }
+            }
+
             Section("浏览与播放偏好") {
                 Toggle("点击视频卡片先进入详情页", isOn: $settings.tapCardOpensDetail)
 
@@ -122,7 +142,7 @@ struct SettingsView: View {
                 HStack {
                     Text("版本")
                     Spacer()
-                    Text("1.3.0 (iPadOS 16+)")
+                    Text("1.4.0 (iPadOS 16+)")
                         .foregroundColor(.secondary)
                 }
             }

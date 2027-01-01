@@ -1,6 +1,8 @@
 import SwiftUI
 
 enum SidebarDestination: String, Hashable, Identifiable {
+    case home
+    case search
     case scenes
     case reels
     case performers
@@ -17,8 +19,9 @@ enum SidebarDestination: String, Hashable, Identifiable {
 }
 
 struct MainTabView: View {
+    @EnvironmentObject private var settings: AppSettings
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var selection: SidebarDestination? = .scenes
+    @State private var selection: SidebarDestination? = .home
     @State private var compactTab: Int = 0
 
     var body: some View {
@@ -34,12 +37,21 @@ struct MainTabView: View {
     private var iPadSidebarLayout: some View {
         NavigationSplitView {
             List(selection: $selection) {
-                Section("媒体库") {
-                    NavigationLink(value: SidebarDestination.scenes) {
-                        Label("全部视频", systemImage: "film.stack")
+                Section("发现") {
+                    NavigationLink(value: SidebarDestination.home) {
+                        Label("首页", systemImage: "house.fill")
+                    }
+                    NavigationLink(value: SidebarDestination.search) {
+                        Label("全局搜索", systemImage: "magnifyingglass")
                     }
                     NavigationLink(value: SidebarDestination.reels) {
                         Label("探索流", systemImage: "sparkles.tv")
+                    }
+                }
+
+                Section("媒体库") {
+                    NavigationLink(value: SidebarDestination.scenes) {
+                        Label("全部视频", systemImage: "film.stack")
                     }
                     NavigationLink(value: SidebarDestination.performers) {
                         Label("演员", systemImage: "person.2")
@@ -80,17 +92,21 @@ struct MainTabView: View {
             .navigationTitle("StashFlow")
         } detail: {
             NavigationStack {
-                detailContent(for: selection ?? .scenes)
+                detailContent(for: selection ?? .home)
             }
-            .id(selection ?? .scenes)
+            .id(selection ?? .home)
         }
         .navigationSplitViewStyle(.balanced)
-        .tint(SFTheme.accent)
+        .tint(settings.accentColor)
     }
 
     @ViewBuilder
     private func detailContent(for dest: SidebarDestination) -> some View {
         switch dest {
+        case .home:
+            HomeView()
+        case .search:
+            GlobalSearchView()
         case .scenes:
             LibraryView(title: "全部视频", isRootTab: true)
         case .reels:
@@ -142,42 +158,34 @@ struct MainTabView: View {
     private var compactTabLayout: some View {
         TabView(selection: $compactTab) {
             NavigationStack {
+                HomeView()
+            }
+            .tabItem {
+                Label("首页", systemImage: "house.fill")
+            }
+            .tag(0)
+
+            NavigationStack {
                 LibraryView(title: "视频", isRootTab: true)
             }
             .tabItem {
                 Label("视频", systemImage: "film.stack")
             }
-            .tag(0)
+            .tag(1)
 
             ReelsView()
                 .tabItem {
                     Label("探索", systemImage: "sparkles.tv")
                 }
-                .tag(1)
+                .tag(2)
 
             NavigationStack {
-                PerformersView()
+                GlobalSearchView()
             }
             .tabItem {
-                Label("演员", systemImage: "person.2")
-            }
-            .tag(2)
-
-            NavigationStack {
-                StudiosView()
-            }
-            .tabItem {
-                Label("工作室", systemImage: "building.2")
+                Label("搜索", systemImage: "magnifyingglass")
             }
             .tag(3)
-
-            NavigationStack {
-                TagsView()
-            }
-            .tabItem {
-                Label("标签", systemImage: "tag")
-            }
-            .tag(4)
 
             NavigationStack {
                 SettingsView(isModal: false)
@@ -185,8 +193,8 @@ struct MainTabView: View {
             .tabItem {
                 Label("设置", systemImage: "gearshape")
             }
-            .tag(5)
+            .tag(4)
         }
-        .tint(SFTheme.accent)
+        .tint(settings.accentColor)
     }
 }

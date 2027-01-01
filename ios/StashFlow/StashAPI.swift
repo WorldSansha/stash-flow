@@ -110,6 +110,10 @@ private struct SceneMarkerCreatePayload: Decodable {
     let sceneMarkerCreate: StashSceneMarker?
 }
 
+private struct StatsPayload: Decodable {
+    let stats: StashStats
+}
+
 final class StashAPI {
     private let session: URLSession
 
@@ -285,6 +289,12 @@ final class StashAPI {
             sf["play_count"] = [
                 "value": 0,
                 "modifier": "EQUALS"
+            ]
+        }
+        if sceneFilter.hasResumeOnly {
+            sf["resume_time"] = [
+                "value": 5,
+                "modifier": "GREATER_THAN"
             ]
         }
         if sceneFilter.resolution != .any {
@@ -690,5 +700,57 @@ final class StashAPI {
             throw StashAPIError.emptyData
         }
         return marker
+    }
+
+    // MARK: - Stats & Similar Scenes
+
+    func fetchStats(baseURL: String, apiKey: String) async throws -> StashStats {
+        let gql = """
+        query Stats {
+          stats {
+            scene_count
+            scenes_size
+            scenes_duration
+            performer_count
+            studio_count
+            tag_count
+            total_o_count
+            total_play_count
+          }
+        }
+        """
+        let payload: StatsPayload = try await execute(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            query: gql,
+            variables: [:]
+        )
+        return payload.stats
+    }
+
+    func fetchSimilarScenes(
+        baseURL: String,
+        apiKey: String,
+        scene: StashScene,
+        limit: Int = 12
+    ) async throws -> [StashScene] {
+        var filter = SceneQueryFilter()
+        if let firstPerf = scene.performers?.first {
+            filter.performerId = firstPerf.id
+        } else if let studio = scene.studio {
+            filter.studioId = studio.id
+        } else if let firstTag = scene.tags?.first {
+            filter.tagId = firstTag.id
+        }
+        let res = try await fetchScenes(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            page: 1,
+            perPage: limit + 1,
+            sort: .random,
+            descending: true,
+            sceneFilter: filter
+        )
+        return res.scenes.filter { $0.id != scene.id }.prefix(limit).map { $0 }
     }
 }

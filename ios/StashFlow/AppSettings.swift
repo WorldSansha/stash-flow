@@ -10,6 +10,20 @@ final class AppSettings: ObservableObject {
     @AppStorage("rifeBitrateMbps") var rifeBitrateMbps: Int = 16
     @AppStorage("defaultPlaybackMode") var defaultPlaybackModeRaw: String = PlaybackMode.rife2x.rawValue
     @AppStorage("tapCardOpensDetail") var tapCardOpensDetail: Bool = true
+    @AppStorage("accentPreset") var accentPresetRaw: String = AccentPreset.cyan.rawValue
+    @AppStorage("cardDensity") var cardDensityRaw: String = CardDensity.standard.rawValue
+
+    var accentPreset: AccentPreset {
+        get { AccentPreset(rawValue: accentPresetRaw) ?? .cyan }
+        set { accentPresetRaw = newValue.rawValue }
+    }
+
+    var accentColor: Color { accentPreset.color }
+
+    var cardDensity: CardDensity {
+        get { CardDensity(rawValue: cardDensityRaw) ?? .standard }
+        set { cardDensityRaw = newValue.rawValue }
+    }
 
     var normalizedStashURL: String {
         Self.normalizeBaseURL(stashURL)

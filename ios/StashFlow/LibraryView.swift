@@ -30,9 +30,9 @@ struct LibraryView: View {
     private let api = StashAPI()
     private let perPage = 36
 
-    private let columns = [
-        GridItem(.adaptive(minimum: 250, maximum: 340), spacing: 16)
-    ]
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: settings.cardDensity.sceneMinWidth, maximum: settings.cardDensity.sceneMaxWidth), spacing: 16)]
+    }
 
     init(
         title: String = "视频",

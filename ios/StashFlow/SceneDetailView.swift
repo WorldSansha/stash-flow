@@ -11,6 +11,7 @@ struct SceneDetailView: View {
     @State private var showTagPicker: Bool = false
     @State private var showFileDetails: Bool = false
     @State private var statusBanner: String?
+    @State private var similarScenes: [StashScene] = []
 
     private let api = StashAPI()
 
@@ -52,6 +53,9 @@ struct SceneDetailView: View {
                     detailsSection(details)
                 }
                 fileInfoSection
+                if !similarScenes.isEmpty {
+                    similarScenesSection
+                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
@@ -61,6 +65,7 @@ struct SceneDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await refreshScene()
+            await loadSimilarScenes()
         }
         .fullScreenCover(item: $launchRequest, onDismiss: {
             Task { await refreshScene() }
@@ -561,7 +566,53 @@ struct SceneDetailView: View {
         }
     }
 
+    // MARK: - Similar Scenes
+
+    private var similarScenesSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("相似推荐")
+                .font(.headline)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 14) {
+                    ForEach(similarScenes) { item in
+                        NavigationLink {
+                            SceneDetailView(scene: item)
+                        } label: {
+                            SceneCardView(
+                                scene: item,
+                                thumbnailURL: settings.resolveStashMediaURL(item.paths.screenshot),
+                                apiKey: settings.stashAPIKey,
+                                onQuickPlay: {
+                                    launchRequest = PlaybackLaunchRequest(
+                                        scene: item,
+                                        startAt: item.resumeProgress != nil ? (item.resumeTime ?? 0) : 0,
+                                        preferredMode: nil,
+                                        playlist: similarScenes
+                                    )
+                                }
+                            )
+                            .frame(width: 250)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - API Actions
+
+    private func loadSimilarScenes() async {
+        if let list = try? await api.fetchSimilarScenes(
+            baseURL: settings.normalizedStashURL,
+            apiKey: settings.stashAPIKey,
+            scene: scene,
+            limit: 12
+        ) {
+            similarScenes = list
+        }
+    }
 
     private func refreshScene() async {
         if let fresh = try? await api.fetchScene(

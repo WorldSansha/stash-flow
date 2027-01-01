@@ -59,6 +59,10 @@ struct PlayerView: View {
     @State private var aspectMode: VideoAspectMode = .fit
     @State private var isMirrored: Bool = false
     @State private var rotationDegrees: Int = 0
+    @State private var zoomScale: CGFloat = 1.0
+    @State private var lastZoomScale: CGFloat = 1.0
+    @State private var panOffset: CGSize = .zero
+    @State private var lastPanOffset: CGSize = .zero
     @State private var playbackRate: Float = 1.0
     @State private var seekStepSeconds: Double = 10
     @State private var isLongPressSpeedBoost: Bool = false
@@ -135,7 +139,8 @@ struct PlayerView: View {
                     videoGravity: aspectMode.gravity,
                     allowsPiP: vm.mode == .original
                 )
-                .scaleEffect(x: isMirrored ? -1 : 1, y: 1)
+                .scaleEffect(x: (isMirrored ? -1 : 1) * zoomScale, y: zoomScale)
+                .offset(panOffset)
                 .rotationEffect(.degrees(Double(rotationDegrees)))
                 .ignoresSafeArea()
 
@@ -200,6 +205,33 @@ struct PlayerView: View {
                         Spacer()
                     }
                     .allowsHitTesting(false)
+                }
+
+                // Pinch-to-Zoom Reset Pill
+                if zoomScale > 1.02 && !isLongPressSpeedBoost {
+                    VStack {
+                        Button {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                zoomScale = 1.0
+                                lastZoomScale = 1.0
+                                panOffset = .zero
+                                lastPanOffset = .zero
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "magnifyingglass")
+                                Text(String(format: "%.1fx · 点此复位", zoomScale))
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                            }
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 6)
+                            .background(Color.cyan)
+                            .clipShape(Capsule())
+                        }
+                        .padding(.top, showControls ? 72 : 22)
+                        Spacer()
+                    }
                 }
 
                 // Center Gesture HUD
@@ -394,9 +426,40 @@ struct PlayerView: View {
         }
         .ignoresSafeArea()
         .simultaneousGesture(
-            DragGesture(minimumDistance: 24)
+            MagnificationGesture()
+                .onChanged { value in
+                    guard !isLocked, !showSettingsDrawer else { return }
+                    let proposed = min(max(lastZoomScale * value, 1.0), 4.0)
+                    zoomScale = proposed
+                    if proposed <= 1.01 {
+                        panOffset = .zero
+                        lastPanOffset = .zero
+                    }
+                }
+                .onEnded { _ in
+                    lastZoomScale = zoomScale
+                    if zoomScale <= 1.02 {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            zoomScale = 1.0
+                            lastZoomScale = 1.0
+                            panOffset = .zero
+                            lastPanOffset = .zero
+                        }
+                    }
+                }
+        )
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 16)
                 .onChanged { value in
                     guard !isLocked, !vm.isDraggingSlider, !showSettingsDrawer else { return }
+                    // When zoomed in, single-finger drag pans the video
+                    if zoomScale > 1.05 {
+                        panOffset = CGSize(
+                            width: lastPanOffset.width + value.translation.width,
+                            height: lastPanOffset.height + value.translation.height
+                        )
+                        return
+                    }
                     let dx = abs(value.translation.width)
                     let dy = abs(value.translation.height)
                     if dragMode == .none {
@@ -429,6 +492,9 @@ struct PlayerView: View {
                     }
                 }
                 .onEnded { _ in
+                    if zoomScale > 1.05 {
+                        lastPanOffset = panOffset
+                    }
                     dragMode = .none
                 }
         )
@@ -1454,7 +1520,12 @@ private final class PlayerViewModel: ObservableObject {
     private var endObserver: NSObjectProtocol?
     private var activeTask: Task<Void, Never>?
     private var telemetryTask: Task<Void, Never>?
-    private var sessionOpenedAt: Date = Date()
+    private var activityReportTask: Task<Void, Never>?
+    private var unreportedPlaySeconds: Double = 0.0
+    private var lastPlayTickAt: Date?
+    private var trackingSceneId: String?
+    private var trackingStashBaseURL: String?
+    private var trackingStashAPIKey: String?
     private var hasCleanedUp: Bool = false
 
     init() {
@@ -1479,7 +1550,16 @@ private final class PlayerViewModel: ObservableObject {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] status in
                     guard let self else { return }
-                    self.isPlaying = (status == .playing)
+                    let nowPlaying = (status == .playing)
+                    if nowPlaying && !self.isPlaying {
+                        self.lastPlayTickAt = Date()
+                    } else if !nowPlaying && self.isPlaying {
+                        if let tick = self.lastPlayTickAt {
+                            self.unreportedPlaySeconds += max(0, Date().timeIntervalSince(tick))
+                            self.lastPlayTickAt = nil
+                        }
+                    }
+                    self.isPlaying = nowPlaying
                     self.isBuffering = (status == .waitingToPlayAtSpecifiedRate)
                 }
         }
@@ -1493,19 +1573,88 @@ private final class PlayerViewModel: ObservableObject {
     ) {
         hasCleanedUp = false
         attachObservers()
-        sessionOpenedAt = Date()
+        unreportedPlaySeconds = 0.0
+        lastPlayTickAt = nil
+        trackingSceneId = scene.id
+        trackingStashBaseURL = settings.normalizedStashURL
+        trackingStashAPIKey = settings.stashAPIKey
         totalDuration = max(1.0, scene.durationSeconds)
         let clampedStart = max(0.0, min(startAt, max(0.0, totalDuration - 2.0)))
         currentTime = clampedStart
         let initialMode = preferredMode ?? settings.defaultPlaybackMode
         mode = initialMode
         startPlayback(mode: initialMode, at: clampedStart, scene: scene, settings: settings)
+        startActivityReportLoop()
 
         let base = settings.normalizedStashURL
         let key = settings.stashAPIKey
         let sceneId = scene.id
         Task.detached { [stashAPI] in
             _ = try? await stashAPI.incrementScenePlay(baseURL: base, apiKey: key, id: sceneId)
+        }
+    }
+
+    private func flushPlaySeconds(keepRunning: Bool) {
+        if let tick = lastPlayTickAt {
+            unreportedPlaySeconds += max(0, Date().timeIntervalSince(tick))
+            lastPlayTickAt = keepRunning ? Date() : nil
+        }
+    }
+
+    private func startActivityReportLoop() {
+        activityReportTask?.cancel()
+        activityReportTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                guard !Task.isCancelled, let self else { break }
+                self.reportActivity(isFinal: false)
+            }
+        }
+    }
+
+    private func reportActivity(
+        isFinal: Bool,
+        overrideBaseURL: String? = nil,
+        overrideAPIKey: String? = nil,
+        overrideSceneId: String? = nil
+    ) {
+        flushPlaySeconds(keepRunning: !isFinal && isPlaying)
+
+        let delta = unreportedPlaySeconds
+        let baseURL = overrideBaseURL ?? trackingStashBaseURL
+        let apiKey = overrideAPIKey ?? trackingStashAPIKey
+        let sceneId = overrideSceneId ?? trackingSceneId
+        guard let baseURL, let apiKey, let sceneId else { return }
+
+        let savedPos: Double? = {
+            if currentTime >= max(0, totalDuration - 10) && totalDuration > 20 {
+                return 0
+            }
+            return currentTime > 3 ? currentTime : nil
+        }()
+
+        // Periodic tick: only send when there is meaningful playback duration
+        if !isFinal && delta < 2.0 {
+            return
+        }
+        // Final tick: skip if neither position nor duration is worth saving
+        if isFinal && savedPos == nil && delta < 1.0 {
+            return
+        }
+
+        let durationToSend: Double? = delta >= 1.0 ? delta : nil
+        if durationToSend != nil {
+            unreportedPlaySeconds = 0.0
+        }
+
+        Task.detached { [stashAPI] in
+            _ = try? await stashAPI.saveSceneActivity(
+                baseURL: baseURL,
+                apiKey: apiKey,
+                id: sceneId,
+                resumeTime: savedPos,
+                playDuration: durationToSend
+            )
         }
     }
 
@@ -1699,6 +1848,16 @@ private final class PlayerViewModel: ObservableObject {
 
         activeTask?.cancel()
         telemetryTask?.cancel()
+        activityReportTask?.cancel()
+        activityReportTask = nil
+
+        reportActivity(
+            isFinal: true,
+            overrideBaseURL: stashBaseURL,
+            overrideAPIKey: stashAPIKey,
+            overrideSceneId: sceneId
+        )
+
         statusCancellable?.cancel()
         rateCancellable?.cancel()
         rateCancellable = nil
@@ -1709,26 +1868,6 @@ private final class PlayerViewModel: ObservableObject {
         }
         player.pause()
         player.replaceCurrentItem(with: nil)
-
-        let playedSeconds = Date().timeIntervalSince(sessionOpenedAt)
-        let savedPos: Double? = {
-            if currentTime >= max(0, totalDuration - 10) && totalDuration > 20 {
-                return 0
-            }
-            return currentTime > 3 ? currentTime : nil
-        }()
-
-        if savedPos != nil || playedSeconds > 3 {
-            Task.detached { [stashAPI] in
-                _ = try? await stashAPI.saveSceneActivity(
-                    baseURL: stashBaseURL,
-                    apiKey: stashAPIKey,
-                    id: sceneId,
-                    resumeTime: savedPos,
-                    playDuration: playedSeconds > 2 ? playedSeconds : nil
-                )
-            }
-        }
 
         if let sid = activeSessionId {
             activeSessionId = nil
