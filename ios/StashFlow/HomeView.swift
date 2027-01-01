@@ -4,6 +4,7 @@ struct HomeView: View {
     @EnvironmentObject private var settings: AppSettings
 
     @State private var stats: StashStats?
+    @State private var spotlightScenes: [StashScene] = []
     @State private var continueWatching: [StashScene] = []
     @State private var recentlyAdded: [StashScene] = []
     @State private var randomPicks: [StashScene] = []
@@ -44,6 +45,23 @@ struct HomeView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 26) {
+                        if !spotlightScenes.isEmpty {
+                            SpotlightHeroView(
+                                scenes: spotlightScenes,
+                                onPlay: { scene, mode in
+                                    launchRequest = PlaybackLaunchRequest(
+                                        scene: scene,
+                                        startAt: scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0,
+                                        preferredMode: mode,
+                                        playlist: spotlightScenes
+                                    )
+                                },
+                                onShuffle: {
+                                    Task { await refreshSpotlightOnly() }
+                                }
+                            )
+                        }
+
                         if let stats {
                             statsRow(stats)
                         }
@@ -379,8 +397,24 @@ struct HomeView: View {
             randomPicks = rnd?.scenes ?? []
             mostPlayed = pl?.scenes ?? []
             topPerformers = pf?.performers ?? []
+            if spotlightScenes.isEmpty {
+                spotlightScenes = Array((rnd?.scenes ?? rec?.scenes ?? []).prefix(6))
+            }
         }
         isLoading = false
+    }
+
+    private func refreshSpotlightOnly() async {
+        if let rnd = try? await api.fetchScenes(
+            baseURL: settings.normalizedStashURL,
+            apiKey: settings.stashAPIKey,
+            page: 1,
+            perPage: 6,
+            sort: .random,
+            descending: true
+        ) {
+            spotlightScenes = rnd.scenes
+        }
     }
 
     private func refreshRandomOnly() async {
