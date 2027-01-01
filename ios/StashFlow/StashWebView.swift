@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import WebKit
 
 // A separate, temporary web session for the current server's plugins and
@@ -78,7 +79,6 @@ private final class StashWebSession: NSObject, ObservableObject, WKNavigationDel
     @Published var canGoForward = false
     private var origin: URL?
     var started: Bool { origin != nil }
-    private var observations: [NSKeyValueObservation] = []
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -92,11 +92,9 @@ private final class StashWebSession: NSObject, ObservableObject, WKNavigationDel
         web.allowsBackForwardNavigationGestures = true
         web.isOpaque = false
         web.underPageBackgroundColor = UIColor(SFTheme.canvas)
-        observations = [
-            web.observe(\.canGoBack) { [weak self] view, _ in self?.canGoBack = view.canGoBack },
-            web.observe(\.canGoForward) { [weak self] view, _ in self?.canGoForward = view.canGoForward },
-            web.observe(\.isLoading) { [weak self] view, _ in self?.loading = view.isLoading }
-        ]
+        web.publisher(for: \.canGoBack).receive(on: DispatchQueue.main).assign(to: &$canGoBack)
+        web.publisher(for: \.canGoForward).receive(on: DispatchQueue.main).assign(to: &$canGoForward)
+        web.publisher(for: \.isLoading).receive(on: DispatchQueue.main).assign(to: &$loading)
     }
 
     func suspend(_ value: Bool) {

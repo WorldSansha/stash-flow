@@ -1,0 +1,42 @@
+name: LifecycleProbe
+options:
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  LifecycleProbe:
+    type: application
+    platform: iOS
+    sources:
+      - path: ../../StashFlow
+        excludes: [StashFlowApp.swift, Info.plist]
+      - path: Fixture.swift
+      - path: clip.mp4
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.stashflow.lifecycle-fixture
+        INFOPLIST_FILE: ../../StashFlow/Info.plist
+  LifecycleTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [LifecycleTests.swift]
+    dependencies:
+      - target: LifecycleProbe
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.stashflow.lifecycle-tests
+        TEST_TARGET_NAME: LifecycleProbe
+schemes:
+  LifecycleProbe:
+    build:
+      targets:
+        LifecycleProbe: all
+    test:
+      targets: [LifecycleTests]
