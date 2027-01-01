@@ -12,7 +12,7 @@ enum AccentPreset: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .abyssWhite: return "Abyss 极简白 (默认)"
+        case .abyssWhite: return "极简白（默认）"
         case .cyan: return "冰川青"
         case .indigo: return "极光蓝"
         case .purple: return "霓虹紫"

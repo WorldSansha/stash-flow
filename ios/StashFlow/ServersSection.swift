@@ -71,13 +71,13 @@ private struct ServerEditor: View {
         NavigationStack {
             Form {
                 Section("服务器") {
-                    TextField("名称，如局域网或 Tailscale", text: $profile.name)
-                    TextField("Stash 地址，如 http://192.168.1.50:9999", text: $profile.stashURL)
+                    TextField("服务器名称", text: $profile.name)
+                    TextField("Stash 服务器地址", text: $profile.stashURL)
                         .keyboardType(.URL)
                     SecureField("API Key（可留空）", text: $profile.apiKey)
                 }
                 Section("补帧网关（可选）") {
-                    TextField("如 http://192.168.1.50:9905", text: $profile.gatewayURL)
+                    TextField("RIFE 网关地址", text: $profile.gatewayURL)
                         .keyboardType(.URL)
                 }
                 Section("连接测试") {

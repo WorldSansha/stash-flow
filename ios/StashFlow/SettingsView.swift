@@ -84,7 +84,7 @@ struct SettingsView: View {
                 }
 
                 Picker("RIFE 分辨率上限", selection: $settings.rifeMaxHeight) {
-                    Text("720p (极速 4x 120fps)").tag(720)
+                    Text("720p").tag(720)
                     Text("1080p (推荐)").tag(1080)
                     Text("原画分辨率 (4K 负载高)").tag(0)
                 }
@@ -179,7 +179,7 @@ private struct WirelessDebugSection: View {
             if let host = target?.host {
                 Text("仅本次运行有效。开启后向 \(host) 发送页面切换、播放、网络和性能数据，不含标题、网址或密钥。进入后台或锁定时暂停。")
             } else {
-                Text("请先在当前服务器中填写局域网 RIFE 网关地址，例如 http://192.168.1.50:9905。")
+                Text("请先在当前服务器中填写 RIFE 网关的局域网 IPv4 地址和端口。")
             }
         }
     }
@@ -241,9 +241,9 @@ struct ServerConnectionTest: View {
                 gatewayResult = "已连接网关，\(detail)。"
                 return
             }
-            let version = health.rifeVersion.map { String(format: "v%.2f", $0) } ?? ""
+            let version = health.rifeVersion.map { String(format: " v%.2f", $0) } ?? ""
             let vfx = health.nvvfxAvailable == true ? " · RTX VFX 就绪" : ""
-            gatewayResult = "✓ 已连接网关 · \(health.gpu) · RIFE \(version) 就绪\(vfx)"
+            gatewayResult = "✓ 已连接网关 · RIFE\(version) 就绪\(vfx)"
         } catch {
             if !Task.isCancelled { gatewayResult = "无法连接补帧网关，请检查网关地址和运行状态。" }
         }

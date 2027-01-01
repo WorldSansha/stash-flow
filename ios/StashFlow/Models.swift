@@ -620,8 +620,6 @@ struct GatewaySessionTelemetry: Codable {
 struct GatewayHealthResponse: Codable {
     let ok: Bool
     let cudaAvailable: Bool
-    let gpu: String
-    let vramMb: Int
     let rifeLoaded: Bool
     let rifeVersion: Double?
     let nvvfxAvailable: Bool?
@@ -629,8 +627,6 @@ struct GatewayHealthResponse: Codable {
     enum CodingKeys: String, CodingKey {
         case ok
         case cudaAvailable = "cuda_available"
-        case gpu
-        case vramMb = "vram_mb"
         case rifeLoaded = "rife_loaded"
         case rifeVersion = "rife_version"
         case nvvfxAvailable = "nvvfx_available"

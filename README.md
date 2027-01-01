@@ -16,8 +16,8 @@ Windows 端纯开源 **RIFE CUDA FP16 + FFmpeg NVENC** 实时补帧网关，配�
    Set-Location .\server
    .\start_server.ps1
    ```
-3. 在浏览器或 iPad Safari 打开 `http://<你的电脑局域网IP>:9905/test` 即可直接测试实时补帧。
-4. 若局域网设备无法访问 `:9905`，请在管理员 PowerShell 放行防火墙：
+3. 复制启动脚本显示的局域网测试地址，在浏览器中打开，填写媒体库中的 Scene ID 后测试补帧。默认端口为 `9905`，可通过脚本参数 `-Port` 指定其他端口。
+4. 若局域网设备无法访问，请在管理员 PowerShell 中运行启动脚本提示的防火墙命令。使用默认端口时可运行以下命令。
    ```powershell
    New-NetFirewallRule -DisplayName "StashFlow RIFE 9905" -Direction Inbound -Protocol TCP -LocalPort 9905 -Action Allow
    ```
@@ -27,7 +27,7 @@ Windows 端纯开源 **RIFE CUDA FP16 + FFmpeg NVENC** 实时补帧网关，配�
 1. 确认目标分支已包含要打包的代码。推送不会自动打包。
 2. 在 GitHub 仓库的 **Actions** 页面选择 **Build Unsigned StashFlow IPA**，点击 **Run workflow**，选好分支后确认运行。
 3. 运行完成后下载产物 `StashFlow-ipa` 中的 `StashFlow.ipa`，用 iPad 巨魔商店安装即可。
-4. 首次打开 App，在「设置 → Stash 服务器」编辑默认服务器。填写自己的 Stash 地址和所需的 API Key。如果使用补帧，再填写网关地址。以局域网主机 `192.168.1.50` 为例，两项地址分别为 `http://192.168.1.50:9999` 和 `http://192.168.1.50:9905`。
+4. 首次打开 App，在「设置 → Stash 服务器」编辑默认服务器。填写自己的 Stash 地址和所需的 API Key。如果使用补帧，复制网关启动时显示的局域网地址，去掉末尾的 `/test` 后填入「RIFE 网关地址」。
 
 ## 无线调试
 

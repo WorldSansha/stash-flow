@@ -73,17 +73,13 @@ class StartSessionRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
-    vram_mb = (
-        round(torch.cuda.get_device_properties(0).total_memory / (1024 * 1024))
-        if torch.cuda.is_available()
-        else 0
-    )
+    cuda_available = torch.cuda.is_available()
     return {
         "ok": True,
-        "cuda_available": torch.cuda.is_available(),
-        "gpu": gpu_name,
-        "vram_mb": vram_mb,
+        "cuda_available": cuda_available,
+        # Older clients require both keys. Report only the backend, with memory undisclosed.
+        "gpu": "CUDA" if cuda_available else "CPU",
+        "vram_mb": 0,
         "rife_loaded": rife_model is not None,
         "rife_version": rife_model.version if rife_model else None,
         "nvvfx_available": is_nvvfx_available(),
@@ -210,12 +206,12 @@ def test_player():
 <div class="wrap">
   <h2>StashFlow RIFE CUDA FP16 实时补帧测试台</h2>
   <div class="bar">
-    <label>Scene ID <input id="sceneId" value="1" style="width:90px" /></label>
+    <label>Scene ID <input id="sceneId" required style="width:90px" /></label>
     <label>起播秒数 <input id="startSec" type="number" value="0" min="0" style="width:80px" /></label>
     <label>倍率
       <select id="mult">
-        <option value="2" selected>2x (60fps)</option>
-        <option value="4">4x (120fps)</option>
+        <option value="2" selected>2x</option>
+        <option value="4">4x</option>
       </select>
     </label>
     <label>上限
@@ -251,7 +247,11 @@ async function startStream() {
   const maxHeight = Number(document.getElementById('maxH').value);
   const enhance = document.getElementById('enhance').value;
   const statusEl = document.getElementById('status');
-  statusEl.textContent = '正在启动 FFmpeg + RTX VFX + RIFE CUDA FP16 管线...';
+  if (!sceneId) {
+    statusEl.textContent = '请先填写 Scene ID';
+    return;
+  }
+  statusEl.textContent = '正在启动补帧播放...';
 
   const res = await fetch('/api/sessions', {
     method: 'POST',

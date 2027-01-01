@@ -10,8 +10,6 @@ import torch
 
 EnhanceMode = Literal["off", "denoise", "denoise_strong", "superres"]
 
-DEFAULT_SDK_DIR = Path(r"C:\Program Files\NVIDIA Corporation\NVIDIA Video Effects")
-
 # NvCVImage enum constants (from nvCVImage.h)
 NVCV_BGR = 5
 NVCV_F32 = 7
@@ -51,11 +49,14 @@ class VfxGeometryPlan:
     label: str  # Human-readable label for telemetry
 
 
-def get_sdk_dir() -> Path:
+def get_sdk_dir() -> Path | None:
     env = os.environ.get("NVVFX_SDK_DIR")
     if env:
         return Path(env)
-    return DEFAULT_SDK_DIR
+    program_files = os.environ.get("ProgramFiles")
+    if not program_files:
+        return None
+    return Path(program_files) / "NVIDIA Corporation" / "NVIDIA Video Effects"
 
 
 def is_nvvfx_available() -> bool:
@@ -63,7 +64,8 @@ def is_nvvfx_available() -> bool:
         return False
     sdk = get_sdk_dir()
     return (
-        (sdk / "NVVideoEffects.dll").exists()
+        sdk is not None
+        and (sdk / "NVVideoEffects.dll").exists()
         and (sdk / "NVCVImage.dll").exists()
         and (sdk / "models").is_dir()
     )
@@ -194,8 +196,8 @@ def _load_vfx_dlls() -> tuple[ctypes.CDLL, ctypes.CDLL, Path]:
         return _DLL_CACHE
 
     sdk = get_sdk_dir()
-    if not is_nvvfx_available():
-        raise RuntimeError(f"NVIDIA Video Effects SDK not found at {sdk}")
+    if sdk is None or not is_nvvfx_available():
+        raise RuntimeError("NVIDIA Video Effects SDK unavailable. Check NVVFX_SDK_DIR.")
 
     os.add_dll_directory(str(sdk))
     cv = ctypes.CDLL(str(sdk / "NVCVImage.dll"))
