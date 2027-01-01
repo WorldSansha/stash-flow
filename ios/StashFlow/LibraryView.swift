@@ -238,7 +238,7 @@ struct LibraryView: View {
             )
         }
         .fullScreenCover(item: $launchRequest) { req in
-            PlayerView(
+            PlaybackDetailView(
                 scene: req.scene,
                 initialStartTime: req.startAt,
                 initialMode: req.preferredMode,

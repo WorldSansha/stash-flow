@@ -336,7 +336,8 @@ private struct OfflinePlayerView: View {
             playCount: nil,
             resumeTime: nil,
             createdAt: nil,
-            files: [],
+            files: [StashFile(path: video.fileURL.lastPathComponent, size: video.size, duration: nil,
+                              width: nil, height: nil, frameRate: nil, videoCodec: nil, bitRate: nil)],
             paths: StashPaths(screenshot: nil, stream: nil, preview: nil, vtt: nil, sprite: nil, caption: nil),
             studio: nil,
             performers: nil,
@@ -347,7 +348,7 @@ private struct OfflinePlayerView: View {
     }
 
     var body: some View {
-        PlayerView(
+        PlaybackDetailView(
             scene: offlineScene,
             initialStartTime: 0,
             initialMode: .original,

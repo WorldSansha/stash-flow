@@ -23,6 +23,29 @@ private enum DetailAction {
     }
 }
 
+// A direct launch starts in the expanded state of the same detail page.
+struct PlaybackDetailView: View {
+    let scene: StashScene
+    var initialStartTime: Double = 0
+    var initialMode: PlaybackMode?
+    var playlist: [StashScene] = []
+    var autoPlayNext = false
+    var localFileURL: URL?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            SceneDetailView(
+                scene: scene,
+                launch: PlaybackLaunchRequest(scene: scene, startAt: initialStartTime,
+                                              preferredMode: initialMode, playlist: playlist),
+                autoPlayNext: autoPlayNext, localFileURL: localFileURL,
+                returnToSource: { dismiss() }
+            )
+        }
+    }
+}
+
 struct SceneDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var settings: AppSettings
@@ -31,21 +54,29 @@ struct SceneDetailView: View {
     @State private var selectedTab: DetailTab = .overview
     @EnvironmentObject private var watchlist: WatchlistStore
     @Environment(\.stashDestinationActive) private var destinationActive
-    private struct Launch: Identifiable {
-        let id = UUID()
-        let scene: StashScene
-        let startAt: Double
-        let playlist: [StashScene]
-        let player: PlayerViewModel?
+    @State private var playback: PlaybackLaunchRequest?
+    @State private var expanded: Bool
+    @State private var markerJump: PlaybackLaunchRequest?
+    private let autoPlayNext: Bool
+    private let localFileURL: URL?
+    private let returnToSource: (() -> Void)?
+
+    init(scene: StashScene, launch: PlaybackLaunchRequest? = nil, autoPlayNext: Bool = false,
+         localFileURL: URL? = nil, returnToSource: (() -> Void)? = nil) {
+        _scene = State(initialValue: scene)
+        _playback = State(initialValue: launch)
+        _expanded = State(initialValue: launch != nil)
+        self.autoPlayNext = autoPlayNext
+        self.localFileURL = localFileURL
+        self.returnToSource = returnToSource
     }
-    @State private var launchRequest: Launch?
+
     @State private var isUpdating: Bool = false
     @State private var showTagPicker: Bool = false
     @State private var statusBanner: String?
     @State private var similarScenes: [StashScene] = []
     @State private var editing = false
     @State private var action: DetailAction?
-    @State private var inlinePlayer: PlayerViewModel?
 
     private let api = StashAPI()
 
@@ -56,25 +87,47 @@ struct SceneDetailView: View {
             let mainWidth = proxy.size.width - (wide ? 398 : 32)
             let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 22))
                               : AnyLayout(VStackLayout(alignment: .leading, spacing: 18))
-            ScrollView {
-                layout {
-                    VStack(alignment: .leading, spacing: 18) {
-                        heroBanner
-                        headerAndToolbarSection(wide: mainWidth >= 570)
-                        tabPickerBar
-                        tabContentSection
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    layout {
+                        VStack(alignment: .leading, spacing: 18) {
+                            heroBanner.id("video")
+                            if localFileURL != nil {
+                                Text(scene.displayTitle).font(.title2.bold())
+                                Label("离线原片", systemImage: "arrow.down.circle")
+                                    .font(.subheadline).foregroundColor(SFTheme.muted)
+                                if let file = scene.primaryFile {
+                                    if let size = file.formattedSize { infoRow("大小", size) }
+                                    if let path = file.path { infoRow("格式", (path as NSString).pathExtension.uppercased()) }
+                                }
+                            } else {
+                                headerAndToolbarSection(wide: mainWidth >= 570)
+                                tabPickerBar
+                                tabContentSection
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                    if wide || !similarScenes.isEmpty {
-                        recommendationsRail
-                            .frame(width: wide ? 336 : nil)
+                        if localFileURL == nil && (wide || !similarScenes.isEmpty) {
+                            recommendationsRail
+                                .frame(width: wide ? 336 : nil)
+                        }
                     }
+                    .padding(.horizontal, wide ? 20 : 16)
+                    .padding(.vertical, wide ? 16 : 14)
                 }
-                .padding(.horizontal, wide ? 20 : 16)
-                .padding(.vertical, wide ? 16 : 14)
+                .onChange(of: expanded) { full in
+                    if full { scroll.scrollTo("video", anchor: .top) }
+                }
+                .onChange(of: scene.id) { _ in
+                    selectedTab = .overview
+                    similarScenes = []
+                    statusBanner = nil
+                    scroll.scrollTo("video", anchor: .top)
+                }
             }
         }
+        .statusBarHidden(expanded)
         .background {
             ZStack(alignment: .top) {
                 SFTheme.canvas.ignoresSafeArea()
@@ -103,6 +156,14 @@ struct SceneDetailView: View {
         .navigationTitle("视频详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if let returnToSource {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button(action: returnToSource) {
+                        Image(systemName: "chevron.down")
+                    }
+                    .accessibilityLabel("返回来源")
+                }
+            }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
                     Button { editing = true } label: {
@@ -116,7 +177,8 @@ struct SceneDetailView: View {
                 } label: {
                     if isUpdating { ProgressView() } else { Image(systemName: "ellipsis.circle") }
                 }
-                .disabled(isUpdating)
+                .disabled(isUpdating || localFileURL != nil)
+                .opacity(localFileURL == nil ? 1 : 0)
             }
         }
         .sheet(isPresented: $editing) {
@@ -147,22 +209,19 @@ struct SceneDetailView: View {
         }
         .onDisappear { closeInline() }
         .onChange(of: destinationActive) { if !$0 { closeInline() } }
-        .task {
+        .task(id: scene.id) {
+            guard localFileURL == nil else { return }
             await refreshScene()
-            await loadSimilarScenes()
+            if !Task.isCancelled { await loadSimilarScenes() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
-            guard let fresh = note.object as? StashScene else { return }
+            guard localFileURL == nil, let fresh = note.object as? StashScene else { return }
             if scene.id == fresh.id {
                 scene.resumeTime = fresh.resumeTime
                 scene.playCount = fresh.playCount
                 scene.oCounter = fresh.oCounter
             }
             if let index = similarScenes.firstIndex(where: { $0.id == fresh.id }) { similarScenes[index] = fresh }
-        }
-        .fullScreenCover(item: $launchRequest) { req in
-            PlayerView(scene: req.scene, initialStartTime: req.startAt,
-                       playlist: req.playlist, continuing: req.player)
         }
         .sheet(isPresented: $showTagPicker) {
             TagPickerSheet(
@@ -177,15 +236,20 @@ struct SceneDetailView: View {
 
     @ViewBuilder
     private var heroBanner: some View {
-        if let inlinePlayer {
-            InlineScenePlayer(
-                player: inlinePlayer, scene: scene,
-                expand: {
-                    self.inlinePlayer = nil
-                    openFullscreen(at: inlinePlayer.currentTime, continuing: inlinePlayer)
-                },
-                close: closeInline,
-                capture: { time in action = .cover(time) }
+        if let playback {
+            PlayerView(
+                scene: scene, initialStartTime: playback.startAt, initialMode: playback.preferredMode,
+                playlist: playback.playlist, autoPlayNext: autoPlayNext, localFileURL: localFileURL,
+                presentation: DetailPlayerPresentation(
+                    scene: $scene, expanded: $expanded, markerJump: markerJump,
+                    capture: { time in action = .cover(time) },
+                    close: { progress in
+                        if let progress { scene.resumeTime = progress }
+                        let exit = expanded
+                        closeInline()
+                        if exit { returnToSource?() }
+                    }
+                )
             )
         } else {
             poster
@@ -209,9 +273,7 @@ struct SceneDetailView: View {
         .overlay {
             Button {
                 let start = scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0
-                let player = PlayerViewModel()
-                player.startInitial(scene: scene, settings: settings, startAt: start, preferredMode: .original)
-                inlinePlayer = player
+                beginPlayback(at: start, fullscreen: false)
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "play.fill")
@@ -230,7 +292,7 @@ struct SceneDetailView: View {
         }
         .overlay(alignment: .topTrailing) {
             Button {
-                openFullscreen(at: scene.resumeProgress == nil ? 0 : (scene.resumeTime ?? 0))
+                beginPlayback(at: scene.resumeProgress == nil ? 0 : (scene.resumeTime ?? 0), fullscreen: true)
             } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                     .font(.subheadline.bold())
@@ -604,8 +666,7 @@ struct SceneDetailView: View {
         ) {
             ForEach(sorted) { marker in
                 Button {
-                    closeInline()
-                    openFullscreen(at: marker.seconds)
+                    beginPlayback(at: marker.seconds, fullscreen: true)
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
                         BoundedAsyncImage(
@@ -793,15 +854,19 @@ struct SceneDetailView: View {
 
     // MARK: - API Actions
 
-    private func openFullscreen(at time: Double, continuing player: PlayerViewModel? = nil) {
-        launchRequest = Launch(scene: scene, startAt: time, playlist: [scene] + similarScenes, player: player)
+    private func beginPlayback(at time: Double, fullscreen: Bool) {
+        let request = PlaybackLaunchRequest(scene: scene, startAt: time,
+                                            preferredMode: fullscreen ? nil : .original,
+                                            playlist: [scene] + similarScenes.filter { $0.id != scene.id })
+        if playback == nil { playback = request }
+        else { markerJump = request }
+        expanded = fullscreen
     }
 
     private func closeInline() {
-        guard let player = inlinePlayer else { return }
-        if player.hasStartedPlaying { scene.resumeTime = player.currentTime }
-        player.cleanup()
-        inlinePlayer = nil
+        playback = nil
+        markerJump = nil
+        expanded = false
     }
 
     private func perform(_ pending: DetailAction) async {
@@ -817,7 +882,7 @@ struct SceneDetailView: View {
                 closeInline()
                 try await api.removeSceneRecord(baseURL: base, apiKey: key, id: scene.id, marker: false)
                 watchlist.remove(scene.id)
-                dismiss()
+                if let returnToSource { returnToSource() } else { dismiss() }
             case .deleteMarker(let marker):
                 try await api.removeSceneRecord(baseURL: base, apiKey: key, id: marker.id, marker: true)
                 await refreshScene()
@@ -836,12 +901,13 @@ struct SceneDetailView: View {
     }
 
     private func loadSimilarScenes() async {
+        let sourceID = scene.id
         if let list = try? await api.fetchSimilarScenes(
             baseURL: settings.normalizedStashURL,
             apiKey: settings.stashAPIKey,
             scene: scene,
             limit: 12
-        ) {
+        ), !Task.isCancelled, scene.id == sourceID {
             similarScenes = list
         }
     }
@@ -851,7 +917,7 @@ struct SceneDetailView: View {
             baseURL: settings.normalizedStashURL,
             apiKey: settings.stashAPIKey,
             id: scene.id
-        ) {
+        ), !Task.isCancelled, scene.id == fresh.id {
             scene = fresh
         }
     }
@@ -868,6 +934,7 @@ struct SceneDetailView: View {
                 rating100: newRating100,
                 clearRating: (newRating100 == nil)
             )
+            guard updated.id == scene.id else { isUpdating = false; return }
             scene = updated
             settings.mediaRevision += 1
         } catch {
@@ -883,11 +950,13 @@ struct SceneDetailView: View {
         let feedback = UIImpactFeedbackGenerator(style: .medium)
         feedback.impactOccurred()
         do {
+            let id = scene.id
             let newCount = try await api.incrementSceneO(
                 baseURL: settings.normalizedStashURL,
                 apiKey: settings.stashAPIKey,
                 id: scene.id
             )
+            guard scene.id == id else { isUpdating = false; return }
             scene.oCounter = newCount
             settings.mediaRevision += 1
         } catch {
@@ -908,6 +977,7 @@ struct SceneDetailView: View {
                 id: scene.id,
                 organized: target
             )
+            guard updated.id == scene.id else { isUpdating = false; return }
             scene = updated
             settings.mediaRevision += 1
         } catch {

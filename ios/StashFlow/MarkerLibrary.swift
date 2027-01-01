@@ -227,7 +227,7 @@ struct MarkersView: View {
             await load(page: 1)
         }
         .fullScreenCover(item: $launchRequest) { request in
-            PlayerView(scene: request.scene, initialStartTime: request.startAt)
+            PlaybackDetailView(scene: request.scene, initialStartTime: request.startAt)
                 .environmentObject(settings)
         }
     }

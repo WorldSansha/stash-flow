@@ -252,7 +252,7 @@ private struct ReelFeed: View {
             Button("好", role: .cancel) {}
         }
         .fullScreenCover(item: $launchRequest) { request in
-            PlayerView(
+            PlaybackDetailView(
                 scene: request.scene, initialStartTime: request.startAt,
                 initialMode: request.preferredMode, playlist: request.playlist
             )

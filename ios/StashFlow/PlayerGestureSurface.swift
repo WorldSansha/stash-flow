@@ -128,13 +128,19 @@ struct PlayerGestureTrack: UIViewRepresentable {
 
     final class Track: UIControl {
         var handlers: PlayerGestureTrack?
+        private var touchDownX: CGFloat = 0
+        private var dragging = false
 
         private func time(_ touch: UITouch) -> Double {
-            PlayerGestureMath.scrub(x: touch.location(in: self).x, width: bounds.width,
-                                    duration: handlers?.duration ?? 0)
+            let x = touch.location(in: self).x
+            if abs(x - touchDownX) > 3 { dragging = true }
+            return PlayerGestureMath.scrub(x: dragging ? x : touchDownX, width: bounds.width,
+                                           duration: handlers?.duration ?? 0)
         }
 
         override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+            touchDownX = touch.location(in: self).x
+            dragging = false
             handlers?.changed(time(touch))
             return true
         }

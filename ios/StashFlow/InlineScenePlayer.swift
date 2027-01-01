@@ -1,188 +1,222 @@
-import AVKit
+import AVFoundation
 import SwiftUI
 
-struct InlineScenePlayer: View {
+struct InlinePlayerControls: View {
     @EnvironmentObject private var settings: AppSettings
-    @Environment(\.scenePhase) private var phase
-    @Environment(\.stashMediaAllowed) private var mediaAllowed
-    @StateObject private var sprites = SpritePreviewManager()
     @ObservedObject var player: PlayerViewModel
     let scene: StashScene
+    let rate: Float
     let expand: () -> Void
     let close: () -> Void
-    let capture: (Double) -> Void
+    let capture: ((Double) -> Void)?
+
     @State private var scrub: Double?
     @State private var showBar = true
     @State private var isMuted = false
     @State private var autoHideTask: Task<Void, Never>?
 
     var body: some View {
-        VStack(spacing: 8) {
-            Color.black.aspectRatio(16 / 9, contentMode: .fit)
-                .overlay {
-                    VideoSurfaceView(player: player.player, videoGravity: .resizeAspect, allowsPiP: false)
-                        .allowsHitTesting(false)
-                }
-                .overlay {
-                    Color.clear.contentShape(Rectangle()).onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            showBar.toggle()
-                        }
-                        if showBar { scheduleAutoHide() } else { autoHideTask?.cancel() }
-                    }
-                }
-                .overlay {
-                    if let error = player.errorMessage {
-                        Text(error).font(.caption).padding()
-                    } else if !player.waitingForPlay && (player.isBuffering || !player.hasStartedPlaying) {
-                        ProgressView()
-                    }
-                }
-                .overlay(alignment: .topTrailing) {
-                    if showBar || player.errorMessage != nil {
-                        Button(action: close) {
-                            Image(systemName: "xmark").font(.subheadline.bold())
-                                .frame(width: 34, height: 34).background(.ultraThinMaterial, in: Circle())
-                        }
-                        .padding(10)
-                        .accessibilityLabel("关闭内嵌播放器")
-                    }
-                }
-                .overlay(alignment: .bottom) {
-                    if showBar { controls }
-                }
-                .foregroundColor(SFTheme.ink)
-                .buttonStyle(.plain)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(SFTheme.border))
-            if sprites.isReady {
-                timeline
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture {
+                withAnimation(.easeInOut(duration: 0.18)) { showBar.toggle() }
+                scheduleAutoHide()
             }
-        }
-        .onAppear {
-            isMuted = player.player.isMuted
-            sprites.load(vttURL: settings.resolveStashMediaURL(scene.paths.vtt),
-                         spriteURL: settings.resolveStashMediaURL(scene.paths.sprite),
-                         apiKey: settings.stashAPIKey)
-            scheduleAutoHide()
-        }
-        .onDisappear {
-            autoHideTask?.cancel()
-            sprites.cancel()
-        }
-        .onChange(of: phase == .active && mediaAllowed) { allowed in
-            player.updateAccess(allowed: allowed, background: phase == .background)
-            if !allowed {
+            .overlay {
+                Group {
+                    if let error = player.errorMessage {
+                        Text(error).font(.caption).lineLimit(3).multilineTextAlignment(.center)
+                            .padding(8).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+                            .padding(.horizontal, 12)
+                    } else if !player.waitingForPlay && (player.isBuffering || player.isStartingGateway || !player.hasStartedPlaying) {
+                        ProgressView().tint(.white)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+            .overlay(alignment: .top) {
+                if showBar || player.errorMessage != nil { topBar }
+            }
+            .overlay(alignment: .bottom) {
+                if showBar { transport }
+            }
+            .foregroundColor(SFTheme.ink)
+            .buttonStyle(.plain)
+            .onAppear {
+                isMuted = player.player.isMuted
+                scheduleAutoHide()
+            }
+            .onDisappear {
                 autoHideTask?.cancel()
-                showBar = true
                 scrub = nil
             }
-        }
-        .onChange(of: player.isPlaying) { playing in
-            if playing { scheduleAutoHide() } else { showBar = true }
-        }
-        .onChange(of: player.didReachEndTick) { _ in
-            autoHideTask?.cancel()
-            showBar = true
-        }
+            .onChange(of: scene.id) { _ in
+                scrub = nil
+                showBar = true
+                scheduleAutoHide()
+            }
+            .onChange(of: player.isPlaying) { playing in
+                if !playing { showBar = true }
+                scheduleAutoHide()
+            }
+            .onChange(of: player.didReachEndTick) { _ in
+                autoHideTask?.cancel()
+                showBar = true
+            }
     }
 
     private func scheduleAutoHide() {
         autoHideTask?.cancel()
+        guard showBar, player.isPlaying, scrub == nil else { return }
         autoHideTask = Task {
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard !Task.isCancelled, scrub == nil, player.isPlaying else { return }
-            withAnimation(.easeInOut(duration: 0.2)) {
-                showBar = false
-            }
+            withAnimation(.easeInOut(duration: 0.2)) { showBar = false }
         }
     }
 
-    private var controls: some View {
-        HStack(spacing: 8) {
+    private var topBar: some View {
+        HStack(spacing: 2) {
             Button {
-                player.togglePlayPause(scene: scene, settings: settings)
-                scheduleAutoHide()
-            } label: {
-                Image(systemName: player.showsPause ? "pause.fill" : "play.fill")
-                    .frame(width: 32, height: 40)
-            }
-            .accessibilityLabel(player.showsPause ? "暂停" : "播放")
-            Text(formatTime(scrub ?? player.currentTime)).font(.caption.monospacedDigit())
-            Slider(value: Binding(get: { scrub ?? player.currentTime }, set: { scrub = $0 }),
-                   in: 0...max(1, player.totalDuration), onEditingChanged: { dragging in
-                if dragging {
-                    autoHideTask?.cancel()
-                } else if let position = scrub {
-                    player.seek(to: position, scene: scene, settings: settings)
-                    scrub = nil
-                    scheduleAutoHide()
-                }
-            }).tint(SFTheme.accent)
-            Button {
-                isMuted.toggle()
-                player.player.isMuted = isMuted
+                player.player.isMuted.toggle()
+                isMuted = player.player.isMuted
                 scheduleAutoHide()
             } label: {
                 Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .frame(width: 32, height: 40)
+                    .sfGlassCircle(size: 36)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel(isMuted ? "取消静音" : "静音")
-            Button {
-                player.pauseForInterruption()
-                capture(player.currentTime)
-            } label: {
-                Image(systemName: "camera").frame(width: 34, height: 40)
+            if let capture {
+                Button {
+                    player.pauseForInterruption()
+                    capture(player.currentTime)
+                } label: {
+                    Image(systemName: "camera")
+                        .sfGlassCircle(size: 36)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .disabled(!player.hasStartedPlaying || player.isStartingGateway)
+                .accessibilityLabel("将当前画面设为封面")
             }
-            .disabled(!player.hasStartedPlaying)
-            .accessibilityLabel("将当前画面设为封面")
+            Spacer()
+            Button(action: close) {
+                Image(systemName: "xmark")
+                    .sfGlassCircle(size: 36)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("关闭内嵌播放器")
+        }
+        .font(.subheadline.bold())
+        .padding(6)
+    }
+
+    private var transport: some View {
+        let position = scrub ?? player.currentTime
+        return HStack(spacing: 4) {
+            Button {
+                player.togglePlayPause(rate: player.mode == .original ? rate : 1, scene: scene, settings: settings)
+                scheduleAutoHide()
+            } label: {
+                Image(systemName: player.showsPause ? "pause.fill" : "play.fill")
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel(player.showsPause ? "暂停" : "播放")
+
+            // Neither a wider timestamp nor an optional capture button may shift the track.
+            Text(formatTime(position))
+                .font(.caption.monospacedDigit())
+                .lineLimit(1).minimumScaleFactor(0.65)
+                .frame(width: 60, alignment: .leading)
+                .accessibilityIdentifier("player.elapsed")
+
+            InteractiveProgressBar(
+                currentTime: position,
+                totalDuration: max(1, player.totalDuration),
+                isDragging: scrub != nil,
+                accentColor: settings.accentColor,
+                loopStartA: nil, loopEndB: nil,
+                markers: scene.sceneMarkers ?? [],
+                seekStep: 10,
+                onScrubChanged: { time in
+                    guard player.canInteract else { return }
+                    if scrub == nil { autoHideTask?.cancel() }
+                    scrub = time
+                },
+                onScrubEnded: { time in
+                    if player.canInteract {
+                        player.seek(to: time, scene: scene, settings: settings)
+                    }
+                    scrub = nil
+                    scheduleAutoHide()
+                },
+                onScrubCancelled: {
+                    scrub = nil
+                    scheduleAutoHide()
+                }
+            )
+            .id(scene.id)
+            .transaction { $0.disablesAnimations = true }
+            .frame(height: 44)
+            .disabled(!player.hasStartedPlaying || player.isStartingGateway || player.totalDuration <= 0)
+
             Button(action: expand) {
-                Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 34, height: 40)
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("全屏播放")
             .disabled(!player.hasStartedPlaying)
         }
         .font(.body.weight(.semibold))
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 6)
         .sfGlassCapsule()
-        .padding(10)
+        .padding(8)
     }
+}
 
-    private var timeline: some View {
+struct InlinePlayerTimeline: View {
+    @EnvironmentObject private var settings: AppSettings
+    @ObservedObject var player: PlayerViewModel
+    let scene: StashScene
+    @ObservedObject var sprites: SpritePreviewManager
+
+    var body: some View {
         let times = sprites.sampleTimes(duration: player.totalDuration)
-        let position = scrub ?? player.currentTime
-        let active = times.lastIndex { $0 <= position }
+        let active = times.lastIndex { $0 <= player.currentTime }
         let showTenths = (times.last ?? 0) < 10
-        return ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 4) {
-                ForEach(times.indices, id: \.self) { i in
-                    let time = times[i]
-                    if let image = sprites.thumbnail(at: time) {
-                        Button {
-                            player.seek(to: time, scene: scene, settings: settings)
-                            showBar = true
-                        } label: {
-                            Color.black.frame(width: 104, height: 58)
-                                .overlay {
-                                    Image(uiImage: image).resizable().scaledToFill()
-                                }
-                                .overlay(alignment: .bottomTrailing) {
-                                    Text(showTenths ? String(format: "%.1fs", time) : formatTime(time))
-                                        .font(.caption2.monospacedDigit())
-                                        .padding(3).background(.black.opacity(0.7)).cornerRadius(4).padding(4)
-                                }
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                                .overlay {
-                                    if active == i {
-                                        RoundedRectangle(cornerRadius: 6).strokeBorder(SFTheme.accent, lineWidth: 2)
+        if !times.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 4) {
+                    ForEach(times.indices, id: \.self) { i in
+                        let time = times[i]
+                        if let image = sprites.thumbnail(at: time) {
+                            let label = showTenths ? String(format: "%.1fs", time) : formatTime(time)
+                            Button {
+                                player.seek(to: time, scene: scene, settings: settings)
+                            } label: {
+                                Color.black.frame(width: 104, height: 58)
+                                    .overlay {
+                                        Image(uiImage: image).resizable().scaledToFill()
                                     }
-                                }
+                                    .overlay(alignment: .bottomTrailing) {
+                                        Text(label).font(.caption2.monospacedDigit())
+                                            .padding(3).background(.black.opacity(0.7)).cornerRadius(4).padding(4)
+                                    }
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    .overlay {
+                                        if active == i {
+                                            RoundedRectangle(cornerRadius: 6).strokeBorder(SFTheme.accent, lineWidth: 2)
+                                        }
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("跳转到 \(label)")
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
+            .frame(height: 58)
+            .id(scene.id)
         }
-        .frame(height: 58)
     }
 }

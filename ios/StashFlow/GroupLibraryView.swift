@@ -213,7 +213,7 @@ struct GroupDetailView: View {
         }
         .refreshable { await reload() }
         .fullScreenCover(item: $playback) { request in
-            PlayerView(
+            PlaybackDetailView(
                 scene: request.scene, initialStartTime: request.startAt,
                 playlist: request.playlist, autoPlayNext: true
             )

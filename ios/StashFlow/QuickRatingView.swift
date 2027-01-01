@@ -59,7 +59,7 @@ struct QuickRatingView: View {
             if needsBatch { await loadBatch() }
         }
         .fullScreenCover(item: $launch) { scene in
-            PlayerView(scene: scene, initialStartTime: scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0)
+            PlaybackDetailView(scene: scene, initialStartTime: scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0)
         }
         .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
             if let scene = note.object as? StashScene, let i = batch?.firstIndex(where: { $0.id == scene.id }) {

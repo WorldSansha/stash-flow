@@ -123,7 +123,7 @@ struct WatchlistView: View {
             if let scene = note.object as? StashScene, scenes[scene.id] != nil { scenes[scene.id] = scene }
         }
         .fullScreenCover(item: $launch) { request in
-            PlayerView(scene: request.scene, initialStartTime: request.startAt, playlist: request.playlist, autoPlayNext: true)
+            PlaybackDetailView(scene: request.scene, initialStartTime: request.startAt, playlist: request.playlist, autoPlayNext: true)
         }
     }
 

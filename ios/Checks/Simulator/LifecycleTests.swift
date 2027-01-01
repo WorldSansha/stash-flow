@@ -19,6 +19,7 @@ final class LifecycleTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Seeked"].waitForExistence(timeout: 4))
         center.doubleTap()
         XCTAssertTrue(app.staticTexts["Waiting for tap"].waitForExistence(timeout: 4))
+        assertPausedSeeks()
         center.doubleTap()
         XCTAssertTrue(app.staticTexts["Running"].waitForExistence(timeout: 5))
         XCUIDevice.shared.press(.home)
@@ -30,6 +31,100 @@ final class LifecycleTests: XCTestCase {
         center.doubleTap()
         XCTAssertTrue(app.staticTexts["Running"].waitForExistence(timeout: 8), app.staticTexts["probe-state"].label)
         XCTAssertTrue(app.staticTexts["Seeked"].waitForExistence(timeout: 4))
+    }
+
+    private func assertPausedSeeks() {
+        let progress = app.descendants(matching: .any)["player.progress"]
+        let elapsed = app.staticTexts["player.elapsed"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        // The fixture lasts about 60 seconds. Allow a second for frame and tap rounding.
+        let targets: [(CGFloat, Int)] = [(0.70, 42), (0.30, 18), (0.60, 36)]
+        for (fraction, target) in targets {
+            progress.coordinate(withNormalizedOffset: CGVector(dx: fraction, dy: 0.5)).tap()
+            let times = ((target - 1)...(target + 1)).map { String(format: "0:%02d", $0) }
+            let reached = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label IN %@", times as NSArray),
+                                                    object: elapsed)
+            wait(for: [reached], timeout: 4)
+            XCTAssertTrue(app.staticTexts["Waiting for tap"].exists)
+        }
+
+        // Let delayed periodic updates arrive, then check the whole path, not just the final label.
+        Thread.sleep(forTimeInterval: 0.6)
+        let trace = app.staticTexts["probe-paused-seeks"].label
+        let jumps = trace.split(separator: ",").compactMap { Int($0) }
+        XCTAssertEqual(jumps.count, targets.count, "Expected one jump per tap, observed \(trace)")
+        for (jump, target) in zip(jumps, targets) {
+            XCTAssertLessThanOrEqual(abs(jump - target.1), 1, "Unexpected seek sequence \(trace)")
+        }
+        XCTAssertTrue(["0:35", "0:36", "0:37"].contains(elapsed.label))
+    }
+
+    func testPlayFromHomeCollapseAndExpand() {
+        app.launch()
+        let home = app.buttons["Play from home"]
+        XCTAssertTrue(home.waitForExistence(timeout: 15))
+        home.tap()
+
+        let elapsed = app.staticTexts["player.elapsed"]
+        let collapse = app.buttons["缩回视频详情"]
+        let close = app.buttons["关闭播放"]
+        let play = app.buttons["播放"]
+        let expand = app.buttons["全屏播放"]
+        let back = app.buttons["返回来源"]
+        XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 10))
+        // Wait for actual progress. The pause button is also visible during loading.
+        let started = NSPredicate(format: "label MATCHES %@", "0:0[1-9]")
+        wait(for: [XCTNSPredicateExpectation(predicate: started, object: elapsed)], timeout: 8)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.32)).doubleTap()
+        let advanced = NSPredicate(format: "label MATCHES %@", "0:[1-5][0-9]")
+        wait(for: [XCTNSPredicateExpectation(predicate: advanced, object: elapsed)], timeout: 4)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32)).doubleTap()
+        XCTAssertTrue(play.waitForExistence(timeout: 4))
+        XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+        XCTAssertTrue(close.exists)
+        let pausedTime = elapsed.label
+        XCTAssertTrue(advanced.evaluate(with: elapsed), "Position after pause \(pausedTime)")
+        collapse.tap()
+
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Fixture"].exists)
+        XCTAssertTrue(play.isHittable && play.isEnabled)
+        XCTAssertEqual(elapsed.label, pausedTime)
+        expand.tap()
+
+        XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+        XCTAssertTrue(close.exists)
+        XCTAssertTrue(play.isHittable && play.isEnabled)
+        XCTAssertFalse(app.buttons["暂停"].exists)
+        XCTAssertEqual(elapsed.label, pausedTime)
+        collapse.tap()
+
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertTrue(expand.exists)
+        XCTAssertEqual(elapsed.label, pausedTime)
+        back.tap()
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Local player"].exists)
+    }
+
+    func testPlayButtonStaysAtCenter() {
+        for slot in 0...2 {
+            app.launchEnvironment["QUEUE_SLOT"] = String(slot)
+            app.launch()
+            XCTAssertTrue(app.buttons["Local player"].waitForExistence(timeout: 15))
+            app.buttons["Local player"].tap()
+            XCTAssertTrue(app.staticTexts["Running"].waitForExistence(timeout: 10))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32)).doubleTap()
+            XCTAssertTrue(app.staticTexts["Waiting for tap"].waitForExistence(timeout: 5))
+            let play = app.buttons["播放"]
+            XCTAssertTrue(play.waitForExistence(timeout: 4))
+            XCTAssertEqual(app.buttons["上一部"].exists, slot > 0)
+            XCTAssertEqual(app.buttons["下一部"].exists, slot < 2)
+            let frame = play.frame
+            XCTAssertEqual(frame.midX, app.frame.midX, accuracy: 1, "slot \(slot): \(frame) vs \(app.frame)")
+            XCTAssertEqual(frame.midY, app.frame.midY, accuracy: 1, "slot \(slot): \(frame) vs \(app.frame)")
+            app.terminate()
+        }
     }
 
     func testBackgroundTransferAndReopen() {
