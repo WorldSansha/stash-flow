@@ -205,7 +205,7 @@ private struct ImageFeedPhoto: View {
             Button(action: open) {
                 ZStack {
                     if let url {
-                        BoundedAsyncImage(url: url, apiKey: settings.stashAPIKey, aspectRatio: ratio, contentMode: .fit) {
+                        BoundedAsyncImage(url: url, apiKey: settings.stashAPIKey, aspectRatio: ratio, contentMode: .fit, original: true) {
                             ProgressView()
                         }
                     } else if !failed && !item.isVideo {

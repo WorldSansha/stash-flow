@@ -16,6 +16,7 @@ targets:
       - path: ../../StashFlow
         excludes: [StashFlowApp.swift, Info.plist]
       - path: Fixture.swift
+      - path: GridProbe.swift
       - path: clip.mp4
         buildPhase: resources
     settings:
@@ -25,7 +26,7 @@ targets:
   LifecycleTests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [LifecycleTests.swift]
+    sources: [LifecycleTests.swift, GridTests.swift]
     dependencies:
       - target: LifecycleProbe
     settings:

@@ -115,7 +115,13 @@ private struct StatsPayload: Decodable {
 }
 
 final class StashAPI {
-    private let session: URLSession
+    // Views are recreated while scrolling. Share the connection pool, never request headers.
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 30
+        return URLSession(configuration: config)
+    }()
 
     static let sceneFields = """
       id
@@ -178,13 +184,6 @@ final class StashAPI {
       }
     """
 
-    init() {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 30
-        self.session = URLSession(configuration: config)
-    }
-
     func execute<T: Decodable>(
         baseURL: String,
         apiKey: String,
@@ -210,7 +209,7 @@ final class StashAPI {
         }
         req.httpBody = bodyData
 
-        let (data, response) = try await session.data(for: req)
+        let (data, response) = try await Self.session.data(for: req)
         guard let http = response as? HTTPURLResponse else {
             throw StashAPIError.emptyData
         }

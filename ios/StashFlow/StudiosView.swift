@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct StudiosView: View {
+    @Environment(\.stashDestinationActive) private var destinationActive
     @EnvironmentObject private var settings: AppSettings
 
     @State private var studios: [StashStudio] = []
@@ -58,7 +59,8 @@ struct StudiosView: View {
             } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 16) {
-                        ForEach(studios) { studio in
+                        ForEach(GridEntries(items: studios, lookahead: 8)) { entry in
+                            let studio = entry.item
                             NavigationLink {
                                 StudioDetailView(studio: studio) { updated in
                                     if let idx = studios.firstIndex(where: { $0.id == updated.id }) {
@@ -69,12 +71,14 @@ struct StudiosView: View {
                                 StudioCardView(
                                     studio: studio,
                                     imageURL: settings.resolveStashMediaURL(studio.imagePath),
+                                    prefetchURL: settings.resolveStashMediaURL(entry.ahead?.imagePath),
                                     apiKey: settings.stashAPIKey
                                 )
                             }
                             .buttonStyle(.plain)
                             .onAppear {
-                                if studio.id == studios.last?.id {
+                                if entry.ahead == nil, destinationActive, failedPage == nil,
+                                   !isLoading, !isLoadingMore, studios.count < totalCount {
                                     let page = currentPage + 1
                                     Task { await reload(page: page) }
                                 }
@@ -144,8 +148,8 @@ struct StudiosView: View {
                 }
             }
         }
-        .task(id: request) {
-            guard loaded != request else { return }
+        .task(id: destinationActive ? request : nil) {
+            guard destinationActive, loaded != request else { return }
             await reload(debounce: !searchText.isEmpty && loaded?.search != searchText)
         }
     }
@@ -195,7 +199,8 @@ struct StudiosView: View {
             currentPage = page
         } catch {
             guard !Task.isCancelled, requestID == id, request == snapshot else { return }
-            if page == 1, loaded != snapshot {
+            if page == 1, loaded?.library != snapshot.library || loaded?.search != snapshot.search ||
+                loaded?.sort != snapshot.sort || loaded?.descending != snapshot.descending || loaded?.favorites != snapshot.favorites {
                 studios = []
                 totalCount = 0
                 loaded = nil
@@ -209,6 +214,7 @@ struct StudiosView: View {
 private struct StudioCardView: View {
     let studio: StashStudio
     let imageURL: URL?
+    let prefetchURL: URL?
     let apiKey: String
 
     var body: some View {
@@ -216,7 +222,7 @@ private struct StudioCardView: View {
             SFTheme.surfaceElevated
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .overlay {
-                    CachedAsyncImage(url: imageURL, apiKey: apiKey, contentMode: .fit) {
+                    CachedAsyncImage(url: imageURL, apiKey: apiKey, contentMode: .fit, prefetchURL: prefetchURL) {
                         Image(systemName: "building.2.fill")
                             .font(.title)
                             .foregroundColor(.secondary.opacity(0.6))

@@ -115,10 +115,12 @@ struct MarkersView: View {
         let revision: Int
     }
 
+    @Environment(\.stashDestinationActive) private var destinationActive
     @EnvironmentObject private var settings: AppSettings
     @State private var tags: [StashNamedEntity] = []
     @State private var tagID: String?
     @State private var tagLoadFailed = false
+    @State private var tagsRevision: Int?
     @State private var markers: [SceneHighlight] = []
     @State private var page = 0
     @State private var total = 0
@@ -174,11 +176,13 @@ struct MarkersView: View {
             }
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 18) {
-                    ForEach(markers) { highlight in
-                        card(highlight)
+                    ForEach(GridEntries(items: markers, lookahead: 6)) { entry in
+                        let highlight = entry.item
+                        card(highlight, ahead: entry.ahead)
                             .onAppear {
-                                if highlight.id == markers.last?.id, markers.count < total, failure == nil {
-                                    Task { await load(page: page + 1) }
+                                if entry.ahead == nil, destinationActive, !isLoading, markers.count < total, failure == nil {
+                                    let next = page + 1
+                                    Task { await load(page: next) }
                                 }
                             }
                     }
@@ -217,13 +221,17 @@ struct MarkersView: View {
         }
         .background(SFTheme.canvas)
         .navigationTitle(search.isEmpty ? "场景标记 (\(total))" : "标记 · \(search) (\(total))")
-        .task(id: settings.mediaRevision) { await loadTags() }
-        .task(id: request) {
-            guard loadedRequest != request else { return }
-            loadedRequest = nil
-            markers.removeAll()
-            total = 0
-            page = 0
+        .task(id: destinationActive ? settings.mediaRevision : nil) {
+            if destinationActive, tagsRevision != settings.mediaRevision { await loadTags() }
+        }
+        .task(id: destinationActive ? request : nil) {
+            guard destinationActive, loadedRequest != request else { return }
+            if loadedRequest?.tagID != tagID {
+                loadedRequest = nil
+                markers.removeAll()
+                total = 0
+                page = 0
+            }
             await load(page: 1)
         }
         .fullScreenCover(item: $launchRequest) { request in
@@ -246,7 +254,7 @@ struct MarkersView: View {
         .buttonStyle(.plain)
     }
 
-    private func card(_ highlight: SceneHighlight) -> some View {
+    private func card(_ highlight: SceneHighlight, ahead: SceneHighlight?) -> some View {
         let marker = highlight.marker
         return VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -256,7 +264,8 @@ struct MarkersView: View {
                     BoundedAsyncImage(
                         url: settings.resolveStashMediaURL(marker.screenshot)
                             ?? settings.resolveStashMediaURL(highlight.scene.paths.screenshot),
-                        apiKey: settings.stashAPIKey, aspectRatio: 16 / 9
+                        apiKey: settings.stashAPIKey, aspectRatio: 16 / 9,
+                        prefetchURL: settings.resolveStashMediaURL(ahead?.marker.screenshot ?? ahead?.scene.paths.screenshot)
                     ) {
                         Image(systemName: "bookmark.fill").foregroundColor(SFTheme.muted)
                     }
@@ -318,6 +327,7 @@ struct MarkersView: View {
             let result = try await api.fetchMarkerTags(baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey)
             guard !Task.isCancelled else { return }
             tags = result
+            tagsRevision = settings.mediaRevision
             tagLoadFailed = false
         } catch {
             if !Task.isCancelled { tagLoadFailed = true }
@@ -325,7 +335,7 @@ struct MarkersView: View {
     }
 
     private func load(page requestedPage: Int) async {
-        guard requestedPage == 1 || (!isLoading && loadedRequest == request) else { return }
+        guard requestedPage == 1 || (!isLoading && loadedRequest == request && requestedPage == page + 1 && markers.count < total) else { return }
         let requested = request
         let ticket = UUID()
         loadID = ticket

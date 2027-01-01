@@ -4,6 +4,7 @@ import SwiftUI
 struct HomeView: View {
     var onNavigate: ((SidebarDestination) -> Void)? = nil
 
+    @Environment(\.stashDestinationActive) private var destinationActive
     @EnvironmentObject private var settings: AppSettings
     @AppStorage("homeLayout") private var layoutData = Data()
     @State private var showLayout = false
@@ -40,7 +41,7 @@ struct HomeView: View {
     var body: some View {
         let sections = visible.filter(hasContent)
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
+            LazyVStack(alignment: .leading, spacing: 26) {
                 if let errorMessage {
                     VStack(spacing: 12) {
                         Label(sections.isEmpty ? "首页加载失败" : "部分栏目加载失败", systemImage: "wifi.exclamationmark")
@@ -90,8 +91,8 @@ struct HomeView: View {
             }
         }
         .sheet(isPresented: $showLayout) { HomeLayoutEditor(data: $layoutData) }
-        .task(id: request) {
-            if loaded != request { await loadDashboard() }
+        .task(id: destinationActive ? request : nil) {
+            if destinationActive, loaded != request { await loadDashboard() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { notification in
             guard let scene = notification.object as? StashScene else { return }

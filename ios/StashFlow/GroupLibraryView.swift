@@ -16,6 +16,7 @@ struct GroupsView: View {
 }
 
 private struct GroupCatalog: View {
+    @Environment(\.stashDestinationActive) private var destinationActive
     @EnvironmentObject private var settings: AppSettings
     let query: String
     @State private var groups: [StashGroup] = []
@@ -29,11 +30,13 @@ private struct GroupCatalog: View {
         let width = settings.cardDensity.sceneMinWidth * 0.62
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: width), spacing: 14)], spacing: 18) {
-                ForEach(groups) { group in
-                    GroupCard(group: group)
-                        .task {
-                            if group.id == groups.last?.id, groups.count < totalCount, error == nil {
-                                await load(page + 1)
+                ForEach(GridEntries(items: groups, lookahead: 8)) { entry in
+                    let group = entry.item
+                    GroupCard(group: group, ahead: entry.ahead)
+                        .onAppear {
+                            if entry.ahead == nil, destinationActive, !loading, groups.count < totalCount, error == nil {
+                                let next = page + 1
+                                Task { await load(next) }
                             }
                         }
                 }
@@ -68,7 +71,7 @@ private struct GroupCatalog: View {
 
     @MainActor
     private func load(_ number: Int) async {
-        guard !loading else { return }
+        guard !loading, number == 1 || number == page + 1 else { return }
         loading = true
         defer { loading = false }
         error = nil
@@ -91,11 +94,13 @@ private struct GroupCatalog: View {
 private struct GroupCover: View {
     @EnvironmentObject private var settings: AppSettings
     let group: StashGroup
+    var ahead: StashGroup? = nil
 
     var body: some View {
         BoundedAsyncImage(
             url: settings.resolveStashMediaURL(group.frontImagePath ?? group.backImagePath),
-            apiKey: settings.stashAPIKey, aspectRatio: 2 / 3, alignment: .top
+            apiKey: settings.stashAPIKey, aspectRatio: 2 / 3, alignment: .top,
+            prefetchURL: settings.resolveStashMediaURL(ahead?.frontImagePath ?? ahead?.backImagePath)
         ) {
             Image(systemName: "film.stack")
                 .font(.largeTitle)
@@ -120,13 +125,14 @@ private struct GroupCover: View {
 
 private struct GroupCard: View {
     let group: StashGroup
+    var ahead: StashGroup? = nil
 
     var body: some View {
         NavigationLink {
             GroupDetailView(group: group)
         } label: {
             VStack(alignment: .leading, spacing: 0) {
-                GroupCover(group: group)
+                GroupCover(group: group, ahead: ahead)
                     .overlay(alignment: .bottomTrailing) {
                         HStack(spacing: 6) {
                             if group.subGroupCount > 0 {
@@ -156,6 +162,8 @@ private struct GroupCard: View {
 }
 
 struct GroupDetailView: View {
+    @Environment(\.stashDestinationActive) private var destinationActive
+    @State private var loadedRevision: Int?
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.horizontalSizeClass) private var sizeClass
     let group: StashGroup
@@ -190,8 +198,8 @@ struct GroupDetailView: View {
                     }
                     if !contents.scenes.isEmpty {
                         Text("视频 (\(contents.scenes.count))").font(.headline)
-                        ForEach(Array(contents.scenes.enumerated()), id: \.element.id) { index, scene in
-                            sceneRow(index: index, scene: scene)
+                        ForEach(GridEntries(items: contents.scenes, lookahead: 4)) { entry in
+                            sceneRow(index: entry.index, scene: entry.item, ahead: entry.ahead)
                         }
                     } else if contents.subGroups.isEmpty {
                         Text("此合集暂无视频").foregroundColor(SFTheme.muted)
@@ -205,7 +213,9 @@ struct GroupDetailView: View {
         .background(SFTheme.canvas)
         .navigationTitle("合集详情")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: settings.mediaRevision) { await reload() }
+        .task(id: destinationActive ? settings.mediaRevision : nil) {
+            if destinationActive, loadedRevision != settings.mediaRevision { await reload() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
             if let scene = note.object as? StashScene, let index = contents?.scenes.firstIndex(where: { $0.id == scene.id }) {
                 contents?.scenes[index] = scene
@@ -267,11 +277,12 @@ struct GroupDetailView: View {
         }
     }
 
-    private func sceneRow(index: Int, scene: StashScene) -> some View {
+    private func sceneRow(index: Int, scene: StashScene, ahead: StashScene?) -> some View {
         let label = HStack(spacing: 12) {
             BoundedAsyncImage(
                 url: settings.resolveStashMediaURL(scene.paths.screenshot),
-                apiKey: settings.stashAPIKey, aspectRatio: 16 / 9
+                apiKey: settings.stashAPIKey, aspectRatio: 16 / 9,
+                prefetchURL: settings.resolveStashMediaURL(ahead?.paths.screenshot)
             ) {
                 Image(systemName: "film").foregroundColor(SFTheme.muted)
             }
@@ -330,7 +341,10 @@ struct GroupDetailView: View {
             let result = try await api.fetchGroup(
                 baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey, id: group.id
             )
-            if !Task.isCancelled { contents = result }
+            if !Task.isCancelled {
+                contents = result
+                loadedRevision = settings.mediaRevision
+            }
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }

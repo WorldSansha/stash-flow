@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct GlobalSearchView: View {
+    @Environment(\.stashDestinationActive) private var destinationActive
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.stashMediaAllowed) private var mediaAllowed
 
@@ -219,11 +220,11 @@ struct GlobalSearchView: View {
             searchTask?.cancel()
         }
         .onChange(of: settings.mediaRevision) { _ in
-            if isVisible { search() }
+            if isVisible, destinationActive, mediaAllowed { search() }
         }
-        .onChange(of: mediaAllowed) { allowed in
+        .onChange(of: destinationActive && mediaAllowed) { allowed in
             if !allowed { searchTask?.cancel() }
-            else if isSearching { search() }
+            else if isVisible, isSearching || searchedRevision != settings.mediaRevision { search() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
             if let scene = note.object as? StashScene, let index = scenes.firstIndex(where: { $0.id == scene.id }) {
@@ -381,7 +382,7 @@ struct GlobalSearchView: View {
             markers = nil
             return
         }
-        guard isVisible, mediaAllowed else { return }
+        guard isVisible, destinationActive, mediaAllowed else { return }
         searchTask = Task {
             if debounce { try? await Task.sleep(nanoseconds: 350_000_000) }
             guard !Task.isCancelled else { return }

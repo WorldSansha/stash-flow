@@ -333,7 +333,7 @@ private struct ImageSpread: View {
                     let alignment: Alignment = items.count == 1 ? .center : (item.id == items.first?.id ? .trailing : .leading)
                     BoundedAsyncImage(
                         url: settings.resolveStashMediaURL(item.fullSize), apiKey: settings.stashAPIKey,
-                        aspectRatio: ratio, contentMode: .fit
+                        aspectRatio: ratio, contentMode: .fit, original: true
                     ) {
                         if item.isVideo {
                             Image(systemName: "film").foregroundColor(SFTheme.muted)

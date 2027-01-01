@@ -18,9 +18,15 @@ struct LifecycleProbe: App {
 
     var body: some Scene {
         WindowGroup {
-            PrivacyGate { ProbeRoot() }
-                .environmentObject(settings)
-                .environmentObject(downloads)
+            PrivacyGate {
+                if CommandLine.arguments.contains("--image-grid") {
+                    GridProbe()
+                } else {
+                    ProbeRoot()
+                }
+            }
+            .environmentObject(settings)
+            .environmentObject(downloads)
         }
     }
 }

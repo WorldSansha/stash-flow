@@ -9,6 +9,7 @@ struct LibraryView: View {
     let isRootTab: Bool
     let header: AnyView?
 
+    @Environment(\.stashDestinationActive) private var destinationActive
     @EnvironmentObject private var settings: AppSettings
 
     @State private var scenes: [StashScene] = []
@@ -113,10 +114,11 @@ struct LibraryView: View {
                             .padding(.vertical, 48)
                         } else {
                             LazyVGrid(columns: columns, spacing: 18) {
-                                ForEach(scenes) { scene in
-                                    sceneItemView(for: scene)
+                                ForEach(GridEntries(items: scenes, lookahead: 6)) { entry in
+                                    sceneItemView(for: entry.item, ahead: entry.ahead)
                                         .onAppear {
-                                            if scene.id == scenes.last?.id, pageError == nil {
+                                            if entry.ahead == nil, destinationActive, pageError == nil,
+                                               errorMessage == nil, !isLoadingMore, scenes.count < totalCount {
                                                 Task { await loadMoreIfNeeded() }
                                             }
                                         }
@@ -162,8 +164,8 @@ struct LibraryView: View {
                 matchingTags = result.tags
             }
         }
-        .task(id: currentRequest) {
-            if loadedRequest != currentRequest { await reload() }
+        .task(id: destinationActive ? currentRequest : nil) {
+            if destinationActive, loadedRequest != currentRequest { await reload() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
             guard let scene = note.object as? StashScene else { return }
@@ -249,11 +251,12 @@ struct LibraryView: View {
     }
 
     @ViewBuilder
-    private func sceneItemView(for scene: StashScene) -> some View {
+    private func sceneItemView(for scene: StashScene, ahead: StashScene?) -> some View {
         SceneCardView(
             scene: scene,
             thumbnailURL: settings.resolveStashMediaURL(scene.paths.screenshot),
             apiKey: settings.stashAPIKey,
+            prefetchURL: settings.resolveStashMediaURL(ahead?.paths.screenshot),
             onQuickPlay: {
                 launchScene(scene, mode: nil)
             }
@@ -376,7 +379,12 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var paginationFooter: some View {
-        if !isLoading, scenes.count < totalCount {
+        if !isLoading, let errorMessage, !scenes.isEmpty {
+            VStack(spacing: 8) {
+                Text(errorMessage).font(.caption).foregroundColor(SFTheme.muted)
+                Button("重试") { Task { await reload() } }.buttonStyle(.bordered)
+            }.padding(16)
+        } else if !isLoading, scenes.count < totalCount {
             VStack(spacing: 8) {
                 if isLoadingMore {
                     ProgressView()
@@ -569,9 +577,12 @@ struct LibraryView: View {
             totalCount = result.count
         } catch {
             guard !Task.isCancelled, ticket == requestID, request == currentRequest else { return }
-            loadedRequest = nil
-            scenes = []
-            totalCount = 0
+            if loadedRequest?.query != request.query || loadedRequest?.sort != request.sort ||
+                loadedRequest?.descending != request.descending || loadedRequest?.filter != request.filter {
+                loadedRequest = nil
+                scenes = []
+                totalCount = 0
+            }
             errorMessage = error.localizedDescription
         }
     }
@@ -838,6 +849,7 @@ struct SceneCardView: View {
     let scene: StashScene
     let thumbnailURL: URL?
     let apiKey: String
+    var prefetchURL: URL? = nil
     let onQuickPlay: () -> Void
 
     @EnvironmentObject private var settings: AppSettings
@@ -1012,7 +1024,8 @@ struct SceneCardView: View {
             url: thumbnailURL,
             apiKey: apiKey,
             aspectRatio: 16 / 9,
-            contentMode: .fill
+            contentMode: .fill,
+            prefetchURL: prefetchURL
         ) {
             Image(systemName: "film")
                 .font(.title2)

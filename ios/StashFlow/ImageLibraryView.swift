@@ -9,6 +9,7 @@ struct ImagesView: View {
 }
 
 struct ImageLibraryGrid: View {
+    @Environment(\.stashDestinationActive) private var destinationActive
     @EnvironmentObject private var settings: AppSettings
     @StateObject private var library = ImageLibrary()
     @State private var search = ""
@@ -32,8 +33,9 @@ struct ImageLibraryGrid: View {
     var body: some View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: query.galleries ? 16 : 6) {
-                ForEach(library.items) { item in
-                    cell(item)
+                ForEach(GridEntries(items: library.items, lookahead: 12)) { entry in
+                    let item = entry.item
+                    cell(item, ahead: entry.ahead)
                         .buttonStyle(.plain)
                         .contextMenu {
                             Button {
@@ -48,7 +50,8 @@ struct ImageLibraryGrid: View {
                             .disabled(library.saving)
                         }
                         .onAppear {
-                            if item.id == library.items.last?.id, library.loadError == nil {
+                            if entry.ahead == nil, destinationActive, !library.loading,
+                               library.items.count < library.count, library.loadError == nil {
                                 Task { await library.loadNext(settings) }
                             }
                         }
@@ -121,13 +124,13 @@ struct ImageLibraryGrid: View {
     }
 
     @ViewBuilder
-    private func cell(_ item: ImageLibraryItem) -> some View {
+    private func cell(_ item: ImageLibraryItem, ahead: ImageLibraryItem?) -> some View {
         if let count = item.image_count {
             NavigationLink {
                 ImageLibraryGrid(galleries: false, album: item)
             } label: {
                 VStack(alignment: .leading, spacing: 0) {
-                    thumbnail(item)
+                    thumbnail(item, ahead: ahead)
                         .overlay(alignment: .bottomTrailing) {
                             Label("\(count)", systemImage: "photo.on.rectangle")
                                 .font(.caption2.weight(.semibold))
@@ -146,16 +149,17 @@ struct ImageLibraryGrid: View {
             }
         } else {
             Button { selection = item } label: {
-                thumbnail(item).cornerRadius(7)
+                thumbnail(item, ahead: ahead).cornerRadius(7)
             }
             .accessibilityLabel(item.name)
         }
     }
 
-    private func thumbnail(_ item: ImageLibraryItem) -> some View {
+    private func thumbnail(_ item: ImageLibraryItem, ahead: ImageLibraryItem?) -> some View {
         BoundedAsyncImage(
             url: settings.resolveStashMediaURL(item.paths.cover ?? item.paths.thumbnail ?? item.fullSize),
-            apiKey: settings.stashAPIKey, aspectRatio: query.galleries ? 0.75 : 1, alignment: .top
+            apiKey: settings.stashAPIKey, aspectRatio: query.galleries ? 0.75 : 1, alignment: .top,
+            prefetchURL: settings.resolveStashMediaURL(ahead?.paths.cover ?? ahead?.paths.thumbnail)
         ) {
             Image(systemName: "photo").foregroundColor(SFTheme.muted).frame(maxHeight: .infinity)
         }

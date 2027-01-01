@@ -1,122 +1,243 @@
 import SwiftUI
 import UIKit
+import ImageIO
 
+enum ImageTarget: Hashable {
+    case original
+    case display(width: Int, height: Int, fill: Bool)
+
+    // Round up in device pixels. Small layout fluctuations reuse the same render.
+    static func card(_ size: CGSize, scale: CGFloat, mode: ContentMode) -> ImageTarget {
+        func pixels(_ points: CGFloat) -> Int { Int(ceil(points * scale / 32)) * 32 }
+        return .display(width: pixels(size.width), height: pixels(size.height), fill: mode == .fill)
+    }
+}
+
+private actor ImageDecoder {
+    func decode(_ data: Data, for target: ImageTarget) -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        guard case let .display(width, height, fill) = target,
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetCount(source) == 1,
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = info[kCGImagePropertyPixelWidth] as? Int, w > 0,
+              let h = info[kCGImagePropertyPixelHeight] as? Int, h > 0 else {
+            return UIImage(data: data)
+        }
+        let rotated = (5...8).contains(info[kCGImagePropertyOrientation] as? Int ?? 1)
+        let x = Double(width) / Double(rotated ? h : w)
+        let y = Double(height) / Double(rotated ? w : h)
+        // Fill must cover BOTH axes after cropping. Allow for the hero's 1.08x zoom.
+        let ratio = min(1, (fill ? max(x, y) : min(x, y)) * 1.10)
+        let longest = Int(ceil(Double(max(w, h)) * ratio))
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: longest
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return UIImage(data: data) }
+        return UIImage(cgImage: image)
+    }
+}
+
+@MainActor
 final class ImageCacheManager {
     static let shared = ImageCacheManager()
 
-    private let memoryCache: NSCache<NSURL, UIImage>
+    private struct Source: Hashable {
+        let url: URL
+        let key: String
+    }
+
+    private final class Variants {
+        let key: String
+        var images: [ImageTarget: UIImage] = [:]
+        init(key: String) { self.key = key }
+    }
+
+    // A visible cell can join a prefetch or share its download with a larger view.
+    private final class Batch {
+        let download: Task<Data?, Never>
+        var renders: [ImageTarget: Task<UIImage?, Never>] = [:]
+        var consumers: Set<UUID> = []
+
+        init(session: URLSession, request: URLRequest) {
+            download = Task {
+                guard let (data, response) = try? await session.data(for: request),
+                      !Task.isCancelled else { return nil }
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) { return nil }
+                return data
+            }
+        }
+
+        func cancel() {
+            download.cancel()
+            for render in renders.values { render.cancel() }
+        }
+    }
+
+    private let memory = NSCache<NSURL, Variants>()
     private let session: URLSession
+    private var pending: [Source: Batch] = [:]
+    private let decoders = [ImageDecoder(), ImageDecoder()]
+    private var nextDecoder = 0
 
     private init() {
-        let mem = NSCache<NSURL, UIImage>()
-        mem.countLimit = 180
-        mem.totalCostLimit = 96 * 1024 * 1024
-        self.memoryCache = mem
-
-        let diskCache = URLCache(
-            memoryCapacity: 24 * 1024 * 1024,
-            diskCapacity: 200 * 1024 * 1024,
+        let configuration = URLSessionConfiguration.default
+        memory.countLimit = 180
+        memory.totalCostLimit = 96 * 1024 * 1024
+        configuration.urlCache = URLCache(
+            memoryCapacity: 24 * 1024 * 1024, diskCapacity: 200 * 1024 * 1024,
             diskPath: "StashFlowImageCache"
         )
-        let config = URLSessionConfiguration.default
-        config.urlCache = diskCache
-        config.requestCachePolicy = .returnCacheDataElseLoad
-        config.timeoutIntervalForRequest = 15
-        config.httpMaximumConnectionsPerHost = 8
-        self.session = URLSession(configuration: config)
+        configuration.requestCachePolicy = .returnCacheDataElseLoad
+        configuration.timeoutIntervalForRequest = 15
+        configuration.httpMaximumConnectionsPerHost = 8
+        session = URLSession(configuration: configuration)
     }
 
-    func cachedImage(for url: URL) -> UIImage? {
-        memoryCache.object(forKey: url as NSURL)
+    func cachedImage(for url: URL, apiKey: String, target: ImageTarget) -> UIImage? {
+        guard let bucket = memory.object(forKey: url as NSURL), bucket.key == apiKey else { return nil }
+        return bucket.images[target]
     }
 
-    func loadImage(from url: URL, apiKey: String) async -> UIImage? {
-        if let existing = memoryCache.object(forKey: url as NSURL) {
-            return existing
+    func loadImage(from url: URL, apiKey: String, target: ImageTarget = .original) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        if let hit = cachedImage(for: url, apiKey: apiKey, target: target) { return hit }
+        let source = Source(url: url, key: apiKey)
+        let batch: Batch
+        if let running = pending[source] {
+            batch = running
+        } else {
+            var request = URLRequest(url: url)
+            let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty { request.setValue(key, forHTTPHeaderField: "ApiKey") }
+            batch = Batch(session: session, request: request)
+            pending[source] = batch
         }
-
-        var request = URLRequest(url: url)
-        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedKey.isEmpty {
-            request.setValue(trimmedKey, forHTTPHeaderField: "ApiKey")
-        }
-
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard !Task.isCancelled else { return nil }
-            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                return nil
+        let ticket = UUID()
+        batch.consumers.insert(ticket)
+        let render: Task<UIImage?, Never>
+        if let running = batch.renders[target] {
+            render = running
+        } else {
+            let worker = decoders[nextDecoder]
+            nextDecoder = (nextDecoder + 1) % decoders.count
+            let download = batch.download
+            render = Task {
+                guard let data = await download.value, !Task.isCancelled else { return nil }
+                return await worker.decode(data, for: target)
             }
-            guard let uiImage = UIImage(data: data) else { return nil }
-            let cost = Int(uiImage.size.width * uiImage.size.height * uiImage.scale * uiImage.scale * 4)
-            memoryCache.setObject(uiImage, forKey: url as NSURL, cost: cost)
-            return uiImage
-        } catch {
-            return nil
+            batch.renders[target] = render
         }
+
+        defer { release(ticket, source: source) }
+        let result = await withTaskCancellationHandler {
+            await render.value
+        } onCancel: {
+            Task { @MainActor in self.release(ticket, source: source) }
+        }
+        guard !Task.isCancelled, pending[source] === batch, let result else { return nil }
+        let existing = memory.object(forKey: url as NSURL)
+        let bucket = existing.flatMap { $0.key == apiKey ? $0 : nil } ?? Variants(key: apiKey)
+        if bucket.images[target] == nil {
+            bucket.images[target] = result
+            let cost = bucket.images.values.reduce(0) { cost, image in
+                guard let cg = image.cgImage else { return cost }
+                return cost + cg.bytesPerRow * cg.height
+            }
+            memory.setObject(bucket, forKey: url as NSURL, cost: cost)
+        }
+        return result
+    }
+
+    private func release(_ ticket: UUID, source: Source) {
+        guard let batch = pending[source], batch.consumers.remove(ticket) != nil,
+              batch.consumers.isEmpty else { return }
+        pending.removeValue(forKey: source)
+        batch.cancel()
     }
 
     func invalidate(_ url: URL) {
-        memoryCache.removeObject(forKey: url as NSURL)
+        for source in pending.keys.filter({ $0.url == url }) {
+            pending.removeValue(forKey: source)?.cancel()
+        }
+        memory.removeObject(forKey: url as NSURL)
         session.configuration.urlCache?.removeCachedResponse(for: URLRequest(url: url))
     }
 
     func clearAll() {
-        memoryCache.removeAllObjects()
+        for batch in pending.values { batch.cancel() }
+        pending.removeAll()
+        memory.removeAllObjects()
         session.configuration.urlCache?.removeAllCachedResponses()
     }
 }
 
+private struct ImageRequest: Equatable {
+    let url: URL
+    let apiKey: String
+    let target: ImageTarget
+}
+
 struct CachedAsyncImage<Placeholder: View>: View {
     let url: URL?
-    let apiKey: String
-    let contentMode: ContentMode
-    let placeholder: () -> Placeholder
+    var apiKey: String = ""
+    var contentMode: ContentMode = .fill
+    var alignment: Alignment = .center
+    var original = false
+    var prefetchURL: URL?
+    @ViewBuilder let placeholder: () -> Placeholder
 
-    @State private var loadedImage: UIImage?
-    @State private var failed: Bool = false
-
-    init(
-        url: URL?,
-        apiKey: String = "",
-        contentMode: ContentMode = .fill,
-        @ViewBuilder placeholder: @escaping () -> Placeholder
-    ) {
-        self.url = url
-        self.apiKey = apiKey
-        self.contentMode = contentMode
-        self.placeholder = placeholder
-    }
+    @Environment(\.displayScale) private var scale
+    @Environment(\.stashDestinationActive) private var active
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.stashMediaAllowed) private var mediaAllowed
+    @State private var loaded: (request: ImageRequest, image: UIImage)?
 
     var body: some View {
-        Group {
-            if let image = loadedImage ?? (url.flatMap { ImageCacheManager.shared.cachedImage(for: $0) }) {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: contentMode)
-            } else {
-                placeholder()
+        GeometryReader { proxy in
+            let size = proxy.size
+            let target: ImageTarget = original ? .original : .card(size, scale: scale, mode: contentMode)
+            let request = url.map { ImageRequest(url: $0, apiKey: apiKey, target: target) }
+            let visible = active && mediaAllowed && phase == .active && size.width > 0 && size.height > 0
+            Group {
+                if let request, let image = image(for: request) {
+                    Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
+                } else {
+                    placeholder()
+                }
             }
+            .frame(width: size.width, height: size.height, alignment: alignment)
+            .task(id: visible ? request : nil) {
+                guard visible, let request, loaded?.request != request else { return }
+                let image = await ImageCacheManager.shared.loadImage(from: request.url, apiKey: apiKey, target: target)
+                if !Task.isCancelled { loaded = image.map { (request, $0) } }
+            }
+            .background {
+                if visible, let next = prefetchURL, next != url {
+                    Color.clear.task(id: ImageRequest(url: next, apiKey: apiKey, target: target), priority: .utility) {
+                        // During fast flings, skip speculative work for short-lived cells.
+                        try? await Task.sleep(nanoseconds: 120_000_000)
+                        guard !Task.isCancelled else { return }
+                        _ = await ImageCacheManager.shared.loadImage(from: next, apiKey: apiKey, target: target)
+                    }
+                }
+            }
+            .onDisappear { loaded = nil }
         }
-        .task(id: url) {
-            guard let url else {
-                loadedImage = nil
-                failed = true
-                return
-            }
-            if let cached = ImageCacheManager.shared.cachedImage(for: url) {
-                loadedImage = cached
-                failed = false
-                return
-            }
-            loadedImage = nil
-            failed = false
-            let img = await ImageCacheManager.shared.loadImage(from: url, apiKey: apiKey)
-            if !Task.isCancelled {
-                loadedImage = img
-                failed = (img == nil)
-            }
+    }
+
+    private func image(for request: ImageRequest) -> UIImage? {
+        if let loaded, loaded.request == request { return loaded.image }
+        if let cached = ImageCacheManager.shared.cachedImage(for: request.url, apiKey: apiKey, target: request.target) {
+            return cached
         }
+        // Keep the old size of this exact image on screen during rotation.
+        if let loaded, loaded.request.url == request.url, loaded.request.apiKey == request.apiKey { return loaded.image }
+        return nil
     }
 }
 
@@ -124,33 +245,20 @@ struct CachedAsyncImage<Placeholder: View>: View {
 /// (ultra-wide banners or tall portraits) from breaking card grid geometry.
 struct BoundedAsyncImage<Placeholder: View>: View {
     let url: URL?
-    let apiKey: String
+    var apiKey: String = ""
     let aspectRatio: CGFloat
-    let contentMode: ContentMode
-    let alignment: Alignment
-    let placeholder: () -> Placeholder
-
-    init(
-        url: URL?,
-        apiKey: String = "",
-        aspectRatio: CGFloat,
-        contentMode: ContentMode = .fill,
-        alignment: Alignment = .center,
-        @ViewBuilder placeholder: @escaping () -> Placeholder
-    ) {
-        self.url = url
-        self.apiKey = apiKey
-        self.aspectRatio = aspectRatio
-        self.contentMode = contentMode
-        self.alignment = alignment
-        self.placeholder = placeholder
-    }
+    var contentMode: ContentMode = .fill
+    var alignment: Alignment = .center
+    var original = false
+    var prefetchURL: URL?
+    @ViewBuilder let placeholder: () -> Placeholder
 
     var body: some View {
         SFTheme.surfaceElevated
             .aspectRatio(aspectRatio, contentMode: .fit)
             .overlay(alignment: alignment) {
-                CachedAsyncImage(url: url, apiKey: apiKey, contentMode: contentMode, placeholder: placeholder)
+                CachedAsyncImage(url: url, apiKey: apiKey, contentMode: contentMode, alignment: alignment,
+                                 original: original, prefetchURL: prefetchURL, placeholder: placeholder)
             }
             .clipped()
     }

@@ -47,9 +47,11 @@ struct WatchlistButton: View {
 
 struct WatchlistView: View {
     @EnvironmentObject private var store: WatchlistStore
+    @Environment(\.stashDestinationActive) private var destinationActive
     @EnvironmentObject private var settings: AppSettings
     @State private var scenes: [String: StashScene] = [:]
     @State private var loadedIDs: Set<String> = []
+    @State private var loadedRevision: Int?
     @State private var errorMessage: String?
     @State private var loadingID: UUID?
     @State private var launch: PlaybackLaunchRequest?
@@ -118,7 +120,11 @@ struct WatchlistView: View {
         .navigationTitle("稍后观看")
         .toolbar { if !store.ids.isEmpty { EditButton() } }
         .refreshable { await reload() }
-        .task(id: Request(ids: Set(store.ids), revision: settings.mediaRevision)) { await reload() }
+        .task(id: destinationActive ? Request(ids: Set(store.ids), revision: settings.mediaRevision) : nil) {
+            if destinationActive, loadedRevision != settings.mediaRevision || loadedIDs != Set(store.ids) {
+                await reload()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
             if let scene = note.object as? StashScene, scenes[scene.id] != nil { scenes[scene.id] = scene }
         }
@@ -164,12 +170,14 @@ struct WatchlistView: View {
         errorMessage = nil
         defer { if loadingID == id { loadingID = nil } }
         let ids = store.ids
+        let revision = settings.mediaRevision
         do {
             let values = try await StashAPI().fetchWatchlist(baseURL: settings.normalizedStashURL,
                                                             apiKey: settings.stashAPIKey, ids: ids)
-            guard !Task.isCancelled, loadingID == id else { return }
+            guard !Task.isCancelled, loadingID == id, revision == settings.mediaRevision else { return }
             scenes = Dictionary(uniqueKeysWithValues: values.map { ($0.id, $0) })
             loadedIDs = Set(ids)
+            loadedRevision = revision
         } catch {
             guard !Task.isCancelled, loadingID == id else { return }
             errorMessage = error.localizedDescription

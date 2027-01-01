@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct TagsView: View {
+    @Environment(\.stashDestinationActive) private var destinationActive
     @EnvironmentObject private var settings: AppSettings
 
     @State private var tags: [StashTag] = []
@@ -53,7 +54,8 @@ struct TagsView: View {
             } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 12) {
-                        ForEach(tags) { tag in
+                        ForEach(GridEntries(items: tags, lookahead: 14)) { entry in
+                            let tag = entry.item
                             NavigationLink {
                                 TagDetailView(tag: tag) { updated in
                                     if let index = tags.firstIndex(where: { $0.id == updated.id }) {
@@ -89,7 +91,8 @@ struct TagsView: View {
                             }
                             .buttonStyle(.plain)
                             .onAppear {
-                                if tag.id == tags.last?.id {
+                                if entry.ahead == nil, destinationActive, failedPage == nil,
+                                   !isLoading, !isLoadingMore, tags.count < totalCount {
                                     let page = currentPage + 1
                                     Task { await reload(page: page) }
                                 }
@@ -158,8 +161,8 @@ struct TagsView: View {
                 }
             }
         }
-        .task(id: request) {
-            guard loaded != request else { return }
+        .task(id: destinationActive ? request : nil) {
+            guard destinationActive, loaded != request else { return }
             await reload(debounce: !searchText.isEmpty && loaded?.search != searchText)
         }
     }
@@ -208,7 +211,8 @@ struct TagsView: View {
             currentPage = page
         } catch {
             guard !Task.isCancelled, requestID == id, request == snapshot else { return }
-            if page == 1, loaded != snapshot {
+            if page == 1, loaded?.library != snapshot.library || loaded?.search != snapshot.search ||
+                loaded?.sort != snapshot.sort || loaded?.descending != snapshot.descending {
                 tags = []
                 totalCount = 0
                 loaded = nil

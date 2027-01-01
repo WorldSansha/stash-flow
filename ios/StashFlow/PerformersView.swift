@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct PerformersView: View {
+    @Environment(\.stashDestinationActive) private var destinationActive
     @EnvironmentObject private var settings: AppSettings
 
     @State private var performers: [StashPerformer] = []
@@ -58,7 +59,8 @@ struct PerformersView: View {
             } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 18) {
-                        ForEach(performers) { performer in
+                        ForEach(GridEntries(items: performers, lookahead: 8)) { entry in
+                            let performer = entry.item
                             NavigationLink {
                                 PerformerDetailView(performer: performer) { updated in
                                     if let index = performers.firstIndex(where: { $0.id == updated.id }) {
@@ -69,12 +71,14 @@ struct PerformersView: View {
                                 PerformerCardView(
                                     performer: performer,
                                     imageURL: settings.resolveStashMediaURL(performer.imagePath),
+                                    prefetchURL: settings.resolveStashMediaURL(entry.ahead?.imagePath),
                                     apiKey: settings.stashAPIKey
                                 )
                             }
                             .buttonStyle(.plain)
                             .onAppear {
-                                if performer.id == performers.last?.id {
+                                if entry.ahead == nil, destinationActive, failedPage == nil,
+                                   !isLoading, !isLoadingMore, performers.count < totalCount {
                                     let page = currentPage + 1
                                     Task { await reload(page: page) }
                                 }
@@ -144,8 +148,8 @@ struct PerformersView: View {
                 }
             }
         }
-        .task(id: request) {
-            guard loaded != request else { return }
+        .task(id: destinationActive ? request : nil) {
+            guard destinationActive, loaded != request else { return }
             await reload(debounce: !searchText.isEmpty && loaded?.search != searchText)
         }
     }
@@ -195,7 +199,8 @@ struct PerformersView: View {
             currentPage = page
         } catch {
             guard !Task.isCancelled, requestID == id, request == snapshot else { return }
-            if page == 1, loaded != snapshot {
+            if page == 1, loaded?.library != snapshot.library || loaded?.search != snapshot.search ||
+                loaded?.sort != snapshot.sort || loaded?.descending != snapshot.descending || loaded?.favorites != snapshot.favorites {
                 performers = []
                 totalCount = 0
                 loaded = nil
@@ -209,6 +214,7 @@ struct PerformersView: View {
 private struct PerformerCardView: View {
     let performer: StashPerformer
     let imageURL: URL?
+    let prefetchURL: URL?
     let apiKey: String
 
     var body: some View {
@@ -218,7 +224,8 @@ private struct PerformerCardView: View {
                 apiKey: apiKey,
                 aspectRatio: 2 / 3,
                 contentMode: .fill,
-                alignment: .top
+                alignment: .top,
+                prefetchURL: prefetchURL
             ) {
                 Image(systemName: "person.fill")
                     .font(.system(size: 36))
