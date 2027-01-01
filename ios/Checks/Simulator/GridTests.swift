@@ -1,6 +1,78 @@
 import XCTest
+import UIKit
 
 final class GridTests: XCTestCase {
+    func testSidebarNavigationAndScrollRestoration() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires the regular-width sidebar")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--sidebar"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+
+        let home = app.navigationBars.buttons["自定义首页"]
+        func open(_ id: String, title: String, towardTop: Bool = false) {
+            let row = app.descendants(matching: .any).matching(identifier: "sidebar.\(id)").firstMatch
+            for _ in 0..<4 {
+                if row.exists && row.isHittable { break }
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: towardTop ? 0.30 : 0.74))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: towardTop ? 0.74 : 0.30))
+                start.press(forDuration: 0.05, thenDragTo: end)
+            }
+            XCTAssertTrue(row.exists && row.isHittable, "\(id)\n\(app.debugDescription)")
+            row.tap()
+            let bar = app.navigationBars.matching(
+                NSPredicate(format: "identifier BEGINSWITH %@ OR label BEGINSWITH %@", title, title)
+            ).firstMatch
+            XCTAssertTrue(bar.waitForExistence(timeout: 6), "\(id)\n\(app.debugDescription)")
+            XCTAssertEqual(home.exists && home.isHittable, id == "home")
+        }
+
+        XCTAssertTrue(home.waitForExistence(timeout: 12) && home.isHittable, app.debugDescription)
+        open("watchlist", title: "稍后观看")
+        XCTAssertTrue(app.staticTexts["稍后观看里还没有视频"].exists, app.debugDescription)
+        open("performers", title: "演员 (52)")
+        let sort = app.navigationBars.buttons["排序"]
+        XCTAssertTrue(sort.isHittable, app.debugDescription)
+        let last = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "Actor 52")
+        ).firstMatch
+        let grid = app.scrollViews.firstMatch
+        XCTAssertTrue(grid.waitForExistence(timeout: 6), app.debugDescription)
+        for _ in 0..<22 {
+            if last.exists && last.isHittable { break }
+            grid.swipeUp()
+        }
+        XCTAssertTrue(last.waitForExistence(timeout: 5) && last.isHittable, app.debugDescription)
+        let originalY = last.frame.midY
+
+        open("watchlist", title: "稍后观看", towardTop: true)
+        XCTAssertFalse(sort.exists && sort.isHittable)
+        open("home", title: "首页", towardTop: true)
+        open("search", title: "全局搜索")
+        open("reels", title: "探索流")
+        open("scenes", title: "全部视频")
+        open("activity", title: "媒体库统计")
+        open("groups", title: "合集")
+        open("galleries", title: "图库")
+        open("images", title: "图片")
+        open("markers", title: "场景标记")
+        open("studios", title: "工作室")
+        open("tags", title: "标签")
+        open("smartUnwatched", title: "未观看")
+        open("smart4K", title: "4K 超清")
+        open("smartTopRated", title: "高分精选")
+        open("smartFavPerformers", title: "收藏演员作品")
+        open("smartOrganized", title: "已整理")
+        open("downloads", title: "离线下载")
+        open("settings", title: "设置")
+        XCTAssertFalse(sort.exists && sort.isHittable)
+        open("performers", title: "演员 (52)", towardTop: true)
+        XCTAssertTrue(sort.isHittable && last.isHittable, app.debugDescription)
+        XCTAssertEqual(last.frame.midY, originalY, accuracy: 2)
+    }
+
     func testImageReuseAndPerformerPagination() {
         continueAfterFailure = false
         let app = XCUIApplication()

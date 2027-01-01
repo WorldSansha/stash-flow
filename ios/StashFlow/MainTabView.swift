@@ -36,10 +36,42 @@ enum SidebarDestination: String, Hashable, Identifiable {
     var id: String { rawValue }
 }
 
+// Keep one navigation bar and scroll hierarchy per visited page. Opacity alone
+// lets hidden stacks keep publishing their titles and tools to the split view.
+private struct SidebarPage<Content: View>: UIViewControllerRepresentable {
+    let active: Bool
+    @ViewBuilder let content: () -> Content
+
+    struct Root: View {
+        let content: Content
+        let environment: EnvironmentValues
+
+        var body: some View {
+            NavigationStack { content }
+                // Forward the scene, privacy gate and server-scoped stores.
+                .environment(\.self, environment)
+        }
+    }
+
+    func makeUIViewController(context: Context) -> UIHostingController<Root> {
+        UIHostingController(rootView: Root(content: content(), environment: context.environment))
+    }
+
+    func updateUIViewController(_ controller: UIHostingController<Root>, context: Context) {
+        if !active && controller.view.isUserInteractionEnabled {
+            controller.view.endEditing(true)
+        }
+        controller.view.isUserInteractionEnabled = active
+        controller.view.accessibilityElementsHidden = !active
+        controller.rootView = Root(content: content(), environment: context.environment)
+    }
+}
+
 struct MainTabView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var downloads: OfflineDownloads
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var columns: NavigationSplitViewVisibility = .all
     @State private var selection: SidebarDestination? = .home
     @State private var visitedDestinations: [SidebarDestination] = [.home]
     @State private var compactTab: Int = 0
@@ -102,12 +134,13 @@ struct MainTabView: View {
             }
             .labelStyle(.titleAndIcon)
         }
+        .accessibilityIdentifier("sidebar.\(destination.id)")
     }
 
     private var iPadSidebarLayout: some View {
         let active = selection ?? .home
-        return NavigationSplitView {
-            List(selection: $selection) {
+        return NavigationSplitView(columnVisibility: $columns) {
+            List(selection: Binding(get: { selection }, set: { if let target = $0 { navigate(to: target) } })) {
                 Section("发现") {
                     sidebarLink(.home, "首页", "house.fill")
                     sidebarLink(.search, "全局搜索", "magnifyingglass")
@@ -137,37 +170,35 @@ struct MainTabView: View {
             .navigationTitle("StashFlow")
         } detail: {
             ZStack {
-                ForEach(visitedDestinations, id: \.self) { dest in
-                    if dest != .reels {
-                        NavigationStack {
-                            detailContent(for: dest)
-                        }
-                        .opacity(active == dest ? 1 : 0)
-                        .environment(\.stashDestinationActive, active == dest)
-                        .allowsHitTesting(active == dest)
-                        .accessibilityHidden(active != dest)
+                ForEach(visitedDestinations) { dest in
+                    SidebarPage(active: active == dest) {
+                        detailContent(for: dest)
+                            .toolbar(.visible, for: .navigationBar)
+                            .toolbar {
+                                ToolbarItem(placement: .navigationBarLeading) {
+                                    Button {
+                                        withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+                                    } label: {
+                                        Label("切换侧边栏", systemImage: "sidebar.left")
+                                    }
+                                }
+                            }
                     }
-                }
-                if active == .reels {
-                    NavigationStack {
-                        detailContent(for: .reels)
-                    }
+                    .environment(\.stashDestinationActive, active == dest)
+                    .opacity(active == dest ? 1 : 0)
+                    .allowsHitTesting(active == dest)
+                    .accessibilityHidden(active != dest)
                 }
             }
+            .toolbar(.hidden, for: .navigationBar)
         }
         .navigationSplitViewStyle(.balanced)
         .tint(settings.accentColor)
-        .onChange(of: selection) { newDest in
-            let target = newDest ?? .home
-            if target != .reels && !visitedDestinations.contains(target) {
-                visitedDestinations.append(target)
-            }
-        }
     }
 
     private func navigate(to dest: SidebarDestination) {
         if sizeClass == .regular {
-            if dest != .reels && !visitedDestinations.contains(dest) {
+            if !visitedDestinations.contains(dest) {
                 visitedDestinations.append(dest)
             }
             selection = dest
@@ -212,6 +243,7 @@ struct MainTabView: View {
             DownloadsView()
         case .reels:
             ReelsView()
+                .navigationTitle("探索流")
                 .navigationBarTitleDisplayMode(.inline)
         case .performers:
             PerformersView()

@@ -87,6 +87,7 @@ private struct ReelFeed: View {
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.scenePhase) private var phase
     @Environment(\.stashMediaAllowed) private var mediaAllowed
+    @Environment(\.stashDestinationActive) private var destinationActive
 
     @State private var entries: [ReelEntry] = []
     @State private var index = 0
@@ -116,7 +117,7 @@ private struct ReelFeed: View {
     private let pageSize = 25
 
     private var canPreview: Bool {
-        mediaAllowed && visible && hasFocus && phase == .active && launchRequest == nil && drilldownFilter == nil
+        destinationActive && mediaAllowed && visible && hasFocus && phase == .active && launchRequest == nil && drilldownFilter == nil
     }
 
     private func pausePreview() {
@@ -238,8 +239,8 @@ private struct ReelFeed: View {
                 entries[position].scene = scene
             }
         }
-        .task(id: settings.mediaRevision) {
-            guard loadedRevision != settings.mediaRevision else { return }
+        .task(id: destinationActive ? settings.mediaRevision : nil) {
+            guard destinationActive, loadedRevision != settings.mediaRevision else { return }
             entries.removeAll()
             page = 0
             total = 0

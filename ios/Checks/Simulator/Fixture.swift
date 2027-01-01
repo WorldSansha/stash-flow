@@ -21,6 +21,9 @@ struct LifecycleProbe: App {
             PrivacyGate {
                 if CommandLine.arguments.contains("--image-grid") {
                     GridProbe()
+                } else if CommandLine.arguments.contains("--sidebar") {
+                    WatchlistScope(server: settings.activeServer)
+                        .preferredColorScheme(.dark)
                 } else if CommandLine.arguments.contains("--spotlight") {
                     SpotlightProbe()
                 } else {
