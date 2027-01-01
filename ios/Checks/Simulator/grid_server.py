@@ -41,7 +41,7 @@ class GridFixture(BaseHTTPRequestHandler):
         self.send_bytes(json.dumps(result).encode(), "application/json")
 
     def do_GET(self):
-        if self.path == "/counts":
+        if self.path == "/counts" or self.path.startswith("/counts/card-"):
             print("Image fixture requests", self.requests, flush=True)
             return self.send_bytes(json.dumps(self.requests).encode(), "application/json")
         if not self.path.startswith("/portrait/"):

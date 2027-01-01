@@ -27,8 +27,8 @@ struct GridProbe: View {
         }
     }
 
-    private func counts() async throws -> [String: Int] {
-        let (data, _) = try await URLSession.shared.data(from: base.appendingPathComponent("counts"))
+    private func counts(_ metrics: String = "") async throws -> [String: Int] {
+        let (data, _) = try await URLSession.shared.data(from: base.appendingPathComponent("counts" + metrics))
         return try JSONDecoder().decode([String: Int].self, from: data)
     }
 
@@ -56,8 +56,10 @@ struct GridProbe: View {
         async let crop = cache.loadImage(from: url, apiKey: "", target: wide)
         async let original = cache.loadImage(from: url, apiKey: "")
         let (a, b, c, d) = await (first, duplicate, crop, original)
+        // The fixture disables HTTP caching. A new layout still needs no second transfer.
+        let rotated = await cache.loadImage(from: url, apiKey: "", target: .display(width: 720, height: 480, fill: false))
         let requests = try await counts()
-        guard requests["/portrait/shared"] == 1, let a, a === b,
+        guard requests["/portrait/shared"] == 1, let a, a === b, let rotated, rotated !== a,
               cache.cachedImage(for: url, apiKey: "", target: target) === a,
               let thumb = a.cgImage, let cropped = c?.cgImage, let full = d?.cgImage,
               thumb.width >= 310, thumb.height >= 465, cropped.width >= 576,
@@ -70,6 +72,14 @@ struct GridProbe: View {
         guard cache.cachedImage(for: url, apiKey: "", target: target) == nil,
               cache.cachedImage(for: url, apiKey: "", target: .original) == nil else {
             result = "Stale image after invalidation"
+            return
+        }
+        let reloaded = await cache.loadImage(from: url, apiKey: "", target: target)
+        let metrics = "/card-\(thumb.width)x\(thumb.height)-\(thumb.bytesPerRow * thumb.height)B"
+            + "-original-\(full.width)x\(full.height)-\(full.bytesPerRow * full.height)B"
+        let afterPurge = try await counts(metrics)
+        guard reloaded != nil, afterPurge["/portrait/shared"] == 2 else {
+            result = "Invalidation did not refresh the source"
             return
         }
         result = "Card \(thumb.width)x\(thumb.height), original \(full.width)x\(full.height)"

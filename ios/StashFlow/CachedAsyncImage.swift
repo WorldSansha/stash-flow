@@ -63,14 +63,7 @@ final class ImageCacheManager {
         var renders: [ImageTarget: Task<UIImage?, Never>] = [:]
         var consumers: Set<UUID> = []
 
-        init(session: URLSession, request: URLRequest) {
-            download = Task {
-                guard let (data, response) = try? await session.data(for: request),
-                      !Task.isCancelled else { return nil }
-                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) { return nil }
-                return data
-            }
-        }
+        init(download: Task<Data?, Never>) { self.download = download }
 
         func cancel() {
             download.cancel()
@@ -81,6 +74,10 @@ final class ImageCacheManager {
     private let memory = NSCache<NSURL, Variants>()
     private let session: URLSession
     private var pending: [Source: Batch] = [:]
+    // Keep a short, bounded window of compressed bytes across layout/foreground changes.
+    // Split the previous 24 MiB response budget with URLCache. Nothing extra goes to disk.
+    private let recentLimit = 12 * 1024 * 1024
+    private var recent: [Source: (data: Data, time: TimeInterval)] = [:]
     private let decoders = [ImageDecoder(), ImageDecoder()]
     private var nextDecoder = 0
 
@@ -89,7 +86,7 @@ final class ImageCacheManager {
         memory.countLimit = 180
         memory.totalCostLimit = 96 * 1024 * 1024
         configuration.urlCache = URLCache(
-            memoryCapacity: 24 * 1024 * 1024, diskCapacity: 200 * 1024 * 1024,
+            memoryCapacity: 12 * 1024 * 1024, diskCapacity: 200 * 1024 * 1024,
             diskPath: "StashFlowImageCache"
         )
         configuration.requestCachePolicy = .returnCacheDataElseLoad
@@ -100,7 +97,38 @@ final class ImageCacheManager {
 
     func cachedImage(for url: URL, apiKey: String, target: ImageTarget) -> UIImage? {
         guard let bucket = memory.object(forKey: url as NSURL), bucket.key == apiKey else { return nil }
-        return bucket.images[target]
+        if let exact = bucket.images[target] { return exact }
+        guard case let .display(width, height, fill) = target else { return nil }
+        for (size, image) in bucket.images {
+            if case let .display(w, h, mode) = size, fill == mode, w >= width, h >= height {
+                return image
+            }
+        }
+        return nil
+    }
+
+    private func imageData(for source: Source) async -> Data? {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let hit = recent[source], now - hit.time < 60 {
+            recent[source]?.time = now
+            return hit.data
+        }
+        var request = URLRequest(url: source.url)
+        let key = source.key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !key.isEmpty { request.setValue(key, forHTTPHeaderField: "ApiKey") }
+        guard !Task.isCancelled, let (data, response) = try? await session.data(for: request),
+              !Task.isCancelled else { return nil }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) { return nil }
+        if data.count <= 2 * 1024 * 1024 {
+            recent[source] = (data, ProcessInfo.processInfo.systemUptime)
+            var cost = recent.values.reduce(0) { $0 + $1.data.count }
+            while recent.count > 64 || cost > recentLimit {
+                guard let oldest = recent.min(by: { $0.value.time < $1.value.time }) else { break }
+                cost -= oldest.value.data.count
+                recent.removeValue(forKey: oldest.key)
+            }
+        }
+        return data
     }
 
     func loadImage(from url: URL, apiKey: String, target: ImageTarget = .original) async -> UIImage? {
@@ -111,10 +139,7 @@ final class ImageCacheManager {
         if let running = pending[source] {
             batch = running
         } else {
-            var request = URLRequest(url: url)
-            let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !key.isEmpty { request.setValue(key, forHTTPHeaderField: "ApiKey") }
-            batch = Batch(session: session, request: request)
+            batch = Batch(download: Task { await imageData(for: source) })
             pending[source] = batch
         }
         let ticket = UUID()
@@ -137,9 +162,17 @@ final class ImageCacheManager {
         let result = await withTaskCancellationHandler {
             await render.value
         } onCancel: {
-            Task { @MainActor in self.release(ticket, source: source) }
+            Task { @MainActor in
+                // A prefetch disappearing and its visible card appearing can straddle a frame.
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                self.release(ticket, source: source)
+            }
         }
-        guard !Task.isCancelled, pending[source] === batch, let result else { return nil }
+        guard !Task.isCancelled, pending[source] === batch else { return nil }
+        guard let result else {
+            recent.removeValue(forKey: source)
+            return nil
+        }
         let existing = memory.object(forKey: url as NSURL)
         let bucket = existing.flatMap { $0.key == apiKey ? $0 : nil } ?? Variants(key: apiKey)
         if bucket.images[target] == nil {
@@ -164,6 +197,9 @@ final class ImageCacheManager {
         for source in pending.keys.filter({ $0.url == url }) {
             pending.removeValue(forKey: source)?.cancel()
         }
+        for source in recent.keys.filter({ $0.url == url }) {
+            recent.removeValue(forKey: source)
+        }
         memory.removeObject(forKey: url as NSURL)
         session.configuration.urlCache?.removeCachedResponse(for: URLRequest(url: url))
     }
@@ -171,6 +207,7 @@ final class ImageCacheManager {
     func clearAll() {
         for batch in pending.values { batch.cancel() }
         pending.removeAll()
+        recent.removeAll()
         memory.removeAllObjects()
         session.configuration.urlCache?.removeAllCachedResponses()
     }
