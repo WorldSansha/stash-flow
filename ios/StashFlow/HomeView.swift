@@ -132,7 +132,7 @@ struct HomeView: View {
                         playlist: scenes
                     )
                 },
-                onShuffle: { Task { await shuffle(.spotlight) } }
+                onShuffle: { await shuffle(.spotlight) }
             )
         case .stats:
             if let stats { statsRow(stats) }
