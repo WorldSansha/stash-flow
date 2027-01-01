@@ -367,7 +367,7 @@ struct SpotlightHeroView: View {
             if running && settings.spotlightPreviewEnabled && stage != .idle {
                 SpotlightPreview(
                     source: prepared,
-                    fallback: stage == .still && loadedPoster == request,
+                    fallback: (stage == .cover || stage == .still) && loadedPoster == request,
                     advanceBeforeEnd: scenes.count > 1
                 ) { source, event in
                     guard source == prepared else { return }
@@ -375,10 +375,13 @@ struct SpotlightHeroView: View {
                     case .playing:
                         stage = .playing
                         playing = true
+                        copyDimmed = true
                     case .tail:
                         stage = .tail
                     case .still:
                         stage = .still
+                        playing = false
+                        copyDimmed = false
                     default:
                         break
                     }
@@ -391,15 +394,6 @@ struct SpotlightHeroView: View {
                 .animation(previewFade, value: copyDimmed)
         }
         .clipped()
-        .task(id: "\(cycle)-\(playing)-\(stage == .playing)") {
-            copyDimmed = false
-            guard playing, stage == .playing else { return }
-            if cycle > 0 {
-                try? await Task.sleep(nanoseconds: 1_800_000_000)
-                guard !Task.isCancelled, playing, stage == .playing else { return }
-            }
-            copyDimmed = true
-        }
         .task(id: visible ? request : nil) {
             guard visible, loadedPoster != request else { return }
             var image: UIImage?
@@ -407,8 +401,8 @@ struct SpotlightHeroView: View {
                 image = await ImageCacheManager.shared.loadImage(from: url, apiKey: settings.stashAPIKey, target: request.target)
             }
             guard !Task.isCancelled else { return }
-            let animate = !reduceMotion && !playing
-            withAnimation(animate ? .easeInOut(duration: 0.55) : nil) {
+            let animate = !reduceMotion
+            withAnimation(animate ? .easeInOut(duration: 0.45) : nil) {
                 if let image {
                     let cover = SpotlightCover(request: request, image: image)
                     covers = animate ? covers + [cover] : [cover]
@@ -421,7 +415,7 @@ struct SpotlightHeroView: View {
         }
         .task(id: covers.last?.id) {
             guard covers.count > 1 else { return }
-            try? await Task.sleep(nanoseconds: 600_000_000)
+            try? await Task.sleep(nanoseconds: 500_000_000)
             guard !Task.isCancelled, let last = covers.last else { return }
             covers = [last]
         }
@@ -437,19 +431,29 @@ struct SpotlightHeroView: View {
         }
         .task(id: running ? preview : nil) {
             guard running else { resetPreview(); return }
-            // Only the first appearance has an intro. A selection never tears down
-            // the current layer while its replacement is loading.
-            if prepared == nil && cycle == 0 {
-                stage = .cover
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                guard !Task.isCancelled, stage == .cover else { return }
-            }
+            // Every scene starts with its cover poster and bright title in sync,
+            // fading out any previous preview video before starting the new one.
+            playing = false
+            copyDimmed = false
+            stage = .cover
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled, stage == .cover else { return }
             prepared = preview
             stage = preview.url == nil ? .still : .waiting
         }
         .onDisappear { resetPreview() }
-        .onChange(of: settings.spotlightPreviewEnabled) { if !$0 { playing = false } }
-        .onChange(of: loadedPoster == request && stage == .still) { if $0 { playing = false } }
+        .onChange(of: settings.spotlightPreviewEnabled) {
+            if !$0 {
+                playing = false
+                copyDimmed = false
+            }
+        }
+        .onChange(of: loadedPoster == request && stage == .still) {
+            if $0 {
+                playing = false
+                copyDimmed = false
+            }
+        }
         .task(id: clock) {
             switch clock {
             case .idle, .playing, .cover:
@@ -588,7 +592,7 @@ private struct SpotlightPreview: UIViewRepresentable {
                 let fadeOut = CABasicAnimation(keyPath: "opacity")
                 fadeOut.fromValue = old.layer.presentation()?.opacity ?? old.layer.opacity
                 fadeOut.toValue = 0
-                fadeOut.duration = 0.55
+                fadeOut.duration = 0.40
                 fadeOut.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 old.layer.opacity = 0
                 old.layer.add(fadeOut, forKey: "spotlightFadeOut")

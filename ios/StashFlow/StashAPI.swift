@@ -890,23 +890,95 @@ final class StashAPI {
         scene: StashScene,
         limit: Int = 12
     ) async throws -> [StashScene] {
-        var filter = SceneQueryFilter()
-        if let firstPerf = scene.performers?.first {
-            filter.performerId = firstPerf.id
-        } else if let studio = scene.studio {
-            filter.studioId = studio.id
-        } else if let firstTag = scene.tags?.first {
-            filter.tagId = firstTag.id
+        var filters: [(SceneQueryFilter, Int)] = []
+        for perf in (scene.performers ?? []).prefix(2) {
+            filters.append((SceneQueryFilter(performerId: perf.id), 16))
         }
-        let res = try await fetchScenes(
-            baseURL: baseURL,
-            apiKey: apiKey,
-            page: 1,
-            perPage: limit + 1,
-            sort: .random,
-            descending: true,
-            sceneFilter: filter
-        )
-        return res.scenes.filter { $0.id != scene.id }.prefix(limit).map { $0 }
+        if let studio = scene.studio {
+            filters.append((SceneQueryFilter(studioId: studio.id), 16))
+        }
+        for tag in (scene.tags ?? []).prefix(3) {
+            filters.append((SceneQueryFilter(tagId: tag.id), 14))
+        }
+        // Always include a small random discovery pool so the rail stays full and "换一批" stays fresh.
+        filters.append((SceneQueryFilter(), max(8, limit)))
+
+        var poolById: [String: StashScene] = [:]
+        await withTaskGroup(of: [StashScene].self) { group in
+            for (filter, perPage) in filters {
+                group.addTask {
+                    let res = try? await self.fetchScenes(
+                        baseURL: baseURL,
+                        apiKey: apiKey,
+                        page: 1,
+                        perPage: perPage,
+                        sort: .random,
+                        descending: true,
+                        sceneFilter: filter
+                    )
+                    return res?.scenes ?? []
+                }
+            }
+            for await batch in group {
+                for candidate in batch where candidate.id != scene.id {
+                    if poolById[candidate.id] == nil {
+                        poolById[candidate.id] = candidate
+                    }
+                }
+            }
+        }
+
+        let targetPerformers = Set((scene.performers ?? []).map(\.id))
+        let targetStudio = scene.studio?.id
+        let targetTags = Set((scene.tags ?? []).map(\.id))
+        let targetDuration = scene.durationSeconds
+
+        let scored: [(StashScene, Double)] = poolById.values.map { candidate in
+            var score = 0.0
+
+            if !targetPerformers.isEmpty {
+                let candPerfs = Set((candidate.performers ?? []).map(\.id))
+                let sharedPerfs = targetPerformers.intersection(candPerfs).count
+                score += min(80.0, Double(sharedPerfs) * 40.0)
+            }
+
+            if let targetStudio, candidate.studio?.id == targetStudio {
+                score += 24.0
+            }
+
+            if !targetTags.isEmpty {
+                let candTags = Set((candidate.tags ?? []).map(\.id))
+                let sharedTags = targetTags.intersection(candTags).count
+                if sharedTags > 0 {
+                    let unionCount = max(1, targetTags.union(candTags).count)
+                    score += min(48.0, Double(sharedTags) * 12.0)
+                    score += 15.0 * Double(sharedTags) / Double(unionCount)
+                }
+            }
+
+            if let star = candidate.starRating, star > 3.0 {
+                score += (star - 3.0) * 5.0
+            }
+
+            if let o = candidate.oCounter, o > 0 {
+                score += min(8.0, Double(o) * 2.0)
+            }
+
+            if targetDuration > 60 && candidate.durationSeconds > 60 {
+                let ratio = candidate.durationSeconds / targetDuration
+                if ratio >= 0.6 && ratio <= 1.4 {
+                    score += 4.0
+                }
+            }
+
+            // Controlled jitter keeps top matches high while letting "换一批" surface fresh picks.
+            score += Double.random(in: 0...14)
+            return (candidate, score)
+        }
+
+        return scored
+            .sorted { $0.1 > $1.1 }
+            .prefix(limit)
+            .map(\.0)
     }
 }

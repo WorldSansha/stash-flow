@@ -38,6 +38,7 @@ enum SidebarDestination: String, Hashable, Identifiable, CaseIterable {
     case home
     case search
     case scenes
+    case recentlyPlayed
     case galleries
     case images
     case groups
@@ -65,36 +66,6 @@ enum SidebarDestination: String, Hashable, Identifiable, CaseIterable {
     }
 }
 
-// Each visited page keeps its navigation path and scroll position. End search
-// editing when leaving a page so an invisible text field cannot hold focus.
-// Hosting each page in a real UINavigationController ensures the navigation bar
-// stays visible and extends seamlessly behind the status bar on iPadOS 16+.
-private struct SidebarPage<Content: View>: UIViewControllerRepresentable {
-    let active: Bool
-    @ViewBuilder let content: () -> Content
-
-    func makeUIViewController(context: Context) -> UINavigationController {
-        let host = UIHostingController(rootView: content())
-        host.view.backgroundColor = .clear
-        let nav = UINavigationController(rootViewController: host)
-        nav.view.backgroundColor = .clear
-        nav.navigationBar.prefersLargeTitles = false
-        nav.isNavigationBarHidden = false
-        return nav
-    }
-
-    func updateUIViewController(_ nav: UINavigationController, context: Context) {
-        if !active && nav.view.isUserInteractionEnabled {
-            nav.view.endEditing(true)
-        }
-        nav.view.isUserInteractionEnabled = active
-        nav.view.accessibilityElementsHidden = !active
-        if let host = nav.viewControllers.first as? UIHostingController<Content> {
-            host.rootView = content()
-        }
-    }
-}
-
 struct MainTabView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var downloads: OfflineDownloads
@@ -105,12 +76,12 @@ struct MainTabView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var columns: NavigationSplitViewVisibility = .detailOnly
     @State private var selection: SidebarDestination = .home
-    @State private var visitedDestinations: [SidebarDestination] = [.home]
     @State private var compactTab: Int = 0
     @State private var libraryPath: [SidebarDestination] = []
 
     private let mediaLinks: [(destination: SidebarDestination, label: String, icon: String)] = [
         (.scenes, "全部视频", "film.stack"),
+        (.recentlyPlayed, "最近播放", "clock.arrow.circlepath"),
         (.watchlist, "稍后观看", "clock"),
         (.activity, "媒体库统计", "chart.bar"),
         (.groups, "合集", "rectangle.stack"),
@@ -169,47 +140,8 @@ struct MainTabView: View {
         .accessibilityIdentifier("sidebar.\(destination.id)")
     }
 
-    private var needsDetailToggle: Bool {
-        // On iPadOS 26 the system places Hide Sidebar in the sidebar itself.
-        if #available(iOS 26, *) { return columns == .detailOnly }
-        return true
-    }
-
     private func toggleSidebar() {
         withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
-    }
-
-    private func sidebarDetail(_ dest: SidebarDestination) -> some View {
-        let active = selection == dest
-        return SidebarPage(active: active) {
-            detailContent(for: dest)
-                .nativePageBars(isHome: dest == .home)
-                .toolbar {
-                    if needsDetailToggle {
-                        ToolbarItem(placement: .navigationBarLeading) {
-                            Button(action: toggleSidebar) {
-                                Label("切换侧边栏", systemImage: "sidebar.left")
-                            }
-                        }
-                    }
-                }
-                // Only app state crosses the hosting boundary.
-                .environmentObject(settings)
-                .environmentObject(downloads)
-                .environmentObject(watchlist)
-                .environmentObject(lock)
-                .environment(\.scenePhase, phase)
-                .environment(\.stashMediaAllowed, mediaAllowed)
-                .environment(\.stashDestinationActive, active)
-                .environment(\.stashToggleSidebar, toggleSidebar)
-                .tint(settings.accentColor)
-        }
-        .ignoresSafeArea()
-        // A restored page can predate the other cached hosts in the stack.
-        .zIndex(active ? 1 : 0)
-        .opacity(active ? 1 : 0)
-        .allowsHitTesting(active)
-        .accessibilityHidden(!active)
     }
 
     private var iPadSidebarLayout: some View {
@@ -251,12 +183,13 @@ struct MainTabView: View {
             .listStyle(.sidebar)
             .navigationTitle("StashFlow")
         } detail: {
-            // Only the background extends behind the status bar.
-            ZStack {
-                ForEach(visitedDestinations) { dest in sidebarDetail(dest) }
+            NavigationStack {
+                detailContent(for: selection)
+                    .id(selection)
+                    .nativePageBars(isHome: selection == .home)
             }
+            .environment(\.stashToggleSidebar, toggleSidebar)
             .background(SFTheme.canvas.ignoresSafeArea())
-            .toolbar(.hidden, for: .navigationBar)
         }
         .navigationSplitViewStyle(.prominentDetail)
         .onChange(of: selection) { $0.recordVisit() }
@@ -265,9 +198,6 @@ struct MainTabView: View {
 
     private func navigate(to dest: SidebarDestination) {
         if sizeClass == .regular {
-            if !visitedDestinations.contains(dest) {
-                visitedDestinations.append(dest)
-            }
             selection = dest
         } else {
             switch dest {
@@ -294,6 +224,8 @@ struct MainTabView: View {
             GlobalSearchView()
         case .scenes:
             LibraryView(title: "全部视频", isRootTab: true)
+        case .recentlyPlayed:
+            LibraryView(title: "最近播放", initialSort: .lastPlayedAt, isRootTab: false)
         case .galleries:
             GalleriesView()
         case .images:

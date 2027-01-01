@@ -575,35 +575,54 @@ struct SceneDetailView: View {
     // MARK: - AbyssStash Centered Glass Segmented Tabs
 
     private var tabPickerBar: some View {
-        HStack(spacing: 4) {
-            ForEach(DetailTab.allCases) { tab in
-                let active = selectedTab == tab
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        selectedTab = tab
-                    }
-                } label: {
-                    let countSuffix: String = {
-                        if tab == .markers, let c = scene.sceneMarkers?.count, c > 0 {
-                            return " (\(c))"
+        HStack(spacing: 10) {
+            HStack(spacing: 4) {
+                ForEach(DetailTab.allCases) { tab in
+                    let active = selectedTab == tab
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            selectedTab = tab
                         }
-                        return ""
-                    }()
-                    Text("\(tab.rawValue)\(countSuffix)")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(active ? SFTheme.accentInk : SFTheme.inkSoft)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 8)
-                        .background(active ? SFTheme.accent : Color.clear)
-                        .clipShape(Capsule())
+                    } label: {
+                        let countSuffix: String = {
+                            if tab == .markers, let c = scene.sceneMarkers?.count, c > 0 {
+                                return " (\(c))"
+                            }
+                            return ""
+                        }()
+                        Text("\(tab.rawValue)\(countSuffix)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(active ? SFTheme.accentInk : SFTheme.inkSoft)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 8)
+                            .background(active ? SFTheme.accent : Color.clear)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(4)
+            .background(SFTheme.surfaceElevated.opacity(0.82))
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(SFTheme.border, lineWidth: 1))
+
+            Spacer(minLength: 0)
+
+            Button {
+                editing = true
+            } label: {
+                Label("编辑", systemImage: "pencil")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(SFTheme.ink)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(SFTheme.surfaceElevated.opacity(0.82))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(SFTheme.border, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .disabled(isUpdating)
         }
-        .padding(4)
-        .background(SFTheme.surfaceElevated.opacity(0.82))
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(SFTheme.border, lineWidth: 1))
     }
 
     // MARK: - Tab Content
@@ -715,11 +734,7 @@ struct SceneDetailView: View {
                     .font(.caption)
                     .foregroundColor(SFTheme.muted)
             } else {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 90, maximum: 170), spacing: 8)],
-                    alignment: .leading,
-                    spacing: 8
-                ) {
+                FlowLayout(spacing: 8, lineSpacing: 8, alignment: .leading) {
                     ForEach(tags) { tag in
                         NavigationLink {
                             TagDetailView(entity: tag)
@@ -728,9 +743,8 @@ struct SceneDetailView: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(SFTheme.skyBlue)
                                 .lineLimit(1)
-                                .padding(.horizontal, 11)
+                                .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
-                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(SFTheme.skyBlue.opacity(0.15))
                                 .clipShape(Capsule())
                                 .overlay(Capsule().stroke(SFTheme.skyBlue.opacity(0.30), lineWidth: 1))
@@ -797,13 +811,31 @@ struct SceneDetailView: View {
 
     private var fileInfoSection: some View {
         VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("视频与文件元数据")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(SFTheme.inkSoft)
+                Spacer()
+                Button {
+                    editing = true
+                } label: {
+                    Label("编辑信息", systemImage: "pencil")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(SFTheme.skyBlue)
+                }
+                .buttonStyle(.plain)
+                .disabled(isUpdating)
+            }
+            Divider().background(SFTheme.border)
             if let file = scene.primaryFile {
                 if let path = file.path { infoRow("文件路径", path) }
                 if let w = file.width, let h = file.height { infoRow("分辨率", "\(w) × \(h)") }
+                if scene.durationSeconds > 0 { infoRow("时长", scene.formattedDuration) }
                 if let fps = file.frameRate { infoRow("帧率", String(format: "%.2f fps", fps)) }
                 if let codec = file.videoCodec { infoRow("视频编码", codec) }
                 if let br = file.formattedBitrate { infoRow("码率", br) }
                 if let size = file.formattedSize { infoRow("文件大小", size) }
+                if let date = scene.date, !date.isEmpty { infoRow("发布日期", date) }
                 if let created = scene.createdAt { infoRow("入库时间", created) }
             } else {
                 Text("无文件元数据")
@@ -866,7 +898,8 @@ struct SceneDetailView: View {
                                 url: settings.resolveStashMediaURL(item.paths.screenshot),
                                 apiKey: settings.stashAPIKey,
                                 aspectRatio: 16 / 9,
-                                contentMode: .fill
+                                contentMode: .fill,
+                                fixedWidth: 136
                             ) {
                                 Image(systemName: "film")
                                     .foregroundColor(SFTheme.muted)
