@@ -633,6 +633,8 @@ struct SceneCardView: View {
     let apiKey: String
     let onQuickPlay: () -> Void
 
+    @EnvironmentObject private var settings: AppSettings
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             BoundedAsyncImage(
@@ -643,130 +645,193 @@ struct SceneCardView: View {
             ) {
                 Image(systemName: "film")
                     .font(.title2)
-                    .foregroundColor(.secondary.opacity(0.55))
+                    .foregroundColor(SFTheme.muted.opacity(0.6))
             }
             .overlay(alignment: .topLeading) {
-                HStack(spacing: 5) {
-                    if let star = scene.starRating {
-                        HStack(spacing: 2) {
-                            Image(systemName: "star.fill")
-                                .font(.system(size: 9))
-                                .foregroundColor(.yellow)
-                            Text(String(format: "%.1f", star))
-                                .font(.caption2.monospacedDigit().weight(.semibold))
-                        }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(.black.opacity(0.72))
-                        .foregroundColor(.white)
-                        .clipShape(Capsule())
+                // AbyssStash tiered rating banner
+                if let star = scene.starRating {
+                    let colors = SFTheme.ratingTierColors(for: star)
+                    HStack(spacing: 3) {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 10))
+                        Text(String(format: "%.1f", star))
+                            .font(.system(size: 12, weight: .bold).monospacedDigit())
                     }
+                    .foregroundColor(colors.fg)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(colors.bg)
+                    .clipShape(Capsule())
+                    .padding(9)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                HStack(spacing: 5) {
                     if scene.organized == true {
                         Image(systemName: "checkmark.seal.fill")
                             .font(.caption2)
-                            .foregroundColor(.cyan)
-                            .padding(4)
+                            .foregroundColor(SFTheme.success)
+                            .padding(5)
                             .background(.black.opacity(0.72))
                             .clipShape(Circle())
                     }
+                    Button(action: onQuickPlay) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(SFTheme.ink)
+                            .frame(width: 28, height: 28)
+                            .background(.black.opacity(0.72))
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .padding(8)
-            }
-            .overlay(alignment: .topTrailing) {
-                if let badge = scene.specBadge {
-                    Text(badge)
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(.black.opacity(0.72))
-                        .foregroundColor(.white)
-                        .clipShape(Capsule())
-                        .padding(8)
-                }
+                .padding(9)
             }
             .overlay(alignment: .bottomLeading) {
-                Button(action: onQuickPlay) {
-                    Image(systemName: "play.fill")
-                        .font(.caption2)
-                        .foregroundColor(.white)
-                        .frame(width: 30, height: 30)
-                        .background(.black.opacity(0.72))
-                        .clipShape(Circle())
-                        .overlay(
-                            Circle().stroke(Color.white.opacity(0.28), lineWidth: 1)
-                        )
+                // AbyssStash bottom-left spec & duration pills (lifted if progress bar present)
+                HStack(spacing: 5) {
+                    if let res = scene.resolutionLabel {
+                        Text(res.uppercased())
+                            .font(.system(size: 11, weight: .bold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(.black.opacity(0.72))
+                            .foregroundColor(SFTheme.ink)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 1))
+                    }
+                    if scene.durationSeconds > 0 {
+                        Text(scene.formattedDuration)
+                            .font(.system(size: 11, weight: .bold).monospacedDigit())
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(.black.opacity(0.72))
+                            .foregroundColor(SFTheme.ink)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 1))
+                    }
                 }
-                .buttonStyle(.plain)
-                .padding(8)
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if scene.durationSeconds > 0 {
-                    Text(scene.formattedDuration)
-                        .font(.caption2.monospacedDigit().weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(.black.opacity(0.78))
-                        .foregroundColor(.white)
-                        .cornerRadius(5)
-                        .padding(8)
-                }
+                .padding(.leading, 9)
+                .padding(.bottom, scene.resumeProgress != nil ? 22 : 9)
             }
             .overlay(alignment: .bottom) {
+                // AbyssStash floating 6px pill progress bar
                 if let progress = scene.resumeProgress {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Rectangle()
-                                .fill(Color.white.opacity(0.25))
-                            Rectangle()
-                                .fill(Color.cyan)
-                                .frame(width: geo.size.width * progress)
+                            Capsule()
+                                .fill(Color.black.opacity(0.66))
+                            Capsule()
+                                .fill(SFTheme.ink.opacity(0.92))
+                                .frame(width: max(6, geo.size.width * progress))
                         }
                     }
-                    .frame(height: 3)
+                    .frame(height: 5)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 9)
                 }
             }
 
+            // Card Body (AbyssStash .card-section)
             VStack(alignment: .leading, spacing: 6) {
                 Text(scene.displayTitle)
-                    .font(.subheadline.weight(.medium))
+                    .font(.system(size: 15.5, weight: .bold))
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
-                    .foregroundColor(.primary)
+                    .foregroundColor(SFTheme.ink)
 
                 HStack(spacing: 8) {
-                    if let studio = scene.studio?.name, !studio.isEmpty {
+                    if let date = scene.date, !date.isEmpty {
+                        Text(date)
+                    } else if let studio = scene.studio?.name, !studio.isEmpty {
                         Text(studio)
-                            .lineLimit(1)
-                    } else if let firstPerf = scene.performers?.first?.name, !firstPerf.isEmpty {
-                        Text(firstPerf)
-                            .lineLimit(1)
+                            .foregroundColor(SFTheme.gold)
                     }
-
                     Spacer(minLength: 4)
-
                     if let captions = scene.captions, !captions.isEmpty {
                         Image(systemName: "captions.bubble.fill")
-                            .foregroundColor(.cyan.opacity(0.85))
+                            .foregroundColor(SFTheme.inkSoft)
                     }
                     if let plays = scene.playCount, plays > 0 {
                         Label("\(plays)", systemImage: "play.circle")
-                            .labelStyle(.titleAndIcon)
                     }
                     if let o = scene.oCounter, o > 0 {
                         Label("\(o)", systemImage: "flame.fill")
-                            .foregroundColor(.orange.opacity(0.9))
+                            .foregroundColor(SFTheme.gold)
                     }
                 }
                 .font(.caption2)
-                .foregroundColor(.secondary)
+                .foregroundColor(SFTheme.muted)
+
+                // AbyssStash Footer Strip: overlapping performer avatars + frosted tag chips
+                let performers = scene.performers ?? []
+                let tags = scene.tags ?? []
+                if !performers.isEmpty || !tags.isEmpty {
+                    Divider()
+                        .background(Color.white.opacity(0.12))
+                        .padding(.top, 2)
+
+                    HStack(spacing: 8) {
+                        if !performers.isEmpty {
+                            HStack(spacing: -10) {
+                                ForEach(performers.prefix(3)) { perf in
+                                    SFTheme.surfaceElevated
+                                        .frame(width: 30, height: 30)
+                                        .overlay(alignment: .top) {
+                                            CachedAsyncImage(
+                                                url: settings.resolveStashMediaURL(perf.imagePath),
+                                                apiKey: apiKey,
+                                                contentMode: .fill
+                                            ) {
+                                                Image(systemName: "person.fill")
+                                                    .font(.caption2)
+                                                    .foregroundColor(SFTheme.muted)
+                                            }
+                                        }
+                                        .clipShape(Circle())
+                                        .overlay(Circle().stroke(SFTheme.surfaceElevated, lineWidth: 1.5))
+                                }
+                            }
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if !tags.isEmpty {
+                            HStack(spacing: 4) {
+                                ForEach(tags.prefix(2)) { tag in
+                                    Text(tag.name)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundColor(SFTheme.accent)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3.5)
+                                        .background(SFTheme.accent.opacity(0.12))
+                                        .clipShape(Capsule())
+                                        .overlay(Capsule().stroke(SFTheme.accent.opacity(0.26), lineWidth: 0.8))
+                                }
+                                if tags.count > 2 {
+                                    Text("+\(tags.count - 2)")
+                                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                        .foregroundColor(SFTheme.inkSoft)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 3.5)
+                                        .background(SFTheme.surface.opacity(0.7))
+                                        .clipShape(Capsule())
+                                }
+                            }
+                        }
+                    }
+                    .padding(.top, 2)
+                }
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 10)
         }
-        .background(SFTheme.surface)
-        .cornerRadius(13)
+        .background(SFTheme.cardFill)
+        .cornerRadius(12)
         .overlay(
-            RoundedRectangle(cornerRadius: 13)
+            RoundedRectangle(cornerRadius: 12)
                 .stroke(SFTheme.border, lineWidth: 1)
         )
         .contentShape(Rectangle())

@@ -1,15 +1,23 @@
 import SwiftUI
 import UIKit
 
+private enum DetailTab: String, CaseIterable, Identifiable {
+    case overview = "简介"
+    case markers = "标记"
+    case fileInfo = "文件信息"
+
+    var id: String { rawValue }
+}
+
 struct SceneDetailView: View {
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State var scene: StashScene
+    @State private var selectedTab: DetailTab = .overview
     @State private var launchRequest: PlaybackLaunchRequest?
     @State private var isUpdating: Bool = false
     @State private var showTagPicker: Bool = false
-    @State private var showFileDetails: Bool = false
     @State private var statusBanner: String?
     @State private var similarScenes: [StashScene] = []
 
@@ -17,48 +25,35 @@ struct SceneDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                if sizeClass == .regular {
-                    HStack(alignment: .top, spacing: 22) {
+            if sizeClass == .regular {
+                // AbyssStash 2-Column Watch Layout: Main Left + "推荐视频" Right Rail
+                HStack(alignment: .top, spacing: 22) {
+                    VStack(alignment: .leading, spacing: 18) {
                         heroBanner
-                            .frame(maxWidth: 520)
-                        VStack(alignment: .leading, spacing: 14) {
-                            titleAndActionsSection
-                            playLaunchBar
-                        }
+                        headerAndToolbarSection
+                        tabPickerBar
+                        tabContentSection
                     }
-                    .padding(18)
-                    .background(SFTheme.surface)
-                    .cornerRadius(16)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16)
-                            .stroke(SFTheme.border, lineWidth: 1)
-                    )
-                } else {
-                    VStack(spacing: 12) {
-                        heroBanner
-                        playLaunchBar
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    recommendationsRail
+                        .frame(width: 336)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+            } else {
+                VStack(alignment: .leading, spacing: 18) {
+                    heroBanner
+                    headerAndToolbarSection
+                    tabPickerBar
+                    tabContentSection
+                    if !similarScenes.isEmpty {
+                        recommendationsRail
                     }
-                    titleAndActionsSection
                 }
-                if let performers = scene.performers, !performers.isEmpty {
-                    performersSection(performers)
-                }
-                tagsSection
-                if let markers = scene.sceneMarkers, !markers.isEmpty {
-                    markersSection(markers)
-                }
-                if let details = scene.details?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !details.isEmpty {
-                    detailsSection(details)
-                }
-                fileInfoSection
-                if !similarScenes.isEmpty {
-                    similarScenesSection
-                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
         }
         .background(SFTheme.canvas)
         .navigationTitle("视频详情")
@@ -73,7 +68,8 @@ struct SceneDetailView: View {
             PlayerView(
                 scene: req.scene,
                 initialStartTime: req.startAt,
-                initialMode: req.preferredMode
+                initialMode: req.preferredMode,
+                playlist: req.playlist
             )
             .environmentObject(settings)
         }
@@ -88,7 +84,7 @@ struct SceneDetailView: View {
         }
     }
 
-    // MARK: - Hero Banner & Play Actions
+    // MARK: - 16:9 Hero Player Poster
 
     private var heroBanner: some View {
         BoundedAsyncImage(
@@ -99,111 +95,93 @@ struct SceneDetailView: View {
         ) {
             Image(systemName: "film")
                 .font(.largeTitle)
-                .foregroundColor(.secondary)
+                .foregroundColor(SFTheme.muted)
         }
         .overlay {
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.65)],
-                startPoint: .center,
-                endPoint: .bottom
-            )
+            Color.black.opacity(0.28)
         }
         .overlay {
             Button {
                 let start = scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0
-                launchRequest = PlaybackLaunchRequest(scene: scene, startAt: start, preferredMode: nil)
+                launchRequest = PlaybackLaunchRequest(
+                    scene: scene,
+                    startAt: start,
+                    preferredMode: nil,
+                    playlist: [scene] + similarScenes
+                )
             } label: {
-                Image(systemName: "play.circle.fill")
-                    .font(.system(size: 62))
-                    .foregroundColor(.white)
-                    .shadow(color: .black.opacity(0.65), radius: 10)
+                HStack(spacing: 10) {
+                    Image(systemName: "play.fill")
+                        .font(.title3.weight(.bold))
+                    Text(scene.resumeProgress != nil ? "继续播放 \(formatTime(scene.resumeTime ?? 0))" : "播放")
+                        .font(.headline.weight(.bold))
+                }
+                .foregroundColor(SFTheme.accentInk)
+                .padding(.horizontal, 26)
+                .padding(.vertical, 13)
+                .background(SFTheme.accent)
+                .clipShape(Capsule())
+                .shadow(color: .black.opacity(0.55), radius: 14, x: 0, y: 6)
             }
+            .buttonStyle(.plain)
         }
-        .overlay(alignment: .topTrailing) {
-            if let badge = scene.specBadge {
-                Text(badge)
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.black.opacity(0.75))
-                    .foregroundColor(.white)
-                    .clipShape(Capsule())
-                    .padding(12)
+        .overlay(alignment: .bottomLeading) {
+            HStack(spacing: 6) {
+                if let res = scene.resolutionLabel {
+                    Text(res.uppercased())
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.black.opacity(0.75))
+                        .foregroundColor(SFTheme.ink)
+                        .clipShape(Capsule())
+                }
+                if scene.durationSeconds > 0 {
+                    Text(scene.formattedDuration)
+                        .font(.caption2.monospacedDigit().weight(.bold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.black.opacity(0.75))
+                        .foregroundColor(SFTheme.ink)
+                        .clipShape(Capsule())
+                }
             }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if scene.durationSeconds > 0 {
-                Text(scene.formattedDuration)
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.black.opacity(0.8))
-                    .foregroundColor(.white)
-                    .cornerRadius(6)
-                    .padding(12)
-            }
+            .padding(.leading, 14)
+            .padding(.bottom, scene.resumeProgress != nil ? 22 : 12)
         }
         .overlay(alignment: .bottom) {
             if let progress = scene.resumeProgress {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Rectangle().fill(Color.white.opacity(0.25))
-                        Rectangle()
-                            .fill(Color.cyan)
-                            .frame(width: geo.size.width * progress)
+                        Capsule().fill(Color.black.opacity(0.66))
+                        Capsule()
+                            .fill(SFTheme.ink.opacity(0.92))
+                            .frame(width: max(6, geo.size.width * progress))
                     }
                 }
-                .frame(height: 4)
+                .frame(height: 5)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
             }
         }
+        .background(Color.black)
         .cornerRadius(14)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(SFTheme.border, lineWidth: 1)
+        )
     }
 
-    private var playLaunchBar: some View {
-        HStack(spacing: 10) {
-            if let resume = scene.resumeTime, scene.resumeProgress != nil {
-                Button {
-                    launchRequest = PlaybackLaunchRequest(scene: scene, startAt: resume, preferredMode: nil)
-                } label: {
-                    Label("继续播放 \(formatTime(resume))", systemImage: "play.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(settings.accentColor)
-                .foregroundColor(.black)
+    // MARK: - AbyssStash Title, Studio Row & Glass Pill Toolbars
 
-                Button {
-                    launchRequest = PlaybackLaunchRequest(scene: scene, startAt: 0, preferredMode: nil)
-                } label: {
-                    Label("从头播放", systemImage: "backward.end.fill")
-                        .font(.subheadline.weight(.medium))
-                }
-                .buttonStyle(.bordered)
-            } else {
-                Button {
-                    launchRequest = PlaybackLaunchRequest(scene: scene, startAt: 0, preferredMode: nil)
-                } label: {
-                    Label("立即播放", systemImage: "play.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(settings.accentColor)
-                .foregroundColor(.black)
-            }
-        }
-    }
-
-    // MARK: - Title, Studio, Rating, O-Counter, Organized
-
-    private var titleAndActionsSection: some View {
+    private var headerAndToolbarSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(scene.displayTitle)
                 .font(.title2.bold())
-                .foregroundColor(.primary)
+                .foregroundColor(SFTheme.ink)
 
-            HStack(spacing: 12) {
+            HStack(alignment: .center, spacing: 14) {
+                // Studio avatar + name + subheader
                 if let studio = scene.studio {
                     NavigationLink {
                         LibraryView(
@@ -212,95 +190,105 @@ struct SceneDetailView: View {
                             isRootTab: false
                         )
                     } label: {
-                        Label(studio.name, systemImage: "building.2.fill")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.cyan.opacity(0.18))
-                            .foregroundColor(.cyan)
-                            .clipShape(Capsule())
+                        HStack(spacing: 10) {
+                            SFTheme.surfaceElevated
+                                .frame(width: 42, height: 42)
+                                .overlay {
+                                    CachedAsyncImage(
+                                        url: settings.resolveStashMediaURL(studio.imagePath),
+                                        apiKey: settings.stashAPIKey,
+                                        contentMode: .fit
+                                    ) {
+                                        Image(systemName: "building.2.fill")
+                                            .font(.callout)
+                                            .foregroundColor(SFTheme.gold)
+                                    }
+                                    .padding(4)
+                                }
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(SFTheme.borderStrong, lineWidth: 1))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(studio.name)
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundColor(SFTheme.ink)
+                                subheaderMetaText
+                            }
+                        }
                     }
                     .buttonStyle(.plain)
+                } else {
+                    subheaderMetaText
                 }
 
-                if let date = scene.date, !date.isEmpty {
-                    Label(date, systemImage: "calendar")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
+                Spacer(minLength: 8)
 
-                if let plays = scene.playCount {
-                    Label("\(plays) 次播放", systemImage: "play.circle")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
+                // AbyssStash Frosted Pill Toolbars
+                HStack(spacing: 8) {
+                    // 5-Star Rating Pill
+                    HStack(spacing: 3) {
+                        let currentStars = Int(((Double(scene.rating100 ?? 0)) / 20.0).rounded())
+                        ForEach(1...5, id: \.self) { star in
+                            Button {
+                                let newRating100: Int? = (star == currentStars) ? nil : star * 20
+                                Task { await updateRating(newRating100) }
+                            } label: {
+                                Image(systemName: star <= currentStars ? "star.fill" : "star")
+                                    .font(.subheadline)
+                                    .foregroundColor(star <= currentStars ? SFTheme.gold : SFTheme.muted)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isUpdating)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 40)
+                    .background(SFTheme.surfaceElevated.opacity(0.82))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(SFTheme.border, lineWidth: 1))
 
-            // Interactive Stash Controls
-            HStack(spacing: 14) {
-                // 5-Star Rating
-                HStack(spacing: 4) {
-                    let currentStars = Int(((Double(scene.rating100 ?? 0)) / 20.0).rounded())
-                    ForEach(1...5, id: \.self) { star in
+                    // Action Pill (Play Count, O-Counter +1, Organized)
+                    HStack(spacing: 12) {
+                        if let plays = scene.playCount {
+                            HStack(spacing: 4) {
+                                Image(systemName: "play.fill")
+                                    .font(.caption2)
+                                Text("\(plays)")
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                            }
+                            .foregroundColor(SFTheme.inkSoft)
+                        }
+
                         Button {
-                            let newRating100: Int? = (star == currentStars) ? nil : star * 20
-                            Task { await updateRating(newRating100) }
+                            Task { await incrementO() }
                         } label: {
-                            Image(systemName: star <= currentStars ? "star.fill" : "star")
-                                .font(.title3)
-                                .foregroundColor(star <= currentStars ? .yellow : .secondary)
+                            HStack(spacing: 4) {
+                                Image(systemName: "flame.fill")
+                                    .foregroundColor(SFTheme.gold)
+                                Text("\(scene.oCounter ?? 0)")
+                                    .font(.caption.monospacedDigit().weight(.bold))
+                                    .foregroundColor(SFTheme.ink)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isUpdating)
+
+                        Button {
+                            Task { await toggleOrganized() }
+                        } label: {
+                            let org = scene.organized == true
+                            Image(systemName: org ? "checkmark.seal.fill" : "checkmark.seal")
+                                .foregroundColor(org ? SFTheme.success : SFTheme.muted)
                         }
                         .buttonStyle(.plain)
                         .disabled(isUpdating)
                     }
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
+                    .background(SFTheme.surfaceElevated.opacity(0.82))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(SFTheme.border, lineWidth: 1))
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color(white: 0.14))
-                .cornerRadius(10)
-
-                // O-Counter +1
-                Button {
-                    Task { await incrementO() }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "flame.fill")
-                            .foregroundColor(.orange)
-                        Text("O: \(scene.oCounter ?? 0)")
-                            .font(.subheadline.monospacedDigit().weight(.semibold))
-                        Text("+1")
-                            .font(.caption.weight(.bold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.orange.opacity(0.25))
-                            .foregroundColor(.orange)
-                            .clipShape(Capsule())
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color(white: 0.14))
-                    .cornerRadius(10)
-                }
-                .buttonStyle(.plain)
-                .disabled(isUpdating)
-
-                // Organized toggle
-                Button {
-                    Task { await toggleOrganized() }
-                } label: {
-                    let org = scene.organized == true
-                    Label(org ? "已整理" : "未整理", systemImage: org ? "checkmark.seal.fill" : "checkmark.seal")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundColor(org ? .cyan : .secondary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(org ? Color.cyan.opacity(0.16) : Color(white: 0.14))
-                        .cornerRadius(10)
-                }
-                .buttonStyle(.plain)
-                .disabled(isUpdating)
-
-                Spacer(minLength: 0)
             }
 
             if let statusBanner {
@@ -311,15 +299,101 @@ struct SceneDetailView: View {
         }
     }
 
-    // MARK: - Performers
+    private var subheaderMetaText: some View {
+        let parts: [String] = [
+            scene.date,
+            scene.fpsLabel,
+            scene.resolutionLabel
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        return Text(parts.joined(separator: " · "))
+            .font(.caption)
+            .foregroundColor(SFTheme.inkSoft)
+    }
+
+    // MARK: - AbyssStash Centered Glass Segmented Tabs
+
+    private var tabPickerBar: some View {
+        HStack(spacing: 4) {
+            ForEach(DetailTab.allCases) { tab in
+                let active = selectedTab == tab
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        selectedTab = tab
+                    }
+                } label: {
+                    let countSuffix: String = {
+                        if tab == .markers, let c = scene.sceneMarkers?.count, c > 0 {
+                            return " (\(c))"
+                        }
+                        return ""
+                    }()
+                    Text("\(tab.rawValue)\(countSuffix)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(active ? SFTheme.accentInk : SFTheme.inkSoft)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 8)
+                        .background(active ? SFTheme.accent : Color.clear)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background(SFTheme.surfaceElevated.opacity(0.82))
+        .clipShape(Capsule())
+        .overlay(Capsule().stroke(SFTheme.border, lineWidth: 1))
+    }
+
+    // MARK: - Tab Content
+
+    @ViewBuilder
+    private var tabContentSection: some View {
+        switch selectedTab {
+        case .overview:
+            VStack(alignment: .leading, spacing: 18) {
+                if let details = scene.details?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !details.isEmpty {
+                    Text(details)
+                        .font(.subheadline)
+                        .foregroundColor(SFTheme.inkSoft)
+                        .lineSpacing(4)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(SFTheme.surface)
+                        .cornerRadius(12)
+                }
+
+                if let performers = scene.performers, !performers.isEmpty {
+                    performersSection(performers)
+                }
+
+                tagsSection
+            }
+        case .markers:
+            if let markers = scene.sceneMarkers, !markers.isEmpty {
+                markersSection(markers)
+            } else {
+                Text("暂无场景标记（可在播放器顶栏点击书签图标添加）")
+                    .font(.subheadline)
+                    .foregroundColor(SFTheme.muted)
+                    .padding(20)
+                    .frame(maxWidth: .infinity)
+                    .background(SFTheme.surface)
+                    .cornerRadius(12)
+            }
+        case .fileInfo:
+            fileInfoSection
+        }
+    }
 
     private func performersSection(_ performers: [StashPerformerSummary]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("演员 (\(performers.count))")
-                .font(.headline)
+                .font(.subheadline.weight(.bold))
+                .foregroundColor(SFTheme.inkSoft)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     ForEach(performers) { perf in
                         NavigationLink {
                             LibraryView(
@@ -332,34 +406,30 @@ struct SceneDetailView: View {
                             )
                         } label: {
                             HStack(spacing: 10) {
-                                CachedAsyncImage(
-                                    url: settings.resolveStashMediaURL(perf.imagePath),
-                                    apiKey: settings.stashAPIKey,
-                                    contentMode: .fill
-                                ) {
-                                    Image(systemName: "person.fill")
-                                        .foregroundColor(.secondary)
-                                }
-                                .frame(width: 44, height: 44)
-                                .background(Color(white: 0.18))
-                                .clipShape(Circle())
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(perf.name)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundColor(.primary)
-                                    if perf.favorite == true {
-                                        Label("收藏", systemImage: "heart.fill")
-                                            .font(.caption2)
-                                            .foregroundColor(.pink)
+                                SFTheme.surfaceElevated
+                                    .frame(width: 40, height: 40)
+                                    .overlay(alignment: .top) {
+                                        CachedAsyncImage(
+                                            url: settings.resolveStashMediaURL(perf.imagePath),
+                                            apiKey: settings.stashAPIKey,
+                                            contentMode: .fill
+                                        ) {
+                                            Image(systemName: "person.fill")
+                                                .foregroundColor(SFTheme.muted)
+                                        }
                                     }
-                                }
+                                    .clipShape(Circle())
+
+                                Text(perf.name)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(SFTheme.lavender)
                             }
                             .padding(.trailing, 14)
-                            .padding(.leading, 6)
-                            .padding(.vertical, 6)
-                            .background(Color(white: 0.14))
+                            .padding(.leading, 5)
+                            .padding(.vertical, 5)
+                            .background(SFTheme.lavender.opacity(0.14))
                             .clipShape(Capsule())
+                            .overlay(Capsule().stroke(SFTheme.lavender.opacity(0.30), lineWidth: 1))
                         }
                         .buttonStyle(.plain)
                     }
@@ -368,31 +438,30 @@ struct SceneDetailView: View {
         }
     }
 
-    // MARK: - Tags
-
     private var tagsSection: some View {
         let tags = scene.tags ?? []
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("标签 (\(tags.count))")
-                    .font(.headline)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(SFTheme.inkSoft)
                 Spacer()
                 Button {
                     showTagPicker = true
                 } label: {
                     Label("管理标签", systemImage: "plus.circle")
-                        .font(.subheadline)
-                        .foregroundColor(.cyan)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(SFTheme.skyBlue)
                 }
             }
 
             if tags.isEmpty {
-                Text("暂无标签，点击右上角添加")
+                Text("暂无标签")
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(SFTheme.muted)
             } else {
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 95, maximum: 180), spacing: 8)],
+                    columns: [GridItem(.adaptive(minimum: 90, maximum: 170), spacing: 8)],
                     alignment: .leading,
                     spacing: 8
                 ) {
@@ -404,20 +473,16 @@ struct SceneDetailView: View {
                                 isRootTab: false
                             )
                         } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "tag.fill")
-                                    .font(.system(size: 10))
-                                    .foregroundColor(.cyan)
-                                Text(tag.name)
-                                    .font(.caption.weight(.medium))
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color(white: 0.14))
-                            .foregroundColor(.primary)
-                            .cornerRadius(8)
+                            Text(tag.name)
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(SFTheme.skyBlue)
+                                .lineLimit(1)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(SFTheme.skyBlue.opacity(0.15))
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(SFTheme.skyBlue.opacity(0.30), lineWidth: 1))
                         }
                         .buttonStyle(.plain)
                     }
@@ -425,156 +490,191 @@ struct SceneDetailView: View {
             }
         }
     }
-
-    // MARK: - Scene Markers
 
     private func markersSection(_ markers: [StashSceneMarker]) -> some View {
         let sorted = markers.sorted { $0.seconds < $1.seconds }
-        return VStack(alignment: .leading, spacing: 10) {
-            Text("场景标记 (\(sorted.count))")
-                .font(.headline)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(sorted) { marker in
-                        Button {
-                            launchRequest = PlaybackLaunchRequest(
-                                scene: scene,
-                                startAt: marker.seconds,
-                                preferredMode: nil
-                            )
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ZStack {
-                                    Rectangle().fill(Color(white: 0.16))
-                                    CachedAsyncImage(
-                                        url: settings.resolveStashMediaURL(marker.screenshot),
-                                        apiKey: settings.stashAPIKey,
-                                        contentMode: .fill
-                                    ) {
-                                        Image(systemName: "bookmark.fill")
-                                            .foregroundColor(.secondary)
-                                    }
-                                }
-                                .frame(width: 170, height: 96)
-                                .clipped()
-                                .overlay(alignment: .bottomTrailing) {
-                                    Text(formatTime(marker.seconds))
-                                        .font(.caption2.monospacedDigit().weight(.semibold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(.black.opacity(0.8))
-                                        .foregroundColor(.cyan)
-                                        .cornerRadius(4)
-                                        .padding(6)
-                                }
-                                .cornerRadius(9)
-
-                                Text(marker.displayTitle)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundColor(.primary)
-                                    .lineLimit(1)
-                                    .frame(width: 170, alignment: .leading)
-                            }
+        return LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 165, maximum: 220), spacing: 12)],
+            spacing: 12
+        ) {
+            ForEach(sorted) { marker in
+                Button {
+                    launchRequest = PlaybackLaunchRequest(
+                        scene: scene,
+                        startAt: marker.seconds,
+                        preferredMode: nil,
+                        playlist: [scene] + similarScenes
+                    )
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        BoundedAsyncImage(
+                            url: settings.resolveStashMediaURL(marker.screenshot),
+                            apiKey: settings.stashAPIKey,
+                            aspectRatio: 16 / 9,
+                            contentMode: .fill
+                        ) {
+                            Image(systemName: "bookmark.fill")
+                                .foregroundColor(SFTheme.muted)
                         }
-                        .buttonStyle(.plain)
+                        .overlay(alignment: .bottomTrailing) {
+                            Text(formatTime(marker.seconds))
+                                .font(.caption2.monospacedDigit().weight(.bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(.black.opacity(0.82))
+                                .foregroundColor(SFTheme.ink)
+                                .cornerRadius(4)
+                                .padding(6)
+                        }
+                        .cornerRadius(9)
+
+                        Text(marker.displayTitle)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SFTheme.ink)
+                            .lineLimit(1)
                     }
                 }
+                .buttonStyle(.plain)
             }
-        }
-    }
-
-    // MARK: - Details & File Info
-
-    private func detailsSection(_ details: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("简介")
-                .font(.headline)
-            Text(details)
-                .font(.subheadline)
-                .foregroundColor(.secondary)
         }
     }
 
     private var fileInfoSection: some View {
-        DisclosureGroup("文件与编码信息", isExpanded: $showFileDetails) {
+        VStack(alignment: .leading, spacing: 10) {
             if let file = scene.primaryFile {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let path = file.path {
-                        infoRow("路径", path)
-                    }
-                    if let w = file.width, let h = file.height {
-                        infoRow("分辨率", "\(w) × \(h)")
-                    }
-                    if let fps = file.frameRate {
-                        infoRow("帧率", String(format: "%.2f fps", fps))
-                    }
-                    if let codec = file.videoCodec {
-                        infoRow("视频编码", codec)
-                    }
-                    if let br = file.formattedBitrate {
-                        infoRow("码率", br)
-                    }
-                    if let size = file.formattedSize {
-                        infoRow("文件大小", size)
-                    }
-                }
-                .padding(.top, 8)
+                if let path = file.path { infoRow("文件路径", path) }
+                if let w = file.width, let h = file.height { infoRow("分辨率", "\(w) × \(h)") }
+                if let fps = file.frameRate { infoRow("帧率", String(format: "%.2f fps", fps)) }
+                if let codec = file.videoCodec { infoRow("视频编码", codec) }
+                if let br = file.formattedBitrate { infoRow("码率", br) }
+                if let size = file.formattedSize { infoRow("文件大小", size) }
+                if let created = scene.createdAt { infoRow("入库时间", created) }
             } else {
                 Text("无文件元数据")
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(SFTheme.muted)
             }
         }
         .padding(14)
-        .background(Color(white: 0.12))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SFTheme.surface)
         .cornerRadius(12)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(SFTheme.border, lineWidth: 1))
     }
 
     private func infoRow(_ key: String, _ value: String) -> some View {
         HStack(alignment: .top) {
             Text(key)
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundColor(SFTheme.muted)
                 .frame(width: 72, alignment: .leading)
             Text(value)
                 .font(.caption.monospaced())
-                .foregroundColor(.primary)
+                .foregroundColor(SFTheme.ink)
                 .textSelection(.enabled)
             Spacer(minLength: 0)
         }
     }
 
-    // MARK: - Similar Scenes
+    // MARK: - AbyssStash Right Rail ("推荐视频" + "换一批")
 
-    private var similarScenesSection: some View {
+    private var recommendationsRail: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("相似推荐")
-                .font(.headline)
+            HStack {
+                Text("推荐视频")
+                    .font(.headline.bold())
+                    .foregroundColor(SFTheme.ink)
+                Spacer()
+                Button {
+                    Task { await loadSimilarScenes() }
+                } label: {
+                    Label("换一批", systemImage: "shuffle")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(SFTheme.inkSoft)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(SFTheme.surfaceElevated.opacity(0.85))
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(SFTheme.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 14) {
-                    ForEach(similarScenes) { item in
-                        NavigationLink {
-                            SceneDetailView(scene: item)
-                        } label: {
-                            SceneCardView(
-                                scene: item,
-                                thumbnailURL: settings.resolveStashMediaURL(item.paths.screenshot),
+            LazyVStack(spacing: 10) {
+                ForEach(similarScenes) { item in
+                    NavigationLink {
+                        SceneDetailView(scene: item)
+                    } label: {
+                        HStack(alignment: .top, spacing: 10) {
+                            BoundedAsyncImage(
+                                url: settings.resolveStashMediaURL(item.paths.screenshot),
                                 apiKey: settings.stashAPIKey,
-                                onQuickPlay: {
-                                    launchRequest = PlaybackLaunchRequest(
-                                        scene: item,
-                                        startAt: item.resumeProgress != nil ? (item.resumeTime ?? 0) : 0,
-                                        preferredMode: nil,
-                                        playlist: similarScenes
-                                    )
+                                aspectRatio: 16 / 9,
+                                contentMode: .fill
+                            ) {
+                                Image(systemName: "film")
+                                    .foregroundColor(SFTheme.muted)
+                            }
+                            .frame(width: 136)
+                            .overlay(alignment: .bottomTrailing) {
+                                if item.durationSeconds > 0 {
+                                    Text(item.formattedDuration)
+                                        .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(.black.opacity(0.86))
+                                        .foregroundColor(SFTheme.ink)
+                                        .cornerRadius(4)
+                                        .padding(4)
                                 }
-                            )
-                            .frame(width: 250)
+                            }
+                            .cornerRadius(8)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.displayTitle)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundColor(SFTheme.ink)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+
+                                if let sub = item.studio?.name ?? item.performers?.first?.name {
+                                    Text(sub)
+                                        .font(.caption2)
+                                        .foregroundColor(SFTheme.muted)
+                                        .lineLimit(1)
+                                }
+
+                                HStack(spacing: 4) {
+                                    if let res = item.resolutionLabel {
+                                        Text(res)
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundColor(SFTheme.inkSoft)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(Color.white.opacity(0.08))
+                                            .cornerRadius(4)
+                                    }
+                                    if let firstTag = item.tags?.first {
+                                        Text(firstTag.name)
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundColor(SFTheme.inkSoft)
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(SFTheme.surfaceElevated.opacity(0.85))
+                                            .clipShape(Capsule())
+                                            .overlay(Capsule().stroke(SFTheme.border, lineWidth: 0.8))
+                                    }
+                                }
+                            }
+                            Spacer(minLength: 0)
                         }
-                        .buttonStyle(.plain)
+                        .padding(8)
+                        .background(SFTheme.surface.opacity(0.65))
+                        .cornerRadius(10)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(SFTheme.border, lineWidth: 1))
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -704,7 +804,7 @@ private struct TagPickerSheet: View {
                     } label: {
                         HStack {
                             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(selected ? .cyan : .secondary)
+                                .foregroundColor(selected ? SFTheme.skyBlue : .secondary)
                             Text(tag.name)
                                 .foregroundColor(.primary)
                             Spacer()

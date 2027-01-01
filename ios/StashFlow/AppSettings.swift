@@ -11,11 +11,11 @@ final class AppSettings: ObservableObject {
     @AppStorage("rifeEnhanceMode") var rifeEnhanceModeRaw: String = EnhanceMode.off.rawValue
     @AppStorage("defaultPlaybackMode") var defaultPlaybackModeRaw: String = PlaybackMode.original.rawValue
     @AppStorage("tapCardOpensDetail") var tapCardOpensDetail: Bool = true
-    @AppStorage("accentPreset") var accentPresetRaw: String = AccentPreset.cyan.rawValue
+    @AppStorage("accentPreset") var accentPresetRaw: String = AccentPreset.abyssWhite.rawValue
     @AppStorage("cardDensity") var cardDensityRaw: String = CardDensity.standard.rawValue
 
     var accentPreset: AccentPreset {
-        get { AccentPreset(rawValue: accentPresetRaw) ?? .cyan }
+        get { AccentPreset(rawValue: accentPresetRaw) ?? .abyssWhite }
         set { accentPresetRaw = newValue.rawValue }
     }
 
