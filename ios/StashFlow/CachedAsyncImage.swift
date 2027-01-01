@@ -337,6 +337,7 @@ struct CachedAsyncImage<Placeholder: View>: View {
             .frame(width: size.width, height: size.height, alignment: alignment)
             .task(id: visible ? request : nil) {
                 guard visible, let request, loaded?.request != request else { return }
+                if ImageCacheManager.shared.cachedAsset(for: request.url, apiKey: apiKey, target: target) != nil { return }
                 let asset = await ImageCacheManager.shared.loadAsset(from: request.url, apiKey: apiKey, target: target)
                 if !Task.isCancelled { loaded = asset.map { (request, $0) } }
             }
@@ -350,7 +351,6 @@ struct CachedAsyncImage<Placeholder: View>: View {
                     }
                 }
             }
-            .onDisappear { loaded = nil }
         }
     }
 

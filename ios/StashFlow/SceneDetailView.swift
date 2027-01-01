@@ -56,6 +56,7 @@ struct PlaybackDetailView: View {
 
     var body: some View {
         NavigationStack { detail }
+            .background(CrossDissolveModal())
     }
 
     private var detail: some View {
@@ -68,6 +69,32 @@ struct PlaybackDetailView: View {
             returnToSource: { dismiss() }
         )
     }
+}
+
+private struct CrossDissolveModal: UIViewControllerRepresentable {
+    final class Probe: UIViewController {
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            apply()
+        }
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            apply()
+        }
+        private func apply() {
+            var current: UIViewController? = self
+            while let vc = current {
+                if vc.presentingViewController != nil {
+                    vc.modalTransitionStyle = .crossDissolve
+                    break
+                }
+                current = vc.parent
+            }
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Probe { Probe() }
+    func updateUIViewController(_ uiViewController: Probe, context: Context) {}
 }
 
 struct SceneDetailView: View {
@@ -208,7 +235,7 @@ struct SceneDetailView: View {
         .navigationTitle("视频详情")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(returnToSource != nil)
-        .toolbar(expanded ? .hidden : .visible, for: .navigationBar)
+        .toolbar(.visible, for: .navigationBar)
         .toolbar {
             if let returnToSource {
                 ToolbarItem(placement: .navigationBarLeading) {

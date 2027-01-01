@@ -274,7 +274,7 @@ struct MarkersView: View {
                             .font(.caption.monospacedDigit().weight(.semibold))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(Color.black.opacity(0.68), in: Capsule())
                             .padding(10)
                     }
                     Text(marker.displayTitle)

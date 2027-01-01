@@ -143,7 +143,7 @@ private struct GroupCard: View {
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(Color.black.opacity(0.68), in: Capsule())
                         .padding(8)
                     }
                 Text(group.name)
@@ -316,7 +316,7 @@ struct GroupDetailView: View {
                 Image(systemName: "play.fill")
                     .font(.subheadline)
                     .frame(width: 44, height: 44)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .background(Color.black.opacity(0.68), in: Circle())
             }
             .accessibilityLabel("从此处连播")
         }

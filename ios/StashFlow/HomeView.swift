@@ -303,7 +303,6 @@ struct HomeView: View {
                             .foregroundColor(SFTheme.accentInk)
                             .frame(width: 34, height: 34)
                             .background(SFTheme.accent, in: Circle())
-                            .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -311,15 +310,14 @@ struct HomeView: View {
                     .accessibilityLabel("继续播放")
                 }
 
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.24))
+                Capsule()
+                    .fill(Color.white.opacity(0.24))
+                    .frame(height: 3.5)
+                    .overlay(alignment: .leading) {
                         Capsule()
                             .fill(SFTheme.accent)
-                            .frame(width: max(6, geo.size.width * progress))
+                            .scaleEffect(x: max(0.02, min(1, progress)), y: 1, anchor: .leading)
                     }
-                }
-                .frame(height: 3.5)
             }
             .padding(12)
         }

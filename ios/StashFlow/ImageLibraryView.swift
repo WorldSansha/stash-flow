@@ -135,7 +135,7 @@ struct ImageLibraryGrid: View {
                             Label("\(count)", systemImage: "photo.on.rectangle")
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 8).padding(.vertical, 4)
-                                .background(.ultraThinMaterial, in: Capsule()).padding(8)
+                                .background(Color.black.opacity(0.68), in: Capsule()).padding(8)
                         }
                     Text(item.name)
                         .font(.subheadline.weight(.semibold))
@@ -167,7 +167,7 @@ struct ImageLibraryGrid: View {
             if item.isVideo {
                 Image(systemName: "play.fill")
                     .font(.caption2.bold())
-                    .padding(8).background(.ultraThinMaterial, in: Circle()).padding(6)
+                    .padding(8).background(Color.black.opacity(0.68), in: Circle()).padding(6)
             }
         }
         .overlay(alignment: .topLeading) {
@@ -184,7 +184,7 @@ struct ImageLibraryGrid: View {
             if item.favorite {
                 Image(systemName: "heart.fill")
                     .font(.caption).foregroundColor(.pink)
-                    .padding(6).background(.ultraThinMaterial, in: Circle()).padding(6)
+                    .padding(6).background(Color.black.opacity(0.68), in: Circle()).padding(6)
             }
         }
     }

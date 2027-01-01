@@ -102,7 +102,8 @@ private struct ReelFeed: View {
     @State private var errorMessage: String?
     @State private var counterError = false
     @State private var paused = false
-    @GestureState private var dragOffsetY: CGFloat = 0
+    @State private var dragOffsetY: CGFloat = 0
+    @State private var settlingTask: Task<Void, Never>?
     @State private var launchRequest: PlaybackLaunchRequest?
     @State private var drilldownFilter: ReelsDrilldown?
 
@@ -125,62 +126,86 @@ private struct ReelFeed: View {
         advanceAfterLoad = false
     }
 
-    var body: some View {
+    private func neighborIndex(for slot: Int) -> Int? {
+        guard entries.indices.contains(index) else { return nil }
+        switch slot {
+        case 0:
+            return index
+        case -1:
+            return index > 0 ? index - 1 : nil
+        case 1:
+            if index + 1 < entries.count { return index + 1 }
+            if entries.count > 1 && entries.count >= total { return 0 }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private func commitSlide(delta: Int, pageHeight: CGFloat) {
+        guard canPreview, settlingTask == nil else { return }
+        if delta > 0 && neighborIndex(for: 1) == nil {
+            withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.88)) { dragOffsetY = 0 }
+            goNext()
+            return
+        }
+        if delta < 0 && neighborIndex(for: -1) == nil {
+            withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.88)) { dragOffsetY = 0 }
+            return
+        }
+        let target: CGFloat = delta > 0 ? -pageHeight : pageHeight
+        withAnimation(.easeOut(duration: 0.24)) {
+            dragOffsetY = target
+        }
+        settlingTask = Task {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                if delta > 0 { goNext() } else { goPrevious() }
+                dragOffsetY = 0
+            }
+            settlingTask = nil
+        }
+    }
+
+    @ViewBuilder
+    private func reelPage(_ entry: ReelEntry, position: Int, isCurrent: Bool, pageHeight: CGFloat) -> some View {
         ZStack {
-            if entries.indices.contains(index) {
-                let entry = entries[index]
-                if canPreview {
-                    ZStack {
-                        BoundedAsyncImage(
-                            url: settings.resolveStashMediaURL(entry.highlight?.marker.screenshot ?? entry.scene.paths.screenshot),
-                            apiKey: settings.stashAPIKey,
-                            aspectRatio: 16 / 9,
-                            contentMode: .fit
-                        ) {
-                            Color.black
-                        }
-                        .opacity(0.68)
-                        .allowsHitTesting(false)
+            Color.black
+            BoundedAsyncImage(
+                url: settings.resolveStashMediaURL(entry.highlight?.marker.screenshot ?? entry.scene.paths.screenshot),
+                apiKey: settings.stashAPIKey,
+                aspectRatio: 16 / 9,
+                contentMode: .fit
+            ) {
+                Color.black
+            }
+            .opacity(isCurrent ? 0.68 : 0.88)
+            .allowsHitTesting(false)
 
-                        ReelPlayback(entry: entry, isMuted: isMuted, paused: $paused)
-                            .id(entry.id)
-                    }
-                    .ignoresSafeArea()
-                    .offset(y: dragOffsetY)
-                    .animation(dragOffsetY == 0 ? .spring(response: 0.28, dampingFraction: 0.85) : nil, value: dragOffsetY)
-                }
-                VStack {
-                    LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 96)
-                    Spacer()
-                    LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 240)
-                }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+            if isCurrent && canPreview {
+                ReelPlayback(entry: entry, isMuted: isMuted, paused: $paused)
+                    .id(entry.id)
+            }
 
+            VStack {
+                LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 96)
+                Spacer()
+                LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 240)
+            }
+            .allowsHitTesting(false)
+
+            if isCurrent {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture {
                         guard canPreview else { return }
                         if paused { paused = false } else { pausePreview() }
                     }
-                    .gesture(
-                        DragGesture(minimumDistance: 30)
-                            .updating($dragOffsetY) { value, offset, _ in
-                                if abs(value.translation.height) > abs(value.translation.width) {
-                                    offset = value.translation.height * 0.35
-                                }
-                            }
-                            .onEnded { value in
-                                guard abs(value.translation.height) > abs(value.translation.width) else { return }
-                                if value.translation.height < -70 {
-                                    goNext()
-                                } else if value.translation.height > 70 {
-                                    goPrevious()
-                                }
-                            }
-                    )
 
                 if paused {
                     Image(systemName: "play.circle.fill")
@@ -188,47 +213,110 @@ private struct ReelFeed: View {
                         .foregroundColor(.white.opacity(0.85))
                         .allowsHitTesting(false)
                 }
-
-                VStack {
-                    Spacer()
-                    HStack(alignment: .bottom, spacing: 16) {
-                        details(entry)
-                        Spacer(minLength: 0)
-                        controls(entry.scene)
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 20)
-                }
-            } else if isLoading {
-                ProgressView().tint(SFTheme.ink)
-            } else if errorMessage == nil {
-                VStack(spacing: 12) {
-                    Image(systemName: mode == .markers ? "bookmark" : "film").font(.largeTitle)
-                    Text(mode == .markers ? "暂无高光标记" : "暂无视频").font(.headline)
-                    if mode == .markers {
-                        Text("播放视频时，轻点顶栏的书签图标添加高光。")
-                            .font(.subheadline).foregroundColor(SFTheme.muted)
-                    }
-                }
             }
 
-            if let errorMessage {
-                VStack(spacing: 12) {
-                    Text(errorMessage).multilineTextAlignment(.center)
-                    Button("重试") { Task { await loadBatch() } }
-                        .buttonStyle(.bordered)
+            VStack {
+                Spacer()
+                HStack(alignment: .bottom, spacing: 16) {
+                    details(entry)
+                    Spacer(minLength: 0)
+                    controls(entry.scene, displayIndex: position, pageHeight: pageHeight)
                 }
-                .padding(18)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-                .padding(.horizontal, 24)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 20)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .allowsHitTesting(isCurrent && settlingTask == nil)
+        .accessibilityHidden(!isCurrent)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let pageH = max(geo.size.height, 1)
+            ZStack {
+                if entries.indices.contains(index) {
+                    ZStack {
+                        ForEach([-1, 0, 1], id: \.self) { slot in
+                            if let pos = neighborIndex(for: slot) {
+                                reelPage(entries[pos], position: pos, isCurrent: slot == 0, pageHeight: pageH)
+                                    .frame(width: geo.size.width, height: pageH)
+                                    .offset(y: CGFloat(slot) * pageH + dragOffsetY)
+                                    .id(entries[pos].id)
+                            }
+                        }
+                    }
+                    .frame(width: geo.size.width, height: pageH)
+                    .clipped()
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 14)
+                            .onChanged { value in
+                                guard settlingTask == nil,
+                                      abs(value.translation.height) > abs(value.translation.width) else { return }
+                                let delta = value.translation.height
+                                let blocked = (delta > 0 && neighborIndex(for: -1) == nil) ||
+                                              (delta < 0 && neighborIndex(for: 1) == nil)
+                                let clamped = min(pageH, max(-pageH, delta))
+                                dragOffsetY = blocked ? clamped * 0.22 : clamped
+                            }
+                            .onEnded { value in
+                                guard settlingTask == nil else { return }
+                                let delta = value.translation.height
+                                let predicted = value.predictedEndTranslation.height
+                                guard abs(delta) > abs(value.translation.width) else {
+                                    withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.88)) {
+                                        dragOffsetY = 0
+                                    }
+                                    return
+                                }
+                                if (delta < -pageH * 0.18 || predicted < -pageH * 0.35),
+                                   neighborIndex(for: 1) != nil {
+                                    commitSlide(delta: 1, pageHeight: pageH)
+                                } else if (delta > pageH * 0.18 || predicted > pageH * 0.35),
+                                          neighborIndex(for: -1) != nil {
+                                    commitSlide(delta: -1, pageHeight: pageH)
+                                } else {
+                                    withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.88)) {
+                                        dragOffsetY = 0
+                                    }
+                                    if delta < -70 && neighborIndex(for: 1) == nil { goNext() }
+                                }
+                            }
+                    )
+                } else if isLoading {
+                    ProgressView().tint(SFTheme.ink)
+                } else if errorMessage == nil {
+                    VStack(spacing: 12) {
+                        Image(systemName: mode == .markers ? "bookmark" : "film").font(.largeTitle)
+                        Text(mode == .markers ? "暂无高光标记" : "暂无视频").font(.headline)
+                        if mode == .markers {
+                            Text("播放视频时，轻点顶栏的书签图标添加高光。")
+                                .font(.subheadline).foregroundColor(SFTheme.muted)
+                        }
+                    }
+                }
+
+                if let errorMessage {
+                    VStack(spacing: 12) {
+                        Text(errorMessage).multilineTextAlignment(.center)
+                        Button("重试") { Task { await loadBatch() } }
+                            .buttonStyle(.bordered)
+                    }
+                    .padding(18)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .padding(.horizontal, 24)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
         .foregroundColor(SFTheme.ink)
         .background(PreviewWindowObserver(hasFocus: $hasFocus))
         .onAppear { visible = true }
         .onDisappear {
             visible = false
+            settlingTask?.cancel()
+            settlingTask = nil
+            dragOffsetY = 0
             pausePreview()
         }
         .onChange(of: canPreview) { if !$0 { pausePreview() } }
@@ -378,15 +466,15 @@ private struct ReelFeed: View {
         }
     }
 
-    private func controls(_ scene: StashScene) -> some View {
+    private func controls(_ scene: StashScene, displayIndex: Int, pageHeight: CGFloat) -> some View {
         VStack(spacing: 12) {
-            Text("\(index + 1) / \(total)")
+            Text("\(displayIndex + 1) / \(total)")
                 .font(.caption2.monospacedDigit())
-            Button(action: goPrevious) { Image(systemName: "chevron.up") }
-                .disabled(index == 0)
-                .opacity(index == 0 ? 0.35 : 1)
+            Button { commitSlide(delta: -1, pageHeight: pageHeight) } label: { Image(systemName: "chevron.up") }
+                .disabled(displayIndex == 0)
+                .opacity(displayIndex == 0 ? 0.35 : 1)
                 .accessibilityLabel("上一条")
-            Button(action: goNext) {
+            Button { commitSlide(delta: 1, pageHeight: pageHeight) } label: {
                 if isLoading { ProgressView() } else { Image(systemName: "chevron.down") }
             }
             .accessibilityLabel("下一条")

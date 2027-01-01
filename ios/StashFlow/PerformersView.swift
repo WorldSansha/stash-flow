@@ -413,7 +413,7 @@ struct PerformerDetailView: View {
                         Label("编辑", systemImage: "pencil")
                             .font(.subheadline.weight(.medium))
                             .padding(.horizontal, 14).padding(.vertical, 7)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(Color.black.opacity(0.68), in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .disabled(isUpdatingFavorite)

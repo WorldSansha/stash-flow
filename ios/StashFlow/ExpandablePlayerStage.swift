@@ -38,9 +38,7 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
         private var visible = true
         private var appeared = false
         private var disposed = false
-        private var progress: CGFloat = 0
-        private var displayLink: CADisplayLink?
-        private var lastTick: CFTimeInterval = 0
+        private var animationGeneration = 0
 
         init(content: Content, expanded: Bool, reduceMotion: Bool) {
             host = UIHostingController(rootView: content)
@@ -50,10 +48,6 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
         }
 
         required init?(coder: NSCoder) { return nil }
-
-        deinit {
-            displayLink?.invalidate()
-        }
 
         override func loadView() {
             let anchor = PlayerStageAnchor()
@@ -95,7 +89,7 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             appeared = true
-            if displayLink == nil { place(animated: false) }
+            place(animated: false)
         }
 
         override func viewDidDisappear(_ animated: Bool) {
@@ -111,8 +105,8 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
             let changed = self.expanded != expanded
             self.expanded = expanded
             self.reduceMotion = reduceMotion
-            if changed || (reduceMotion && displayLink != nil) {
-                place(animated: changed && !reduceMotion)
+            if changed {
+                place(animated: !reduceMotion)
             }
         }
 
@@ -134,26 +128,47 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
         private func place(animated: Bool) {
             guard !disposed, isViewLoaded else { return }
             guard visible, let window = view.window, let root = presentationRoot(in: window) else {
-                stopAnimation()
+                animationGeneration += 1
                 detach()
                 return
             }
+            animationGeneration += 1
+            let generation = animationGeneration
+            let expanding = expanded
+
             if animated, container.parent != nil, !view.bounds.isEmpty, !root.view.bounds.isEmpty {
                 attach(to: root)
-                guard displayLink == nil else { return } // Reverse the current travel on the next tick.
-                layoutPlayer()
-                let proxy = DisplayLinkProxy(owner: self) { [weak self] link in
-                    self?.step(link)
+                guard let surface = container.view else { return }
+                let small = view.convert(view.bounds, to: surface)
+                let full = surface.bounds
+                UIView.performWithoutAnimation {
+                    surface.backgroundColor = UIColor.black.withAlphaComponent(expanding ? 0 : 1)
+                    host.view.frame = expanding ? small : full
+                    host.view.layer.cornerRadius = expanding ? 14 : 0
+                    host.view.layoutIfNeeded()
                 }
-                let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.step(_:)))
-                lastTick = CACurrentMediaTime()
-                displayLink = link
-                link.add(to: .main, forMode: .common)
+                UIView.animate(
+                    withDuration: 0.28,
+                    delay: 0,
+                    usingSpringWithDamping: 0.92,
+                    initialSpringVelocity: 0,
+                    options: [.beginFromCurrentState, .allowUserInteraction]
+                ) {
+                    surface.backgroundColor = UIColor.black.withAlphaComponent(expanding ? 1 : 0)
+                    self.host.view.frame = expanding ? full : small
+                    self.host.view.layer.cornerRadius = expanding ? 0 : 14
+                } completion: { [weak self] _ in
+                    guard let self, !self.disposed, self.animationGeneration == generation else { return }
+                    if !expanding {
+                        self.attach(to: self)
+                        self.applyRestingLayout()
+                    } else {
+                        self.host.view.frame = self.container.view.bounds
+                    }
+                }
             } else {
-                stopAnimation()
-                progress = expanded ? 1 : 0
-                attach(to: expanded ? root : self)
-                layoutPlayer()
+                attach(to: expanding ? root : self)
+                applyRestingLayout()
             }
         }
 
@@ -174,46 +189,19 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
             container.removeFromParent()
         }
 
-        private func step(_ link: CADisplayLink) {
-            let delta = CGFloat(max(0, link.targetTimestamp - lastTick) / 0.28)
-            lastTick = link.targetTimestamp
-            progress = min(1, max(0, progress + (expanded ? delta : -delta)))
-            if progress == (expanded ? 1 : 0) {
-                place(animated: false)
-            } else {
-                layoutPlayer()
-            }
-        }
-
-        // Move real bounds rather than stretching a snapshot or scaling the controls.
-        // Both endpoints follow rotation, Split View resizing and a moving scroll anchor.
-        private func layoutPlayer() {
+        private func applyRestingLayout() {
             guard let surface = container.view else { return }
-            let t = progress * progress * (3 - 2 * progress)
-            let full = surface.bounds
-            let small = view.convert(view.bounds, to: surface)
-            let frame = CGRect(
-                x: small.minX + (full.minX - small.minX) * t,
-                y: small.minY + (full.minY - small.minY) * t,
-                width: small.width + (full.width - small.width) * t,
-                height: small.height + (full.height - small.height) * t
-            )
             UIView.performWithoutAnimation {
-                surface.backgroundColor = UIColor.black.withAlphaComponent(t)
-                host.view.frame = frame
-                host.view.layer.cornerRadius = 14 * (1 - t)
+                surface.backgroundColor = expanded ? .black : .clear
+                host.view.frame = surface.bounds
+                host.view.layer.cornerRadius = expanded ? 0 : 14
                 host.view.layoutIfNeeded()
             }
         }
 
-        private func stopAnimation() {
-            displayLink?.invalidate()
-            displayLink = nil
-        }
-
         func tearDown() {
             disposed = true
-            stopAnimation()
+            animationGeneration += 1
             if isViewLoaded {
                 (view as? PlayerStageAnchor)?.windowChanged = nil
             }
@@ -224,24 +212,6 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
                 host.removeFromParent()
             }
         }
-    }
-}
-
-private final class DisplayLinkProxy: NSObject {
-    private weak var owner: AnyObject?
-    private let onTick: (CADisplayLink) -> Void
-
-    init(owner: AnyObject, onTick: @escaping (CADisplayLink) -> Void) {
-        self.owner = owner
-        self.onTick = onTick
-    }
-
-    @objc func step(_ link: CADisplayLink) {
-        guard owner != nil else {
-            link.invalidate()
-            return
-        }
-        onTick(link)
     }
 }
 

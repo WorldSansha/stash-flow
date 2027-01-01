@@ -1081,15 +1081,14 @@ struct SceneCardView: View {
         }
         .overlay(alignment: .bottom) {
             if let progress = scene.resumeProgress {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Rectangle().fill(Color.black.opacity(0.55))
+                Rectangle()
+                    .fill(Color.black.opacity(0.55))
+                    .frame(height: 3)
+                    .overlay(alignment: .leading) {
                         Rectangle()
                             .fill(SFTheme.accent.opacity(0.95))
-                            .frame(width: max(4, geo.size.width * progress))
+                            .scaleEffect(x: max(0.02, min(1, progress)), y: 1, anchor: .leading)
                     }
-                }
-                .frame(height: 3)
             }
         }
     }

@@ -54,11 +54,16 @@ struct SpotlightHeroView: View {
     @Environment(\.stashMediaAllowed) private var mediaAllowed
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private enum ShuffleState { case idle, loading, done }
+
     @State private var currentIndex = 0
     @State private var currentScene: StashScene?
     @State private var nextIndex: Int?
-    @State private var shuffling = false
+    @State private var shuffleState: ShuffleState = .idle
+    @State private var shuffleResetTask: Task<Void, Never>?
     @State private var cycle = 0
+
+    private var shuffling: Bool { shuffleState == .loading }
     @State private var inViewport = false
     @State private var hasFocus = false
     @State private var covers: [SpotlightCover] = []
@@ -66,6 +71,8 @@ struct SpotlightHeroView: View {
     @State private var prepared: SpotlightSource?
     @State private var stage = SpotlightStage.idle
     @State private var playing = false
+    @State private var copyDimmed = false
+    @State private var suppressLink = false
     @GestureState private var dragging = false
 
     private var isWide: Bool { sizeClass == .regular }
@@ -86,7 +93,7 @@ struct SpotlightHeroView: View {
     }
 
     private var previewFade: Animation? {
-        reduceMotion ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.42)
+        reduceMotion ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.28)
     }
 
     var body: some View {
@@ -99,10 +106,11 @@ struct SpotlightHeroView: View {
 
                     // Only the copy gets a new identity. The frame and controls survive each change.
                     SpotlightCopy(scene: scene, details: details, isWide: isWide,
-                                  initial: cycle == 0, exiting: nextIndex != nil)
+                                  initial: cycle == 0, exiting: nextIndex != nil,
+                                  linksDisabled: suppressLink || dragging)
                         .id(cycle)
-                        .opacity(playing ? 0.30 : 1)
-                        .animation(previewFade, value: playing)
+                        .opacity(copyDimmed ? 0.30 : 1)
+                        .animation(previewFade, value: copyDimmed)
                         .padding(.top, isWide ? 66 : 72)
                         .padding(.bottom, isWide ? 130 : 124)
                 }
@@ -118,7 +126,6 @@ struct SpotlightHeroView: View {
                 RoundedRectangle(cornerRadius: isWide ? 18 : 14, style: .continuous)
                     .stroke(SFTheme.topLitBorder, lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.32), radius: 18, x: 0, y: 10)
             .padding(.horizontal, 20)
             .background(PreviewWindowObserver(hasFocus: $hasFocus))
             .background {
@@ -140,7 +147,7 @@ struct SpotlightHeroView: View {
             }
             .task(id: targetID) {
                 guard let targetID else { return }
-                try? await Task.sleep(nanoseconds: 460_000_000)
+                try? await Task.sleep(nanoseconds: 180_000_000)
                 guard !Task.isCancelled, let nextIndex, scenes.indices.contains(nextIndex),
                       scenes[nextIndex].id == targetID else { return }
                 present(nextIndex)
@@ -200,14 +207,20 @@ struct SpotlightHeroView: View {
     }
 
     private var swipe: some Gesture {
-        DragGesture(minimumDistance: 24)
+        DragGesture(minimumDistance: 10)
             .updating($dragging) { value, dragging, _ in
                 dragging = abs(value.translation.width) > abs(value.translation.height)
+            }
+            .onChanged { _ in
+                if !suppressLink { suppressLink = true }
             }
             .onEnded { value in
                 let delta = value.translation
                 if abs(delta.width) >= 50 && abs(delta.width) > abs(delta.height) {
                     step(delta.width < 0 ? 1 : -1)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    suppressLink = false
                 }
             }
     }
@@ -226,8 +239,7 @@ struct SpotlightHeroView: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(SFTheme.ink)
                 .frame(width: isWide ? 46 : 44, height: isWide ? 46 : 44)
-                .background(Color(white: 0.18).opacity(0.54))
-                .background(.ultraThinMaterial)
+                .background(Color(white: 0.14).opacity(0.74))
                 .clipShape(Circle())
                 .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
         }
@@ -251,8 +263,7 @@ struct SpotlightHeroView: View {
             }
         }
         .padding(.horizontal, 5)
-        .background(Color(white: 0.18).opacity(0.56))
-        .background(.ultraThinMaterial)
+        .background(Color(white: 0.14).opacity(0.74))
         .clipShape(Capsule())
         .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 1))
     }
@@ -279,26 +290,43 @@ struct SpotlightHeroView: View {
             .accessibilityLabel("播放")
 
             Button {
-                shuffling = true
+                shuffleResetTask?.cancel()
+                withAnimation(.easeInOut(duration: 0.18)) { shuffleState = .loading }
                 Task {
                     await onShuffle()
-                    shuffling = false
+                    let feedback = UINotificationFeedbackGenerator()
+                    feedback.notificationOccurred(.success)
+                    withAnimation(.easeInOut(duration: 0.2)) { shuffleState = .done }
+                    shuffleResetTask = Task {
+                        try? await Task.sleep(nanoseconds: 1_400_000_000)
+                        guard !Task.isCancelled else { return }
+                        withAnimation(.easeInOut(duration: 0.22)) { shuffleState = .idle }
+                    }
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "shuffle")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(shuffling ? "更换中" : "更换")
+                    if shuffleState == .loading {
+                        ProgressView()
+                            .scaleEffect(0.75)
+                            .tint(Color(white: 0.96))
+                            .frame(width: 14, height: 14)
+                    } else {
+                        Image(systemName: shuffleState == .done ? "checkmark" : "shuffle")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    Text(shuffleState == .loading ? "更换中" : (shuffleState == .done ? "已更换" : "更换"))
                         .font(.system(size: 14.5, weight: .bold))
                 }
-                .foregroundColor(Color(white: 0.96))
+                .foregroundColor(shuffleState == .done ? SFTheme.success : Color(white: 0.96))
                 .frame(minWidth: isWide ? 102 : 72, minHeight: 44)
                 .padding(.horizontal, 18)
-                .background(Color(white: 0.18).opacity(0.62))
-                .background(.ultraThinMaterial)
+                .background(shuffleState == .done ? SFTheme.success.opacity(0.18) : Color(white: 0.16).opacity(0.78))
                 .clipShape(Capsule())
                 .overlay(
-                    Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1)
+                    Capsule().stroke(
+                        shuffleState == .done ? SFTheme.success.opacity(0.45) : Color.white.opacity(0.18),
+                        lineWidth: 1
+                    )
                 )
             }
             .buttonStyle(.plain)
@@ -347,10 +375,19 @@ struct SpotlightHeroView: View {
                 .allowsHitTesting(false)
             }
 
-            Color.black.opacity(playing ? 0.48 : (covers.isEmpty ? 0 : 0.60))
-                .animation(previewFade, value: playing)
+            Color.black.opacity(copyDimmed ? 0.48 : (covers.isEmpty ? 0 : 0.60))
+                .animation(previewFade, value: copyDimmed)
         }
         .clipped()
+        .task(id: "\(cycle)-\(playing)-\(stage == .playing)") {
+            copyDimmed = false
+            guard playing, stage == .playing else { return }
+            if cycle > 0 {
+                try? await Task.sleep(nanoseconds: 1_800_000_000)
+                guard !Task.isCancelled, playing, stage == .playing else { return }
+            }
+            copyDimmed = true
+        }
         .task(id: visible ? request : nil) {
             guard visible, loadedPoster != request else { return }
             var image: UIImage?
@@ -359,7 +396,7 @@ struct SpotlightHeroView: View {
             }
             guard !Task.isCancelled else { return }
             let animate = !reduceMotion && !playing
-            withAnimation(animate ? .easeInOut(duration: 0.5) : nil) {
+            withAnimation(animate ? .easeInOut(duration: 0.28) : nil) {
                 if let image {
                     let cover = SpotlightCover(request: request, image: image)
                     covers = animate ? covers + [cover] : [cover]
@@ -372,7 +409,7 @@ struct SpotlightHeroView: View {
         }
         .task(id: covers.last?.id) {
             guard covers.count > 1 else { return }
-            try? await Task.sleep(nanoseconds: 550_000_000)
+            try? await Task.sleep(nanoseconds: 320_000_000)
             guard !Task.isCancelled, let last = covers.last else { return }
             covers = [last]
         }
@@ -420,6 +457,7 @@ struct SpotlightHeroView: View {
     private func resetPreview() {
         prepared = nil
         playing = false
+        copyDimmed = false
         stage = .idle
     }
 }
@@ -530,7 +568,7 @@ private struct SpotlightPreview: UIViewRepresentable {
                 // The replacement poster is already opaque beneath the outgoing video.
                 guard fallback, let old = front else { return }
                 transitioning = true
-                UIView.animate(withDuration: 0.5, animations: { old.alpha = 0 }) { [weak self] _ in
+                UIView.animate(withDuration: 0.28, animations: { old.alpha = 0 }) { [weak self] _ in
                     guard let self, self.front === old, self.fallback else { return }
                     old.stop()
                     self.front = nil
@@ -565,7 +603,7 @@ private struct SpotlightPreview: UIViewRepresentable {
                     guard status != .failed else { input.onStage(target, .still); return }
                     self.transitioning = true
                     input.onStage(target, .playing)
-                    UIView.animate(withDuration: 0.5, delay: 0, options: .curveEaseInOut) {
+                    UIView.animate(withDuration: 0.28, delay: 0, options: .curveEaseInOut) {
                         next.alpha = 1
                     } completion: { [weak self, weak next] _ in
                         guard let self, let next, self.incoming === next else { return }
@@ -651,7 +689,7 @@ private struct SpotlightLift: ViewModifier {
     @State private var appeared = false
 
     func body(content: Content) -> some View {
-        let exit = Animation.timingCurve(0.4, 0, 1, 1, duration: 0.20)
+        let exit = Animation.timingCurve(0.4, 0, 1, 1, duration: 0.14)
         content
             .opacity(reduceMotion || (appeared && !exiting) ? 1 : 0)
             .offset(y: reduceMotion ? 0 : (exiting ? -8 : (appeared ? 0 : 12)))
@@ -672,10 +710,11 @@ private struct SpotlightCopy: View {
     let isWide: Bool
     let initial: Bool
     let exiting: Bool
+    var linksDisabled: Bool = false
 
     private func lift(_ intro: Double, _ enter: Double, _ exit: Double) -> SpotlightLift {
         SpotlightLift(delay: initial ? intro : enter, exitDelay: exit,
-                      exiting: exiting, enter: .timingCurve(0.2, 0.72, 0.25, 1, duration: initial ? 0.52 : 0.48))
+                      exiting: exiting, enter: .timingCurve(0.2, 0.72, 0.25, 1, duration: initial ? 0.36 : 0.28))
     }
 
     private var adaptiveTitleFontSize: CGFloat {
@@ -700,9 +739,9 @@ private struct SpotlightCopy: View {
                         .multilineTextAlignment(.center)
                         .lineLimit(3)
                         .minimumScaleFactor(0.72)
-                        .shadow(color: .black.opacity(0.58), radius: 14, x: 0, y: 6)
+                        .shadow(color: .black.opacity(0.55), radius: 6, x: 0, y: 3)
                         .frame(maxWidth: isWide ? 760 : .infinity)
-                        .modifier(lift(0.14, 0.05, 0.02))
+                        .modifier(lift(0.08, 0.02, 0.0))
 
                     if !details.isEmpty {
                         Text(details)
@@ -712,11 +751,12 @@ private struct SpotlightCopy: View {
                             .lineSpacing(4)
                             .lineLimit(isWide ? 3 : 2)
                             .frame(maxWidth: 620)
-                            .modifier(lift(0.24, 0.14, 0.10))
+                            .modifier(lift(0.14, 0.06, 0.03))
                     }
                 }
             }
             .buttonStyle(.plain)
+            .disabled(linksDisabled)
             .accessibilityIdentifier("spotlight.details")
 
             VStack(spacing: 8) {
@@ -725,7 +765,7 @@ private struct SpotlightCopy: View {
                     tagsPillsRow(tags)
                 }
             }
-            .modifier(details.isEmpty ? lift(0.24, 0.14, 0.10) : lift(0.34, 0.25, 0.22))
+            .modifier(details.isEmpty ? lift(0.14, 0.06, 0.03) : lift(0.20, 0.10, 0.06))
         }
         .padding(.horizontal, isWide ? 80 : 18)
         .allowsHitTesting(!exiting)

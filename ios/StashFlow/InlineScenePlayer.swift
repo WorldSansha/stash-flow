@@ -26,11 +26,12 @@ struct InlinePlayerControls<Info: View, Progress: View>: View {
                 }
             }
             .overlay(alignment: .top) {
-                if showBar { topBar }
+                if showBar { topBar.transition(.opacity) }
             }
             .overlay(alignment: .bottom) {
-                if showBar { transport }
+                if showBar { transport.transition(.opacity) }
             }
+            .animation(.easeInOut(duration: 0.22), value: showBar)
             .foregroundColor(SFTheme.ink)
             .buttonStyle(.plain)
     }

@@ -177,6 +177,7 @@ struct MainTabView: View {
             NavigationStack {
                 detailContent(for: dest)
                     .nativePageBars(isHome: dest == .home)
+                    .toolbar(.visible, for: .navigationBar)
                     .toolbar {
                         if needsDetailToggle {
                             ToolbarItem(placement: .navigationBarLeading) {

@@ -354,7 +354,7 @@ struct PlayerView: View {
                 }
 
                 // Error Card
-                if let err = vm.errorMessage {
+                if let err = vm.errorMessage, !showSettingsDrawer {
                     VStack(spacing: 12) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.largeTitle)
@@ -364,13 +364,17 @@ struct PlayerView: View {
                             .foregroundColor(.white)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 28)
-                        HStack(spacing: 12) {
+                        HStack(spacing: 10) {
                             if vm.effects.usesGateway {
                                 Button("切回原画") {
                                     vm.switchEffects(to: .direct, scene: currentScene, settings: settings)
                                 }
                                 .buttonStyle(.borderedProminent)
                             }
+                            Button("播放器设置") {
+                                openPlayerSettings()
+                            }
+                            .buttonStyle(.bordered)
                             Button("重试") {
                                 vm.togglePlayPause(rate: playbackRate, scene: currentScene, settings: settings)
                             }
@@ -473,7 +477,7 @@ struct PlayerView: View {
         .onChange(of: expanded) { full in
             resetTransientGestures()
             isMuted = vm.player.isMuted
-            showControls = true
+            withAnimation(.easeInOut(duration: 0.2)) { showControls = true }
             if !full {
                 pip.stop()
                 hudDismissTask?.cancel()
@@ -501,7 +505,7 @@ struct PlayerView: View {
         }
         .onChange(of: vm.isPlaying) { playing in
             if playing && !access.canPlay { vm.pauseForInterruption() }
-            else if !playing { showControls = true }
+            else if !playing { withAnimation(.easeInOut(duration: 0.2)) { showControls = true } }
             else { scheduleAutoHide() }
         }
         .onChange(of: vm.currentTime) { now in
@@ -982,7 +986,7 @@ struct PlayerView: View {
                         .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
                 }
                 .buttonStyle(TactilePressStyle())
-                .disabled(!vm.hasStartedPlaying || vm.isStartingGateway)
+                .disabled(!vm.hasStartedPlaying)
 
                 Button {
                     triggerHaptic(.medium)
@@ -1016,7 +1020,7 @@ struct PlayerView: View {
                         .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
                 }
                 .buttonStyle(TactilePressStyle())
-                .disabled(!vm.hasStartedPlaying || vm.isStartingGateway)
+                .disabled(!vm.hasStartedPlaying)
 
                 if hasNextScene {
                     Button {
@@ -2103,8 +2107,13 @@ final class PlayerViewModel: ObservableObject {
     private var lastDebugSample: TimeInterval = 0
     private var pendingSeek: UUID?
     private var statusCancellable: AnyCancellable?
+    private var keepUpCancellable: AnyCancellable?
     private var rateCancellable: AnyCancellable?
     private var endObserver: NSObjectProtocol?
+    private var stalledObserver: NSObjectProtocol?
+    private var stallRecoveryTask: Task<Void, Never>?
+    private var directHLSFallbackURL: URL?
+    private var directFallbackStartSec: Double = 0
     private var activeTask: Task<Void, Never>?
     private var telemetryTask: Task<Void, Never>?
     private var activityReportTask: Task<Void, Never>?
@@ -2452,7 +2461,7 @@ final class PlayerViewModel: ObservableObject {
         effects = next
         settings.defaultPlaybackMode = next.interpolation
         settings.rifeEnhanceMode = next.enhancement
-        startPlayback(at: currentTime, scene: scene, settings: settings)
+        startPlayback(at: currentTime, scene: scene, settings: settings, keepLastFrame: true, showStartBanner: true)
     }
 
     private func seekOriginal(to seconds: Double, completion: (() -> Void)? = nil) {
@@ -2481,7 +2490,7 @@ final class PlayerViewModel: ObservableObject {
         if !effects.usesGateway {
             seekOriginal(to: clamped)
         } else {
-            startPlayback(at: clamped, scene: scene, settings: settings)
+            startPlayback(at: clamped, scene: scene, settings: settings, keepLastFrame: true, showStartBanner: false)
         }
     }
 
@@ -2512,7 +2521,13 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    private func startPlayback(at startSec: Double, scene: StashScene, settings: AppSettings) {
+    private func startPlayback(
+        at startSec: Double,
+        scene: StashScene,
+        settings: AppSettings,
+        keepLastFrame: Bool = false,
+        showStartBanner: Bool = true
+    ) {
         let selection = effects
         WirelessDebug.record(.playback, values: ["mode": selection.interpolation.multiplier, "position_ms": Self.milliseconds(startSec)])
         activeTask?.cancel()
@@ -2525,7 +2540,9 @@ final class PlayerViewModel: ObservableObject {
         let gatewayURL = trackingGatewayURL
         statusCancellable?.cancel()
         player.pause()
-        player.replaceCurrentItem(with: nil)
+        if !keepLastFrame {
+            player.replaceCurrentItem(with: nil)
+        }
         pendingSeek = nil
         currentTime = startSec
         isOpening = !selection.usesGateway
@@ -2537,6 +2554,9 @@ final class PlayerViewModel: ObservableObject {
 
             let streamURL = settings.resolveStashMediaURL(scene.paths.stream)
                 ?? StashAPI.endpointURL(baseURL: settings.normalizedStashURL, path: "/scene/\(scene.id)/stream")
+            let hlsFallback = StashAPI.endpointURL(baseURL: settings.normalizedStashURL, path: "/scene/\(scene.id)/stream.m3u8")
+            directHLSFallbackURL = (hlsFallback != streamURL) ? hlsFallback : nil
+            directFallbackStartSec = startSec
             activeTask = Task { [weak self] in
                 guard !Task.isCancelled else { return }
                 guard let url = streamURL else {
@@ -2560,8 +2580,10 @@ final class PlayerViewModel: ObservableObject {
             return
         }
 
+        directHLSFallbackURL = nil
+
         isStartingGateway = true
-        statusMessage = "正在启动 \(selection.title)…"
+        statusMessage = showStartBanner ? "正在启动 \(selection.title)…" : nil
         player.pause()
 
         let previousStart = Self.gatewayStart
@@ -2586,7 +2608,7 @@ final class PlayerViewModel: ObservableObject {
                 }
                 let res = try await request.value
                 guard let self, !Task.isCancelled, !self.hasCleanedUp else {
-                    Task { await gateway.stopSession(baseURL: gatewayURL, sessionId: res.sessionId) }
+                    await gateway.stopSession(baseURL: gatewayURL, sessionId: res.sessionId)
                     return
                 }
                 if res.duration > 0 {
@@ -2625,15 +2647,45 @@ final class PlayerViewModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in
                 guard let self, self.player.currentItem === item, !self.hasCleanedUp else { return }
-                if status == .readyToPlay, !self.effects.usesGateway {
-                    let duration = item.duration.seconds
-                    if duration.isFinite && duration > 0 { self.totalDuration = duration }
+                if status == .readyToPlay {
+                    if !self.effects.usesGateway {
+                        let duration = item.duration.seconds
+                        if duration.isFinite && duration > 0 { self.totalDuration = duration }
+                    }
+                    if self.wantsPlayback && self.player.timeControlStatus == .paused {
+                        self.playWhenReady()
+                    }
                 } else if status == .failed {
+                    if !self.effects.usesGateway, let fallbackURL = self.directHLSFallbackURL, let settings = self.trackingSettings {
+                        self.directHLSFallbackURL = nil
+                        let startAt = self.directFallbackStartSec
+                        self.isOpening = true
+                        let fallbackItem = settings.mediaItem(for: fallbackURL)
+                        self.observeItem(fallbackItem)
+                        self.player.replaceCurrentItem(with: fallbackItem)
+                        self.activeTask?.cancel()
+                        self.activeTask = Task { [weak self] in
+                            if startAt > 0.5 {
+                                await self?.player.seek(to: CMTime(seconds: startAt, preferredTimescale: 600))
+                            }
+                            guard let self, !Task.isCancelled, self.player.currentItem === fallbackItem else { return }
+                            self.isOpening = false
+                            if fallbackItem.status != .failed { self.playWhenReady() }
+                        }
+                        return
+                    }
                     self.isOpening = false
                     WirelessDebug.record(.playerError, values: ["code": (item.error as NSError?)?.code ?? 0])
                     self.errorMessage = item.error?.localizedDescription ?? "播放器加载流失败"
                     self.isStartingGateway = false
                 }
+            }
+        keepUpCancellable = item.publisher(for: \.isPlaybackLikelyToKeepUp)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] likely in
+                guard let self, likely, self.effects.usesGateway, self.player.currentItem === item,
+                      !self.hasCleanedUp, self.wantsPlayback, self.player.timeControlStatus != .playing else { return }
+                self.playWhenReady()
             }
         removeEndObserver()
         endObserver = NotificationCenter.default.addObserver(
@@ -2647,12 +2699,36 @@ final class PlayerViewModel: ObservableObject {
                 self.didReachEndTick += 1
             }
         }
+        stalledObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.effects.usesGateway, self.player.currentItem === item,
+                      !self.hasCleanedUp, self.wantsPlayback else { return }
+                self.stallRecoveryTask?.cancel()
+                self.stallRecoveryTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                    guard let self, !Task.isCancelled, self.player.currentItem === item,
+                          !self.hasCleanedUp, self.wantsPlayback,
+                          self.player.timeControlStatus != .playing else { return }
+                    self.playWhenReady()
+                }
+            }
+        }
     }
 
     private func removeEndObserver() {
+        stallRecoveryTask?.cancel()
+        stallRecoveryTask = nil
         if let obs = endObserver {
             NotificationCenter.default.removeObserver(obs)
             endObserver = nil
+        }
+        if let obs = stalledObserver {
+            NotificationCenter.default.removeObserver(obs)
+            stalledObserver = nil
         }
     }
 
@@ -2704,6 +2780,8 @@ final class PlayerViewModel: ObservableObject {
         isDraggingSlider = false
 
         statusCancellable?.cancel()
+        keepUpCancellable?.cancel()
+        keepUpCancellable = nil
         rateCancellable?.cancel()
         rateCancellable = nil
         removeEndObserver()
