@@ -160,60 +160,39 @@ struct SceneDetailView: View {
     }
 
     private var playLaunchBar: some View {
-        // Play Mode Launch Bar
         HStack(spacing: 10) {
-                if let resume = scene.resumeTime, scene.resumeProgress != nil {
-                    Button {
-                        launchRequest = PlaybackLaunchRequest(scene: scene, startAt: resume, preferredMode: nil)
-                    } label: {
-                        Label("继续 \(formatTime(resume))", systemImage: "play.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.cyan)
-                    .foregroundColor(.black)
-
-                    Button {
-                        launchRequest = PlaybackLaunchRequest(scene: scene, startAt: 0, preferredMode: nil)
-                    } label: {
-                        Label("从头播放", systemImage: "backward.end.fill")
-                            .font(.subheadline.weight(.medium))
-                    }
-                    .buttonStyle(.bordered)
-                } else {
-                    Button {
-                        launchRequest = PlaybackLaunchRequest(scene: scene, startAt: 0, preferredMode: .original)
-                    } label: {
-                        Label("原画播放", systemImage: "play.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.cyan)
-                    .foregroundColor(.black)
+            if let resume = scene.resumeTime, scene.resumeProgress != nil {
+                Button {
+                    launchRequest = PlaybackLaunchRequest(scene: scene, startAt: resume, preferredMode: nil)
+                } label: {
+                    Label("继续播放 \(formatTime(resume))", systemImage: "play.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(settings.accentColor)
+                .foregroundColor(.black)
 
                 Button {
-                    let start = scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0
-                    launchRequest = PlaybackLaunchRequest(scene: scene, startAt: start, preferredMode: .rife2x)
+                    launchRequest = PlaybackLaunchRequest(scene: scene, startAt: 0, preferredMode: nil)
                 } label: {
-                    Text("RIFE 2x")
-                        .font(.subheadline.weight(.semibold))
+                    Label("从头播放", systemImage: "backward.end.fill")
+                        .font(.subheadline.weight(.medium))
                 }
                 .buttonStyle(.bordered)
-                .tint(.cyan)
-
+            } else {
                 Button {
-                    let start = scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0
-                    launchRequest = PlaybackLaunchRequest(scene: scene, startAt: start, preferredMode: .rife4x)
+                    launchRequest = PlaybackLaunchRequest(scene: scene, startAt: 0, preferredMode: nil)
                 } label: {
-                    Text("RIFE 4x")
+                    Label("立即播放", systemImage: "play.fill")
                         .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .tint(.purple)
+                .buttonStyle(.borderedProminent)
+                .tint(settings.accentColor)
+                .foregroundColor(.black)
             }
+        }
     }
 
     // MARK: - Title, Studio, Rating, O-Counter, Organized

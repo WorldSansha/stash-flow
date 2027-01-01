@@ -255,19 +255,9 @@ struct LibraryView: View {
         )
         .contextMenu {
             Button {
-                launchScene(scene, mode: .original)
+                launchScene(scene, mode: nil)
             } label: {
-                Label("原画直连播放", systemImage: "play.fill")
-            }
-            Button {
-                launchScene(scene, mode: .rife2x)
-            } label: {
-                Label("RIFE 2x 补帧播放", systemImage: "bolt.fill")
-            }
-            Button {
-                launchScene(scene, mode: .rife4x)
-            } label: {
-                Label("RIFE 4x 补帧播放", systemImage: "sparkles")
+                Label("立即播放", systemImage: "play.fill")
             }
             Divider()
             Button {

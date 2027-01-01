@@ -8,7 +8,7 @@ final class AppSettings: ObservableObject {
     @AppStorage("gatewayURL") var gatewayURL: String = ""
     @AppStorage("rifeMaxHeight") var rifeMaxHeight: Int = 1080
     @AppStorage("rifeBitrateMbps") var rifeBitrateMbps: Int = 16
-    @AppStorage("defaultPlaybackMode") var defaultPlaybackModeRaw: String = PlaybackMode.rife2x.rawValue
+    @AppStorage("defaultPlaybackMode") var defaultPlaybackModeRaw: String = PlaybackMode.original.rawValue
     @AppStorage("tapCardOpensDetail") var tapCardOpensDetail: Bool = true
     @AppStorage("accentPreset") var accentPresetRaw: String = AccentPreset.cyan.rawValue
     @AppStorage("cardDensity") var cardDensityRaw: String = CardDensity.standard.rawValue

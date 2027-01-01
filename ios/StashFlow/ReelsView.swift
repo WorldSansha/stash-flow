@@ -190,32 +190,16 @@ struct ReelsView: View {
                                         launchRequest = PlaybackLaunchRequest(
                                             scene: scene,
                                             startAt: 0,
-                                            preferredMode: .original,
+                                            preferredMode: nil,
                                             playlist: scenes
                                         )
                                     } label: {
-                                        Label("看完整版", systemImage: "play.fill")
+                                        Label("播放完整版", systemImage: "play.fill")
                                             .font(.subheadline.weight(.semibold))
                                     }
                                     .buttonStyle(.borderedProminent)
-                                    .tint(.cyan)
+                                    .tint(settings.accentColor)
                                     .foregroundColor(.black)
-
-                                    Button {
-                                        player.pause()
-                                        isPlaying = false
-                                        launchRequest = PlaybackLaunchRequest(
-                                            scene: scene,
-                                            startAt: 0,
-                                            preferredMode: .rife2x,
-                                            playlist: scenes
-                                        )
-                                    } label: {
-                                        Text("RIFE 2x")
-                                            .font(.subheadline.weight(.semibold))
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .tint(.cyan)
                                 }
                                 .padding(.top, 2)
                             }

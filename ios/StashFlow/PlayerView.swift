@@ -611,21 +611,23 @@ struct PlayerView: View {
                         .clipShape(Circle())
                 }
 
-                // Mode Picker
-                Picker("模式", selection: Binding(
-                    get: { vm.mode },
-                    set: { newMode in
-                        playbackRate = 1.0
-                        vm.switchMode(to: newMode, scene: currentScene, settings: settings)
-                        scheduleAutoHide()
-                    }
-                )) {
-                    ForEach(PlaybackMode.allCases) { m in
-                        Text(m.title).tag(m)
+                // Subtle active RIFE badge (only shown when interpolation is active)
+                if vm.mode != .original {
+                    Button {
+                        hideControlsTask?.cancel()
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            showSettingsDrawer = true
+                        }
+                    } label: {
+                        Text(vm.mode.title)
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.cyan)
+                            .clipShape(Capsule())
                     }
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 250)
 
                 // Settings Drawer Toggle
                 Button {
@@ -1017,6 +1019,32 @@ struct PlayerView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    // 0. Frame Interpolation (RIFE) Section
+                    drawerSection("画面补帧 (RIFE)") {
+                        Picker("补帧模式", selection: Binding(
+                            get: { vm.mode },
+                            set: { newMode in
+                                playbackRate = 1.0
+                                vm.switchMode(to: newMode, scene: currentScene, settings: settings)
+                            }
+                        )) {
+                            ForEach(PlaybackMode.allCases) { m in
+                                Text(m.title).tag(m)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        if let telemetry = vm.telemetryLine {
+                            Text(telemetry)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(.green)
+                        } else {
+                            Text("开启后由局域网电脑进行实时光流插帧推流")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
                     // 1. Subtitles Section
                     drawerSection("字幕设置") {
                         if subtitleManager.availableTracks.isEmpty {

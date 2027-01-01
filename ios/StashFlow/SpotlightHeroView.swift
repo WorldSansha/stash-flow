@@ -278,48 +278,32 @@ private struct SpotlightSlideView: View {
                     } label: {
                         let playLabel: String = {
                             if let r = scene.resumeTime, scene.resumeProgress != nil {
-                                return "继续 \(formatTime(r))"
+                                return "继续播放 \(formatTime(r))"
                             }
                             return "立即播放"
                         }()
                         Label(playLabel, systemImage: "play.fill")
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(.black)
-                            .padding(.horizontal, 18)
+                            .padding(.horizontal, 20)
                             .padding(.vertical, 10)
                             .background(settings.accentColor)
                             .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
 
-                    Button {
-                        onPlay(scene, .rife2x)
+                    NavigationLink {
+                        SceneDetailView(scene: scene)
                     } label: {
-                        Label("RIFE 2x", systemImage: "bolt.fill")
+                        Label("查看详情", systemImage: "info.circle")
                             .font(.subheadline.weight(.semibold))
                             .foregroundColor(.white)
-                            .padding(.horizontal, 15)
+                            .padding(.horizontal, 16)
                             .padding(.vertical, 10)
                             .background(.ultraThinMaterial)
                             .clipShape(Capsule())
                             .overlay(
-                                Capsule().stroke(settings.accentColor.opacity(0.65), lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-
-                    NavigationLink {
-                        SceneDetailView(scene: scene)
-                    } label: {
-                        Label("详情", systemImage: "info.circle")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 15)
-                            .padding(.vertical, 10)
-                            .background(.black.opacity(0.48))
-                            .clipShape(Capsule())
-                            .overlay(
-                                Capsule().stroke(Color.white.opacity(0.22), lineWidth: 1)
+                                Capsule().stroke(Color.white.opacity(0.24), lineWidth: 1)
                             )
                     }
                     .buttonStyle(.plain)
