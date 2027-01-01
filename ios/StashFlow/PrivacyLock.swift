@@ -28,10 +28,13 @@ struct PrivacyGate<Content: View>: View {
                 content()
                     .environmentObject(lock)
                     .environment(\.stashMediaAllowed, lock.state.mediaAllowed)
+                    .disabled(lock.state.covered)
                     .allowsHitTesting(!lock.state.covered)
                     .accessibilityHidden(lock.state.covered)
             }
-            // This also covers the first frame before the scene window is attached.
+        }
+        .overlay {
+            // Cover the first frame without changing the layout of the navigation stack.
             if lock.state.covered { lock.cover }
         }
         .background(PrivacySceneAnchor(lock: lock))
@@ -87,6 +90,12 @@ private struct PrivacySceneAnchor: UIViewRepresentable {
     func updateUIView(_ uiView: Anchor, context: Context) {}
 }
 
+// The shield receives touches, but the app window keeps ownership of the
+// status bar and the navigation bar's safe area throughout authentication.
+private final class PrivacyShieldWindow: UIWindow {
+    override var canBecomeKey: Bool { false }
+}
+
 @MainActor
 private final class PrivacyLock: NSObject, ObservableObject {
     private static let preference = "privacyLockEnabled"
@@ -100,7 +109,6 @@ private final class PrivacyLock: NSObject, ObservableObject {
     private var context: LAContext?
     private weak var scene: UIWindowScene?
     private weak var appWindow: UIWindow?
-    private weak var previousKeyWindow: UIWindow?
     private var shield: UIWindow?
 
     var cover: PrivacyCover {
@@ -119,7 +127,7 @@ private final class PrivacyLock: NSObject, ObservableObject {
         if self.scene != nil {
             state.background()
             cancelPrompt()
-            hideShield(restoreFocus: false)
+            hideShield()
         }
         self.scene = scene
         for name in [UIScene.willDeactivateNotification, UIScene.didEnterBackgroundNotification,
@@ -153,7 +161,7 @@ private final class PrivacyLock: NSObject, ObservableObject {
         case UIScene.didDisconnectNotification:
             state.background()
             cancelPrompt()
-            hideShield(restoreFocus: false)
+            hideShield()
             NotificationCenter.default.removeObserver(self)
             scene = nil
             appWindow = nil
@@ -269,8 +277,7 @@ private final class PrivacyLock: NSObject, ObservableObject {
             window = shield
             host.rootView = cover
         } else {
-            previousKeyWindow = scene.keyWindow
-            window = UIWindow(windowScene: scene)
+            window = PrivacyShieldWindow(windowScene: scene)
             window.windowLevel = .alert + 1
             window.overrideUserInterfaceStyle = .dark
             window.backgroundColor = UIColor(SFTheme.canvas)
@@ -280,23 +287,19 @@ private final class PrivacyLock: NSObject, ObservableObject {
             window.rootViewController = host
             shield = window
         }
-        if window.isHidden { window.isHidden = false }
-        if state.active && state.locked && !window.isKeyWindow { window.makeKey() }
+        if window.isHidden {
+            window.isHidden = false
+            appWindow?.endEditing(true)
+        }
     }
 
-    private func hideShield(restoreFocus: Bool = true) {
+    private func hideShield() {
         guard let shield else { return }
-        let wasKey = shield.isKeyWindow
         shield.isHidden = true
         self.shield = nil
-        let previous = previousKeyWindow
-        previousKeyWindow = nil
-        guard restoreFocus, wasKey || scene?.keyWindow == nil else { return }
-        if let previous, previous.windowScene === scene, !previous.isHidden {
-            previous.makeKey()
-        } else if let appWindow, appWindow.windowScene === scene, !appWindow.isHidden {
-            appWindow.makeKey()
-        }
+        guard state.active, let appWindow, appWindow.windowScene === scene else { return }
+        appWindow.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+        appWindow.setNeedsLayout()
     }
 }
 
