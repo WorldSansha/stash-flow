@@ -6,6 +6,7 @@ struct PlaybackAccess: Equatable {
     var pictureInPicture = false
     var protectedPlayer = false
     var original = true
+    var background = false
 
     var canPlay: Bool {
         allowed && (foreground || (pictureInPicture && !protectedPlayer && original))

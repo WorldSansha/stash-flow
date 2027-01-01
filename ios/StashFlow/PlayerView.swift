@@ -145,7 +145,8 @@ struct PlayerView: View {
 
     private var access: PlaybackAccess {
         PlaybackAccess(foreground: phase == .active, allowed: mediaAllowed, pictureInPicture: pip.active,
-                       protectedPlayer: privacyLockEnabled || isOfflineMode, original: vm.mode == .original)
+                       protectedPlayer: privacyLockEnabled || isOfflineMode, original: vm.mode == .original,
+                       background: phase == .background)
     }
 
     private var isABLoopActive: Bool {
@@ -424,8 +425,7 @@ struct PlayerView: View {
             }
         }
         .statusBarHidden(true)
-        .onChange(of: access) { _ in updatePlaybackAccess() }
-        .onChange(of: phase) { _ in updatePlaybackAccess() }
+        .onChange(of: access) { next in updatePlaybackAccess(next) }
         .onChange(of: pip.failure) { failure in
             if let failure {
                 showHUD(icon: "exclamationmark.circle", text: failure)
@@ -463,7 +463,7 @@ struct PlayerView: View {
             }
         }
         .task {
-            vm.updateAccess(allowed: access.canPlay, background: false)
+            updatePlaybackAccess(access)
             if let localFileURL {
                 vm.startLocalFile(url: localFileURL, startAt: initialStartTime > 0 ? initialStartTime : nil)
             } else if continuingPlayback {
@@ -526,7 +526,11 @@ struct PlayerView: View {
 
     private func gestureLayer(in size: CGSize) -> some View {
         ZStack {
-            if isLocked {
+            if phase != .active || !mediaAllowed {
+                // Detach the old UIKit recognizers while the window is inactive.
+                // New recognizers are bound to the foreground view on return.
+                Color.clear.allowsHitTesting(false)
+            } else if isLocked {
                 Color.clear.contentShape(Rectangle())
                     .onTapGesture { toggleControlsVisibility() }
             } else {
@@ -547,7 +551,7 @@ struct PlayerView: View {
     }
 
     private func handleGesture(_ event: PlayerGestureSurface.Event, size: CGSize) {
-        guard access.canPlay, !isLocked, !gestureBlocked, !vm.isDraggingSlider else { return }
+        guard vm.canInteract, !isLocked, !gestureBlocked, !vm.isDraggingSlider else { return }
         switch event {
         case .tap:
             toggleControlsVisibility()
@@ -750,7 +754,7 @@ struct PlayerView: View {
                 markers: currentScene.sceneMarkers ?? [],
                 seekStep: seekStepSeconds,
                 onScrubChanged: { time in
-                    guard access.canPlay, !isLocked, !gestureBlocked else { return }
+                    guard vm.canInteract, !isLocked, !gestureBlocked else { return }
                     if !vm.isDraggingSlider {
                         finishSurfaceGesture(scheduleHide: false)
                         vm.isDraggingSlider = true
@@ -760,7 +764,7 @@ struct PlayerView: View {
                     vm.sliderTime = time
                 },
                 onScrubEnded: { time in
-                    guard vm.isDraggingSlider, access.canPlay, !isLocked, !gestureBlocked else { return }
+                    guard vm.isDraggingSlider, vm.canInteract, !isLocked, !gestureBlocked else { return }
                     vm.isDraggingSlider = false
                     vm.sliderTime = time
                     vm.seek(to: time, scene: currentScene, settings: settings)
@@ -1596,11 +1600,11 @@ struct PlayerView: View {
         }
     }
 
-    private func updatePlaybackAccess() {
-        if !access.allowed || access.protectedPlayer || !access.original { pip.stop() }
-        vm.updateAccess(allowed: access.canPlay, background: phase == .background)
-        if !access.canPlay || phase != .active {
-            resetTransientGestures()
+    private func updatePlaybackAccess(_ next: PlaybackAccess) {
+        if !next.allowed || next.protectedPlayer || !next.original { pip.stop() }
+        vm.updateAccess(allowed: next.canPlay, background: next.background)
+        resetTransientGestures()
+        if !next.canPlay || !next.foreground {
             hideControlsTask?.cancel()
             showControls = true
         }
@@ -1967,6 +1971,7 @@ final class PlayerViewModel: ObservableObject {
     @Published var hasStartedPlaying: Bool = false
     @Published private(set) var waitingForPlay = false
     private var intent = PlaybackIntent()
+    var canInteract: Bool { intent.allowed && !hasCleanedUp }
     @Published private(set) var isOpening = false
     var wantsPlayback: Bool { intent.wantsPlayback && !hasCleanedUp }
     var showsPause: Bool {
