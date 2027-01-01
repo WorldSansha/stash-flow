@@ -30,6 +30,7 @@ struct SceneDetailView: View {
     @State var scene: StashScene
     @State private var selectedTab: DetailTab = .overview
     @EnvironmentObject private var watchlist: WatchlistStore
+    @Environment(\.stashDestinationActive) private var destinationActive
     private struct Launch: Identifiable {
         let id = UUID()
         let scene: StashScene
@@ -145,6 +146,7 @@ struct SceneDetailView: View {
             }
         }
         .onDisappear { closeInline() }
+        .onChange(of: destinationActive) { if !$0 { closeInline() } }
         .task {
             await refreshScene()
             await loadSimilarScenes()

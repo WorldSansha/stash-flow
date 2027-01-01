@@ -43,13 +43,15 @@ struct PlayerView: View {
     let initialScene: StashScene
     var initialStartTime: Double = 0
     var initialMode: PlaybackMode? = nil
-    var playlist: [StashScene] = []
+    @State private var playlist: [StashScene]
     var localFileURL: URL? = nil
 
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var settings: AppSettings
 
     @StateObject private var vm: PlayerViewModel
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("privacyLockEnabled") private var privacyLockEnabled = false
     private let continuingPlayback: Bool
     @StateObject private var spriteManager = SpritePreviewManager()
     @StateObject private var subtitleManager = SubtitleManager()
@@ -117,7 +119,7 @@ struct PlayerView: View {
         self.initialScene = scene
         self.initialStartTime = initialStartTime
         self.initialMode = initialMode
-        self.playlist = playlist
+        _playlist = State(initialValue: playlist)
         self.localFileURL = localFileURL
         _currentScene = State(initialValue: scene)
         _autoPlayNext = State(initialValue: autoPlayNext)
@@ -152,7 +154,7 @@ struct PlayerView: View {
                 VideoSurfaceView(
                     player: vm.player,
                     videoGravity: aspectMode.gravity,
-                    allowsPiP: vm.mode == .original && !UserDefaults.standard.bool(forKey: "privacyLockEnabled")
+                    allowsPiP: vm.mode == .original && !privacyLockEnabled
                 )
                 .scaleEffect(x: (isMirrored ? -1 : 1) * zoomScale, y: zoomScale)
                 .offset(panOffset)
@@ -344,10 +346,12 @@ struct PlayerView: View {
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 28)
                         HStack(spacing: 12) {
-                            Button("切回原画") {
-                                vm.switchMode(to: .original, scene: currentScene, settings: settings)
+                            if vm.mode != .original {
+                                Button("切回原画") {
+                                    vm.switchMode(to: .original, scene: currentScene, settings: settings)
+                                }
+                                .buttonStyle(.borderedProminent)
                             }
-                            .buttonStyle(.borderedProminent)
                             Button("关闭") {
                                 dismissPlayer()
                             }
@@ -410,6 +414,12 @@ struct PlayerView: View {
             }
         }
         .statusBarHidden(true)
+        .onChange(of: phase) { next in
+            if next != .active && (privacyLockEnabled || isOfflineMode) { vm.player.pause() }
+        }
+        .onChange(of: vm.isPlaying) { playing in
+            if playing && phase != .active && (privacyLockEnabled || isOfflineMode) { vm.player.pause() }
+        }
         .onChange(of: vm.currentTime) { now in
             // Enforce A-B Loop
             if let a = loopStartA, let b = loopEndB, b > a + 0.5, !vm.isDraggingSlider {
@@ -418,6 +428,14 @@ struct PlayerView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
+            if let fresh = note.object as? StashScene,
+               let index = playlist.firstIndex(where: { $0.id == fresh.id }) {
+                playlist[index] = fresh
+            }
+        }
+        .onChange(of: loopSingleScene) { if $0 { autoPlayNext = false } }
+        .onChange(of: autoPlayNext) { if $0 { loopSingleScene = false } }
         .onChange(of: vm.didReachEndTick) { _ in
             if loopSingleScene {
                 vm.seek(to: 0, scene: currentScene, settings: settings)
@@ -425,7 +443,7 @@ struct PlayerView: View {
                 if vm.mode == .original && abs(playbackRate - 1.0) > 0.01 {
                     vm.player.rate = playbackRate
                 }
-            } else if autoPlayNext && hasNextScene {
+            } else if autoPlayNext && hasNextScene && !showAddMarkerSheet {
                 switchToPlaylistOffset(1)
             }
         }
@@ -999,7 +1017,7 @@ struct PlayerView: View {
                                 .background(loopStartA != nil ? settings.accentColor : Color(white: 0.14).opacity(0.56))
                                 .background(loopStartA != nil ? AnyShapeStyle(Color.clear) : AnyShapeStyle(.ultraThinMaterial))
                                 .clipShape(Capsule())
-                                .overlay(Capsule().stroke(loopStartA != nil ? Color.clear : SFTheme.topLitBorder, lineWidth: 1))
+                                .overlay(Capsule().stroke(loopStartA != nil ? AnyShapeStyle(Color.clear) : AnyShapeStyle(SFTheme.topLitBorder), lineWidth: 1))
                         }
 
                         // Quick Subtitle Menu (if tracks exist)
@@ -1303,6 +1321,7 @@ struct PlayerView: View {
 
                     // 4. Playback & Timer Section
                     drawerSection("播放与定时") {
+                        if !isOfflineMode { WatchlistButton(scene: currentScene) }
                         HStack {
                             Text("快进/快退步长")
                                 .font(.subheadline)
@@ -1319,7 +1338,7 @@ struct PlayerView: View {
                         Toggle("单集循环播放", isOn: $loopSingleScene)
                             .tint(settings.accentColor)
 
-                        if !playlist.isEmpty {
+                        if playlist.count > 1 {
                             Toggle("播完自动播放下一部", isOn: $autoPlayNext)
                                 .tint(settings.accentColor)
                         }
@@ -1543,13 +1562,15 @@ struct PlayerView: View {
     }
 
     private func quickIncrementO() async {
+        let sceneID = currentScene.id
         let feedback = UIImpactFeedbackGenerator(style: .medium)
         feedback.impactOccurred()
         if let count = try? await StashAPI().incrementSceneO(
             baseURL: settings.normalizedStashURL,
             apiKey: settings.stashAPIKey,
-            id: currentScene.id
+            id: sceneID
         ) {
+            guard currentScene.id == sceneID else { return }
             currentScene.oCounter = count
             showHUD(icon: "flame.fill", text: "O-Counter: \(count)")
         }
@@ -1724,8 +1745,7 @@ private struct AddMarkerSheet: View {
 
     @State private var title: String = ""
     @State private var searchText: String = ""
-    @State private var tags: [StashTag] = []
-    @State private var selectedTagId: String?
+    @State private var selectedTag: StashTag?
     @State private var isSaving: Bool = false
     @State private var errorMsg: String?
 
@@ -1738,27 +1758,10 @@ private struct AddMarkerSheet: View {
                     TextField("标题（可选，默认使用主标签名）", text: $title)
                 }
 
-                Section("选择主标签（必选）") {
-                    TextField("搜索标签...", text: $searchText)
-                        .onChange(of: searchText) { _ in
-                            Task { await loadTags() }
-                        }
-
-                    ForEach(tags.prefix(30)) { tag in
-                        Button {
-                            selectedTagId = tag.id
-                        } label: {
-                            HStack {
-                                Image(systemName: selectedTagId == tag.id ? "checkmark.circle.fill" : "circle")
-                                    .foregroundColor(selectedTagId == tag.id ? settings.accentColor : .secondary)
-                                Text(tag.name)
-                                    .foregroundColor(.primary)
-                                Spacer()
-                                Text("\(tag.sceneCount)")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
+                Section(selectedTag.map { "主标签 · \($0.name)" } ?? "选择主标签（必选）") {
+                    TextField("搜索标签或别名", text: $searchText)
+                    TagSelectionRows(query: searchText, selectedIDs: selectedTag.map { [$0.id] } ?? []) { tag in
+                        selectedTag = tag
                     }
                 }
 
@@ -1780,31 +1783,16 @@ private struct AddMarkerSheet: View {
                     Button(isSaving ? "保存中..." : "保存") {
                         Task { await save() }
                     }
-                    .disabled(selectedTagId == nil || isSaving)
+                    .disabled(selectedTag == nil || isSaving)
                 }
             }
-            .task {
-                await loadTags()
-            }
+            .disabled(isSaving)
         }
-    }
-
-    private func loadTags() async {
-        if let res = try? await api.fetchTags(
-            baseURL: settings.normalizedStashURL,
-            apiKey: settings.stashAPIKey,
-            page: 1,
-            perPage: 60,
-            query: searchText,
-            sort: .scenesCount,
-            descending: true
-        ) {
-            tags = res.tags
-        }
+        .interactiveDismissDisabled(isSaving)
     }
 
     private func save() async {
-        guard let tagId = selectedTagId else { return }
+        guard !isSaving, let tagId = selectedTag?.id else { return }
         isSaving = true
         errorMsg = nil
         do {
@@ -1888,6 +1876,9 @@ final class PlayerViewModel: ObservableObject {
     private var activityReportTask: Task<Void, Never>?
     private var unreportedPlaySeconds: Double = 0.0
     private var lastPlayTickAt: Date?
+    private var pendingActivity: Task<Void, Never>?
+    private weak var trackingSettings: AppSettings?
+    private var trackingLibraryID: UUID?
     private var trackingSceneId: String?
     private var trackingStashBaseURL: String?
     private var trackingStashAPIKey: String?
@@ -1929,8 +1920,9 @@ final class PlayerViewModel: ObservableObject {
                     }
                     self.isPlaying = nowPlaying
                     self.isBuffering = (status == .waitingToPlayAtSpecifiedRate)
-                    if nowPlaying {
+                    if nowPlaying && !self.hasStartedPlaying && !self.hasCleanedUp {
                         self.hasStartedPlaying = true
+                        self.countPlayback()
                     }
                 }
         }
@@ -2003,6 +1995,8 @@ final class PlayerViewModel: ObservableObject {
         attachObservers()
         unreportedPlaySeconds = 0.0
         lastPlayTickAt = nil
+        trackingSettings = settings
+        trackingLibraryID = settings.libraryID
         trackingSceneId = scene.id
         trackingStashBaseURL = settings.normalizedStashURL
         trackingStashAPIKey = settings.stashAPIKey
@@ -2014,12 +2008,14 @@ final class PlayerViewModel: ObservableObject {
         mode = initialMode
         startPlayback(mode: initialMode, at: clampedStart, scene: scene, settings: settings)
         startActivityReportLoop()
+    }
 
-        let base = settings.normalizedStashURL
-        let key = settings.stashAPIKey
-        let sceneId = scene.id
-        Task.detached { [stashAPI] in
-            _ = try? await stashAPI.incrementScenePlay(baseURL: base, apiKey: key, id: sceneId)
+    private func countPlayback() {
+        guard let base = trackingStashBaseURL, let key = trackingStashAPIKey,
+              let id = trackingSceneId else { return }
+        pendingActivity = Task { [stashAPI, previous = pendingActivity] in
+            await previous?.value
+            _ = try? await stashAPI.incrementScenePlay(baseURL: base, apiKey: key, id: id)
         }
     }
 
@@ -2045,38 +2041,26 @@ final class PlayerViewModel: ObservableObject {
         flushPlaySeconds(keepRunning: !isFinal && isPlaying)
 
         let delta = unreportedPlaySeconds
-        guard let baseURL = trackingStashBaseURL, let apiKey = trackingStashAPIKey,
-              let sceneId = trackingSceneId else { return }
+        guard hasStartedPlaying, let baseURL = trackingStashBaseURL, let apiKey = trackingStashAPIKey,
+              let sceneId = trackingSceneId, let libraryID = trackingLibraryID,
+              isFinal || delta >= 2 else { return }
 
-        let savedPos: Double? = {
-            if currentTime >= max(0, totalDuration - 10) && totalDuration > 20 {
-                return 0
+        let position = PlaybackProgress.position(time: currentTime, duration: totalDuration, ended: hasReachedEnd)
+        let duration = delta >= 1 ? delta : nil
+        if duration != nil { unreportedPlaySeconds = 0 }
+
+        // Finish a pending periodic save before the final one. Refresh from the confirmed server state.
+        pendingActivity = Task { [stashAPI, previous = pendingActivity, weak settings = trackingSettings] in
+            await previous?.value
+            if position != nil || duration != nil {
+                _ = try? await stashAPI.saveSceneActivity(
+                    baseURL: baseURL, apiKey: apiKey, id: sceneId, resumeTime: position, playDuration: duration
+                )
             }
-            return currentTime > 3 ? currentTime : nil
-        }()
-
-        // Periodic tick: only send when there is meaningful playback duration
-        if !isFinal && delta < 2.0 {
-            return
-        }
-        // Final tick: skip if neither position nor duration is worth saving
-        if isFinal && savedPos == nil && delta < 1.0 {
-            return
-        }
-
-        let durationToSend: Double? = delta >= 1.0 ? delta : nil
-        if durationToSend != nil {
-            unreportedPlaySeconds = 0.0
-        }
-
-        Task.detached { [stashAPI] in
-            _ = try? await stashAPI.saveSceneActivity(
-                baseURL: baseURL,
-                apiKey: apiKey,
-                id: sceneId,
-                resumeTime: savedPos,
-                playDuration: durationToSend
-            )
+            guard isFinal,
+                  let fresh = try? await stashAPI.fetchScene(baseURL: baseURL, apiKey: apiKey, id: sceneId),
+                  settings?.libraryID == libraryID else { return }
+            NotificationCenter.default.post(name: .stashPlaybackChanged, object: fresh)
         }
     }
 
@@ -2245,8 +2229,9 @@ final class PlayerViewModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.hasReachedEnd = true
-                self?.didReachEndTick += 1
+                guard let self, self.player.currentItem === item, !self.hasCleanedUp else { return }
+                self.hasReachedEnd = true
+                self.didReachEndTick += 1
             }
         }
     }
@@ -2296,6 +2281,9 @@ final class PlayerViewModel: ObservableObject {
         activityReportTask = nil
 
         reportActivity(isFinal: true)
+        isPlaying = false
+        isBuffering = false
+        isDraggingSlider = false
 
         statusCancellable?.cancel()
         rateCancellable?.cancel()

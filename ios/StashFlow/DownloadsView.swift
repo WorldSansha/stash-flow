@@ -284,7 +284,7 @@ struct DownloadCircleButton: View {
     var body: some View {
         if let transfer = downloads.transfers.first(where: { matches($0.video) }) {
             Button { downloads.cancel(transfer) } label: {
-                DownloadProgressRing(progress: transfer.task.progress)
+                DownloadProgressRing(transfer: transfer)
                     .frame(width: 40, height: 40)
                     .background(SFTheme.surfaceElevated.opacity(0.82), in: Circle())
                     .overlay(Circle().stroke(SFTheme.topLitBorder, lineWidth: 1))
@@ -315,21 +315,26 @@ struct DownloadCircleButton: View {
 }
 
 private struct DownloadProgressRing: View {
-    @ObservedObject var progress: Progress
+    let transfer: DownloadTransfer
 
     var body: some View {
-        ZStack {
-            Circle()
-                .stroke(Color.white.opacity(0.16), lineWidth: 2.5)
-                .frame(width: 24, height: 24)
-            Circle()
-                .trim(from: 0, to: CGFloat(max(0.05, progress.fractionCompleted)))
-                .stroke(SFTheme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .frame(width: 24, height: 24)
-            Image(systemName: "xmark")
-                .font(.system(size: 8.5, weight: .bold))
-                .foregroundColor(SFTheme.ink)
+        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+            let received = max(0, transfer.task.countOfBytesReceived)
+            let expected = max(transfer.task.countOfBytesExpectedToReceive, transfer.video.size ?? 0)
+            let fraction = expected > 0 ? min(1.0, max(0.05, Double(received) / Double(expected))) : 0.12
+            ZStack {
+                Circle()
+                    .stroke(Color.white.opacity(0.16), lineWidth: 2.5)
+                    .frame(width: 24, height: 24)
+                Circle()
+                    .trim(from: 0, to: CGFloat(fraction))
+                    .stroke(SFTheme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 24, height: 24)
+                Image(systemName: "xmark")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundColor(SFTheme.ink)
+            }
         }
     }
 }

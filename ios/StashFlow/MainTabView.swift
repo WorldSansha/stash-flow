@@ -1,5 +1,16 @@
 import SwiftUI
 
+private enum ActiveDestinationKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var stashDestinationActive: Bool {
+        get { self[ActiveDestinationKey.self] }
+        set { self[ActiveDestinationKey.self] = newValue }
+    }
+}
+
 enum SidebarDestination: String, Hashable, Identifiable {
     case home
     case search
@@ -134,6 +145,7 @@ struct MainTabView: View {
                             detailContent(for: dest)
                         }
                         .opacity(active == dest ? 1 : 0)
+                        .environment(\.stashDestinationActive, active == dest)
                         .allowsHitTesting(active == dest)
                         .accessibilityHidden(active != dest)
                     }

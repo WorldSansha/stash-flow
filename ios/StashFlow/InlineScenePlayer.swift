@@ -69,7 +69,8 @@ struct InlineScenePlayer: View {
             autoHideTask?.cancel()
             sprites.cancel()
         }
-        .onChange(of: phase) { if $0 == .background { player.player.pause() } }
+        .onChange(of: phase) { if $0 != .active { player.player.pause() } }
+        .onChange(of: player.isPlaying) { if $0 && phase != .active { player.player.pause() } }
         .onChange(of: player.didReachEndTick) { _ in
             autoHideTask?.cancel()
             showBar = true
