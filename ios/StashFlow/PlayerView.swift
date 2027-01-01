@@ -1577,6 +1577,8 @@ struct PlayerView: View {
             guard currentScene.id == sceneID else { return }
             currentScene.oCounter = count
             showHUD(icon: "flame.fill", text: "O-Counter: \(count)")
+        } else if currentScene.id == sceneID {
+            showHUD(icon: "exclamationmark.circle", text: "计数未能保存，请重试")
         }
     }
 

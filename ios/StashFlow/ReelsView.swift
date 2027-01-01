@@ -189,6 +189,12 @@ private struct ReelFeed: View {
         .background(PreviewWindowObserver(hasFocus: $hasFocus))
         .onAppear { visible = true }
         .onDisappear { visible = false }
+        .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
+            guard let scene = note.object as? StashScene else { return }
+            for position in entries.indices where entries[position].scene.id == scene.id {
+                entries[position].scene = scene
+            }
+        }
         .task(id: settings.mediaRevision) {
             guard loadedRevision != settings.mediaRevision else { return }
             entries.removeAll()
@@ -319,7 +325,7 @@ private struct ReelFeed: View {
             } label: {
                 Label(marker == nil ? "播放完整版" : "从标记处播放", systemImage: "play.fill")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundColor(SFTheme.accentInk)
+                    .foregroundColor(settings.accentInkColor)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                     .background(settings.accentColor, in: Capsule())
@@ -346,6 +352,7 @@ private struct ReelFeed: View {
                 Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
             }
             .accessibilityLabel(isMuted ? "取消静音" : "静音")
+            WatchlistButton(scene: scene).labelStyle(.iconOnly)
             Button {
                 Task { await incrementO(sceneID: scene.id) }
             } label: {

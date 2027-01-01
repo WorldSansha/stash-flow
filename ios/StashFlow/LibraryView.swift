@@ -18,6 +18,7 @@ struct LibraryView: View {
     @State private var isLoadingMore: Bool = false
     @State private var errorMessage: String?
     @State private var pageError: String?
+    @State private var actionError: String?
 
     @State private var searchText: String = ""
     @State private var matchingTags: [StashTag] = []
@@ -135,6 +136,11 @@ struct LibraryView: View {
             }
         }
         .navigationTitle("\(title) (\(totalCount))")
+        .alert("未能保存视频更改", isPresented: Binding(
+            get: { actionError != nil }, set: { if !$0 { actionError = nil } }
+        )) {
+            Button("好") {}
+        } message: { Text(actionError ?? "") }
         .searchable(text: $searchText, prompt: "搜索标题或文件名")
         .onSubmit(of: .search) {
             submittedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -263,7 +269,7 @@ struct LibraryView: View {
             Menu {
                 ForEach(1...5, id: \.self) { star in
                     Button {
-                        Task { await quickRate(scene: scene, rating100: star * 20) }
+                        Task { await apply(.rate(star * 20), to: scene) }
                     } label: {
                         let current = Int(((Double(scene.rating100 ?? 0)) / 20.0).rounded())
                         if current == star {
@@ -276,7 +282,7 @@ struct LibraryView: View {
                 if (scene.rating100 ?? 0) > 0 {
                     Divider()
                     Button(role: .destructive) {
-                        Task { await quickRate(scene: scene, rating100: nil) }
+                        Task { await apply(.rate(nil), to: scene) }
                     } label: {
                         Label("清除评分", systemImage: "star.slash")
                     }
@@ -285,7 +291,7 @@ struct LibraryView: View {
                 Label("快速评分", systemImage: "star")
             }
             Button {
-                Task { await quickToggleOrganized(for: scene) }
+                Task { await apply(.organize, to: scene) }
             } label: {
                 Label(
                     scene.organized == true ? "取消已整理" : "标记已整理",
@@ -293,7 +299,7 @@ struct LibraryView: View {
                 )
             }
             Button {
-                Task { await quickIncrementO(for: scene) }
+                Task { await apply(.increment, to: scene) }
             } label: {
                 Label("O-Counter +1 (\(scene.oCounter ?? 0))", systemImage: "flame.fill")
             }
@@ -318,43 +324,32 @@ struct LibraryView: View {
         )
     }
 
-    private func quickIncrementO(for scene: StashScene) async {
-        let feedback = UIImpactFeedbackGenerator(style: .medium)
-        feedback.impactOccurred()
-        if let newCount = try? await api.incrementSceneO(
-            baseURL: settings.normalizedStashURL,
-            apiKey: settings.stashAPIKey,
-            id: scene.id
-        ), let idx = scenes.firstIndex(where: { $0.id == scene.id }) {
-            scenes[idx].oCounter = newCount
-        }
+    private enum SceneAction {
+        case rate(Int?), organize, increment
     }
 
-    private func quickRate(scene: StashScene, rating100: Int?) async {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if let updated = try? await api.updateScene(
-            baseURL: settings.normalizedStashURL,
-            apiKey: settings.stashAPIKey,
-            id: scene.id,
-            rating100: rating100,
-            clearRating: rating100 == nil
-        ), let idx = scenes.firstIndex(where: { $0.id == scene.id }) {
-            scenes[idx] = updated
+    private func apply(_ action: SceneAction, to scene: StashScene) async {
+        let library = settings.libraryID
+        let base = settings.normalizedStashURL
+        let key = settings.stashAPIKey
+        do {
+            var updated = scene
+            switch action {
+            case .increment:
+                updated.oCounter = try await api.incrementSceneO(baseURL: base, apiKey: key, id: scene.id)
+            case .organize:
+                updated = try await api.updateScene(baseURL: base, apiKey: key, id: scene.id,
+                                                    organized: scene.organized != true)
+            case .rate(let rating):
+                updated = try await api.updateScene(baseURL: base, apiKey: key, id: scene.id,
+                                                    rating100: rating, clearRating: rating == nil)
+            }
+            guard library == settings.libraryID else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if let index = scenes.firstIndex(where: { $0.id == scene.id }) { scenes[index] = updated }
             settings.mediaRevision += 1
-        }
-    }
-
-    private func quickToggleOrganized(for scene: StashScene) async {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        let next = !(scene.organized ?? false)
-        if let updated = try? await api.updateScene(
-            baseURL: settings.normalizedStashURL,
-            apiKey: settings.stashAPIKey,
-            id: scene.id,
-            organized: next
-        ), let idx = scenes.firstIndex(where: { $0.id == scene.id }) {
-            scenes[idx] = updated
-            settings.mediaRevision += 1
+        } catch {
+            if library == settings.libraryID { actionError = error.localizedDescription }
         }
     }
 
