@@ -17,7 +17,12 @@ jobs:
         working-directory: ios/Checks/Simulator
     steps:
       - uses: actions/checkout@v4
-      - name: Boot iPhone and create the test project
+      - name: Create test project before starting CoreSimulator
+        run: |
+          brew install xcodegen
+          swift movie.swift
+          xcodegen generate
+      - name: Boot iPhone
         run: |
           device=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
@@ -26,9 +31,6 @@ jobs:
           print(phones[0]["udid"])')
           echo "DEVICE=$device" >> "$GITHUB_ENV"
           xcrun simctl boot "$device"
-          brew install xcodegen
-          swift movie.swift
-          xcodegen generate
       - name: Test AVPlayer, privacy cover and background URLSession
         run: |
           python3 -u - <<'PY' &

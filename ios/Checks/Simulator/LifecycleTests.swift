@@ -25,6 +25,7 @@ final class LifecycleTests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
         app.activate()
         XCTAssertTrue(app.staticTexts["Waiting for tap"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["Foreground"].waitForExistence(timeout: 5), app.staticTexts["probe-state"].label)
         XCTAssertTrue(app.staticTexts["Seeked"].exists)
         center.doubleTap()
         XCTAssertTrue(app.staticTexts["Running"].waitForExistence(timeout: 8), app.staticTexts["probe-state"].label)

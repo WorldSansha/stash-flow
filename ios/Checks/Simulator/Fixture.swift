@@ -42,6 +42,7 @@ private struct ProbeRoot: View {
                 .overlay(alignment: .top) {
                     VStack {
                         Text(vm.isPlaying ? "Running" : "Stopped")
+                        if phase == .active && allowed { Text("Foreground") }
                         if vm.currentTime >= 9 { Text("Seeked") }
                         if vm.waitingForPlay && vm.player.rate == 0 { Text("Waiting for tap") }
                         Text("state \(String(describing: phase)) allowed=\(allowed) requested=\(vm.wantsPlayback) item=\(vm.player.currentItem?.status.rawValue ?? -1) rate=\(vm.player.rate) events=\(events)")
