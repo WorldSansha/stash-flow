@@ -112,6 +112,26 @@ enum TagSortField: String, CaseIterable, Identifiable {
     }
 }
 
+enum ResolutionFilter: String, CaseIterable, Identifiable, Hashable {
+    case any = ""
+    case hd720 = "STANDARD_HD"
+    case hd1080 = "FULL_HD"
+    case qhd1440 = "QUAD_HD"
+    case uhd4k = "FOUR_K"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .any: return "不限"
+        case .hd720: return "720p+"
+        case .hd1080: return "1080p+"
+        case .qhd1440: return "2K+"
+        case .uhd4k: return "4K+"
+        }
+    }
+}
+
 struct SceneQueryFilter: Hashable {
     var performerId: String?
     var performerName: String?
@@ -121,7 +141,10 @@ struct SceneQueryFilter: Hashable {
     var tagName: String?
     var organizedOnly: Bool = false
     var favoritePerformersOnly: Bool = false
+    var unwatchedOnly: Bool = false
     var minRating100: Int? = nil
+    var resolution: ResolutionFilter = .any
+    var minDurationMinutes: Int? = nil
 
     var isEmpty: Bool {
         performerId == nil &&
@@ -129,7 +152,39 @@ struct SceneQueryFilter: Hashable {
         tagId == nil &&
         !organizedOnly &&
         !favoritePerformersOnly &&
-        minRating100 == nil
+        !unwatchedOnly &&
+        minRating100 == nil &&
+        resolution == .any &&
+        minDurationMinutes == nil
+    }
+
+    var activeAdvancedCount: Int {
+        var c = 0
+        if organizedOnly { c += 1 }
+        if favoritePerformersOnly { c += 1 }
+        if unwatchedOnly { c += 1 }
+        if minRating100 != nil { c += 1 }
+        if resolution != .any { c += 1 }
+        if minDurationMinutes != nil { c += 1 }
+        return c
+    }
+}
+
+struct StashSavedFilter: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let findFilter: SavedFindFilter?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case findFilter = "find_filter"
+    }
+
+    struct SavedFindFilter: Codable, Hashable {
+        let q: String?
+        let sort: String?
+        let direction: String?
     }
 }
 
@@ -387,6 +442,7 @@ struct PlaybackLaunchRequest: Identifiable {
     let scene: StashScene
     let startAt: Double
     let preferredMode: PlaybackMode?
+    var playlist: [StashScene] = []
 }
 
 struct GatewaySessionResponse: Codable {

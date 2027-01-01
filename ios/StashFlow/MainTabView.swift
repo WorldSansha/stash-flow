@@ -13,13 +13,19 @@ struct MainTabView: View {
             }
             .tag(0)
 
+            ReelsView()
+                .tabItem {
+                    Label("探索", systemImage: "sparkles.tv")
+                }
+                .tag(1)
+
             NavigationStack {
                 PerformersView()
             }
             .tabItem {
                 Label("演员", systemImage: "person.2")
             }
-            .tag(1)
+            .tag(2)
 
             NavigationStack {
                 StudiosView()
@@ -27,7 +33,7 @@ struct MainTabView: View {
             .tabItem {
                 Label("工作室", systemImage: "building.2")
             }
-            .tag(2)
+            .tag(3)
 
             NavigationStack {
                 TagsView()
@@ -35,7 +41,7 @@ struct MainTabView: View {
             .tabItem {
                 Label("标签", systemImage: "tag")
             }
-            .tag(3)
+            .tag(4)
 
             NavigationStack {
                 SettingsView(isModal: false)
@@ -43,7 +49,7 @@ struct MainTabView: View {
             .tabItem {
                 Label("设置", systemImage: "gearshape")
             }
-            .tag(4)
+            .tag(5)
         }
         .tint(.cyan)
     }

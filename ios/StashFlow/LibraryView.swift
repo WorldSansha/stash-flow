@@ -1,4 +1,6 @@
+import AVKit
 import SwiftUI
+import UIKit
 
 struct LibraryView: View {
     let title: String
@@ -19,9 +21,11 @@ struct LibraryView: View {
     @State private var sortField: SceneSortField = .createdAt
     @State private var sortDescending: Bool = true
     @State private var activeFilter: SceneQueryFilter
+    @State private var savedFilters: [StashSavedFilter] = []
 
     @State private var launchRequest: PlaybackLaunchRequest?
     @State private var showSettingsSheet: Bool = false
+    @State private var showAdvancedFilter: Bool = false
 
     private let api = StashAPI()
     private let perPage = 36
@@ -149,6 +153,14 @@ struct LibraryView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button {
+                    showAdvancedFilter = true
+                } label: {
+                    let count = activeFilter.activeAdvancedCount
+                    Image(systemName: count > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .foregroundColor(count > 0 ? .cyan : .primary)
+                }
+
                 Menu {
                     ForEach(SceneSortField.allCases) { field in
                         Button {
@@ -185,6 +197,14 @@ struct LibraryView: View {
             if scenes.isEmpty {
                 await reload()
             }
+            if isRootTab && savedFilters.isEmpty {
+                if let filters = try? await api.fetchSavedFilters(
+                    baseURL: settings.normalizedStashURL,
+                    apiKey: settings.stashAPIKey
+                ) {
+                    savedFilters = filters
+                }
+            }
         }
         .sheet(isPresented: $showSettingsSheet, onDismiss: {
             Task { await reload() }
@@ -192,11 +212,31 @@ struct LibraryView: View {
             SettingsView(isModal: true)
                 .environmentObject(settings)
         }
+        .sheet(isPresented: $showAdvancedFilter) {
+            AdvancedFilterSheet(
+                filter: $activeFilter,
+                initialFilter: initialFilter,
+                savedFilters: savedFilters,
+                onApplySavedFilter: { saved in
+                    if let ff = saved.findFilter {
+                        if let q = ff.q { searchText = q }
+                        if let s = ff.sort, let parsed = SceneSortField(rawValue: s) {
+                            sortField = parsed
+                        }
+                        if let dir = ff.direction {
+                            sortDescending = (dir.uppercased() != "ASC")
+                        }
+                    }
+                    Task { await reload() }
+                }
+            )
+        }
         .fullScreenCover(item: $launchRequest) { req in
             PlayerView(
                 scene: req.scene,
                 initialStartTime: req.startAt,
-                initialMode: req.preferredMode
+                initialMode: req.preferredMode,
+                playlist: req.playlist
             )
             .environmentObject(settings)
         }
@@ -209,13 +249,39 @@ struct LibraryView: View {
             thumbnailURL: settings.resolveStashMediaURL(scene.paths.screenshot),
             apiKey: settings.stashAPIKey,
             onQuickPlay: {
-                launchRequest = PlaybackLaunchRequest(
-                    scene: scene,
-                    startAt: scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0,
-                    preferredMode: nil
-                )
+                launchScene(scene, mode: nil)
             }
         )
+        .contextMenu {
+            Button {
+                launchScene(scene, mode: .original)
+            } label: {
+                Label("原画直连播放", systemImage: "play.fill")
+            }
+            Button {
+                launchScene(scene, mode: .rife2x)
+            } label: {
+                Label("RIFE 2x 补帧播放", systemImage: "bolt.fill")
+            }
+            Button {
+                launchScene(scene, mode: .rife4x)
+            } label: {
+                Label("RIFE 4x 补帧播放", systemImage: "sparkles")
+            }
+            Divider()
+            Button {
+                Task { await quickIncrementO(for: scene) }
+            } label: {
+                Label("O-Counter +1 (\(scene.oCounter ?? 0))", systemImage: "flame.fill")
+            }
+        } preview: {
+            CardPreviewPopup(
+                scene: scene,
+                previewURL: settings.resolveStashMediaURL(scene.paths.preview),
+                screenshotURL: settings.resolveStashMediaURL(scene.paths.screenshot),
+                apiKey: settings.stashAPIKey
+            )
+        }
 
         if settings.tapCardOpensDetail {
             NavigationLink {
@@ -227,18 +293,59 @@ struct LibraryView: View {
         } else {
             card
                 .onTapGesture {
-                    launchRequest = PlaybackLaunchRequest(
-                        scene: scene,
-                        startAt: scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0,
-                        preferredMode: nil
-                    )
+                    launchScene(scene, mode: nil)
                 }
+        }
+    }
+
+    private func launchScene(_ scene: StashScene, mode: PlaybackMode?) {
+        launchRequest = PlaybackLaunchRequest(
+            scene: scene,
+            startAt: scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0,
+            preferredMode: mode,
+            playlist: scenes
+        )
+    }
+
+    private func quickIncrementO(for scene: StashScene) async {
+        let feedback = UIImpactFeedbackGenerator(style: .medium)
+        feedback.impactOccurred()
+        if let newCount = try? await api.incrementSceneO(
+            baseURL: settings.normalizedStashURL,
+            apiKey: settings.stashAPIKey,
+            id: scene.id
+        ), let idx = scenes.firstIndex(where: { $0.id == scene.id }) {
+            scenes[idx].oCounter = newCount
         }
     }
 
     private var quickFilterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
+                FilterToggleChip(
+                    label: "未观看",
+                    systemImage: "eye.slash",
+                    isActive: activeFilter.unwatchedOnly
+                ) {
+                    activeFilter.unwatchedOnly.toggle()
+                }
+
+                FilterToggleChip(
+                    label: "1080p+",
+                    systemImage: "tv",
+                    isActive: activeFilter.resolution == .hd1080 || activeFilter.resolution == .uhd4k
+                ) {
+                    activeFilter.resolution = (activeFilter.resolution == .hd1080) ? .any : .hd1080
+                }
+
+                FilterToggleChip(
+                    label: "4K",
+                    systemImage: "4k.tv",
+                    isActive: activeFilter.resolution == .uhd4k
+                ) {
+                    activeFilter.resolution = (activeFilter.resolution == .uhd4k) ? .any : .uhd4k
+                }
+
                 FilterToggleChip(
                     label: "已整理",
                     systemImage: "checkmark.seal.fill",
@@ -336,6 +443,174 @@ struct LibraryView: View {
         isLoadingMore = false
     }
 }
+
+// MARK: - Advanced Filter Sheet
+
+private struct AdvancedFilterSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    @Binding var filter: SceneQueryFilter
+    let initialFilter: SceneQueryFilter
+    let savedFilters: [StashSavedFilter]
+    let onApplySavedFilter: (StashSavedFilter) -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if !savedFilters.isEmpty {
+                    Section("Stash 已保存筛选器 (Saved Filters)") {
+                        ForEach(savedFilters) { sf in
+                            Button {
+                                onApplySavedFilter(sf)
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    Image(systemName: "bookmark.circle.fill")
+                                        .foregroundColor(.cyan)
+                                    Text(sf.name)
+                                        .foregroundColor(.primary)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("画质与时长") {
+                    Picker("最低分辨率", selection: $filter.resolution) {
+                        ForEach(ResolutionFilter.allCases) { res in
+                            Text(res.label).tag(res)
+                        }
+                    }
+
+                    Picker("最小时长", selection: Binding(
+                        get: { filter.minDurationMinutes ?? 0 },
+                        set: { filter.minDurationMinutes = $0 == 0 ? nil : $0 }
+                    )) {
+                        Text("不限").tag(0)
+                        Text("5 分钟以上").tag(5)
+                        Text("15 分钟以上").tag(15)
+                        Text("30 分钟以上").tag(30)
+                        Text("60 分钟以上").tag(60)
+                    }
+                }
+
+                Section("评分与状态") {
+                    Picker("最低评分", selection: Binding(
+                        get: { filter.minRating100 ?? 0 },
+                        set: { filter.minRating100 = $0 == 0 ? nil : $0 }
+                    )) {
+                        Text("不限").tag(0)
+                        Text("3★ 以上").tag(59)
+                        Text("4★ 以上").tag(79)
+                        Text("5★ 满分").tag(99)
+                    }
+
+                    Toggle("仅看未播放视频", isOn: $filter.unwatchedOnly)
+                    Toggle("仅看已整理视频", isOn: $filter.organizedOnly)
+                    Toggle("仅看收藏演员作品", isOn: $filter.favoritePerformersOnly)
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        filter = initialFilter
+                    } label: {
+                        Text("重置所有筛选条件")
+                    }
+                }
+            }
+            .navigationTitle("高级筛选")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("应用") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Long-Press Card Muted Preview Popup
+
+private struct CardPreviewPopup: View {
+    let scene: StashScene
+    let previewURL: URL?
+    let screenshotURL: URL?
+    let apiKey: String
+
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                Rectangle().fill(Color(white: 0.1))
+                CachedAsyncImage(url: screenshotURL, apiKey: apiKey, contentMode: .fill) {
+                    Image(systemName: "film")
+                        .font(.title)
+                        .foregroundColor(.secondary)
+                }
+                if let player {
+                    PreviewVideoSurface(player: player)
+                }
+            }
+            .frame(width: 360, height: 202)
+            .clipped()
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(scene.displayTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                HStack(spacing: 8) {
+                    if let spec = scene.specBadge {
+                        Text(spec)
+                    }
+                    if scene.durationSeconds > 0 {
+                        Text(scene.formattedDuration)
+                    }
+                    if let studio = scene.studio?.name, !studio.isEmpty {
+                        Text(studio)
+                    }
+                }
+                .font(.caption)
+                .foregroundColor(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 12)
+        }
+        .background(Color(white: 0.12))
+        .onAppear {
+            if let previewURL {
+                let p = AVPlayer(url: previewURL)
+                p.isMuted = true
+                p.play()
+                player = p
+            }
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+        }
+    }
+}
+
+private struct PreviewVideoSurface: UIViewControllerRepresentable {
+    let player: AVPlayer
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let vc = AVPlayerViewController()
+        vc.player = player
+        vc.showsPlaybackControls = false
+        vc.videoGravity = .resizeAspectFill
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
+}
+
+// MARK: - Filter Chip & Scene Card
 
 private struct FilterToggleChip: View {
     let label: String

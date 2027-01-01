@@ -102,6 +102,14 @@ private struct StudioUpdatePayload: Decodable {
     let studioUpdate: PerformerFavoriteResult?
 }
 
+private struct FindSavedFiltersPayload: Decodable {
+    let findSavedFilters: [StashSavedFilter]
+}
+
+private struct SceneMarkerCreatePayload: Decodable {
+    let sceneMarkerCreate: StashSceneMarker?
+}
+
 final class StashAPI {
     private let session: URLSession
 
@@ -265,6 +273,24 @@ final class StashAPI {
         if let minRating = sceneFilter.minRating100, minRating > 0 {
             sf["rating100"] = [
                 "value": minRating,
+                "modifier": "GREATER_THAN"
+            ]
+        }
+        if sceneFilter.unwatchedOnly {
+            sf["play_count"] = [
+                "value": 0,
+                "modifier": "EQUALS"
+            ]
+        }
+        if sceneFilter.resolution != .any {
+            sf["resolution"] = [
+                "value": sceneFilter.resolution.rawValue,
+                "modifier": "GREATER_THAN"
+            ]
+        }
+        if let minMin = sceneFilter.minDurationMinutes, minMin > 0 {
+            sf["duration"] = [
+                "value": minMin * 60,
                 "modifier": "GREATER_THAN"
             ]
         }
@@ -592,5 +618,72 @@ final class StashAPI {
             variables: vars
         )
         return payload.findTags
+    }
+
+    // MARK: - Saved Filters & Scene Markers
+
+    func fetchSavedFilters(baseURL: String, apiKey: String) async throws -> [StashSavedFilter] {
+        let gql = """
+        query FindSavedFilters {
+          findSavedFilters(mode: SCENES) {
+            id
+            name
+            find_filter {
+              q
+              sort
+              direction
+            }
+          }
+        }
+        """
+        let payload: FindSavedFiltersPayload = try await execute(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            query: gql,
+            variables: [:]
+        )
+        return payload.findSavedFilters
+    }
+
+    func createSceneMarker(
+        baseURL: String,
+        apiKey: String,
+        sceneId: String,
+        seconds: Double,
+        title: String,
+        primaryTagId: String
+    ) async throws -> StashSceneMarker {
+        let gql = """
+        mutation SceneMarkerCreate($input: SceneMarkerCreateInput!) {
+          sceneMarkerCreate(input: $input) {
+            id
+            title
+            seconds
+            primary_tag {
+              id
+              name
+            }
+            screenshot
+            stream
+          }
+        }
+        """
+        let input: [String: Any] = [
+            "scene_id": sceneId,
+            "seconds": seconds,
+            "title": title,
+            "primary_tag_id": primaryTagId,
+            "tag_ids": [primaryTagId]
+        ]
+        let payload: SceneMarkerCreatePayload = try await execute(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            query: gql,
+            variables: ["input": input]
+        )
+        guard let marker = payload.sceneMarkerCreate else {
+            throw StashAPIError.emptyData
+        }
+        return marker
     }
 }
