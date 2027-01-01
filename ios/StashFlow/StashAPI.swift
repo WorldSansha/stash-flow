@@ -209,7 +209,10 @@ final class StashAPI {
         }
         req.httpBody = bodyData
 
-        let (data, response) = try await Self.session.data(for: req)
+        let mutation = WirelessDebug.recording && query.drop(while: { $0.isWhitespace }).hasPrefix("mutation")
+        let (data, response) = try await WirelessDebug.data(
+            for: req, using: Self.session, operation: mutation ? .mutation : .query
+        )
         guard let http = response as? HTTPURLResponse else {
             throw StashAPIError.emptyData
         }

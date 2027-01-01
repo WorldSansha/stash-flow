@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from nvvfx_enhancer import EnhanceMode, is_nvvfx_available
 from pipeline import TranscodeSession, probe_video, rewrite_to_local_stash
 from rife.model import RIFEModel
+from wireless_debug import router as debug_router
 
 SERVER_DIR = Path(__file__).resolve().parent
 HLS_ROOT = SERVER_DIR / "hls_cache"
@@ -50,6 +51,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="StashFlow RIFE Gateway", version="1.0.0", lifespan=lifespan)
+app.include_router(debug_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

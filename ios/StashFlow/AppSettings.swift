@@ -63,6 +63,7 @@ final class AppSettings: ObservableObject {
     }
 
     func loadServers() {
+        WirelessDebug.shared.disable()
         guard UIApplication.shared.isProtectedDataAvailable else {
             profilesUnavailable = true
             return
@@ -107,6 +108,7 @@ final class AppSettings: ObservableObject {
             || active.apiKey != activeServer.apiKey || active.gatewayURL != activeServer.gatewayURL
         profiles = updated
         if changed {
+            WirelessDebug.shared.disable()
             ImageCacheManager.shared.clearAll()
             libraryID = UUID()
         }

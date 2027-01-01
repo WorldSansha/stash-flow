@@ -28,6 +28,8 @@
 	</array>
 	<key>NSFaceIDUsageDescription</key>
 	<string>用于解锁 StashFlow，以及确认开启或关闭隐私锁。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>连接局域网中的 Stash 和补帧网关。手动开启无线调试后，还会向网关发送脱敏的运行数据。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

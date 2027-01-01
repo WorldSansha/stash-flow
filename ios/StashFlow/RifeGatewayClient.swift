@@ -48,7 +48,7 @@ final class RifeGatewayClient {
         guard !baseURL.isEmpty, let url = URL(string: "\(baseURL)/health") else {
             throw GatewayError.invalidURL
         }
-        let (data, response) = try await session.data(from: url)
+        let (data, response) = try await WirelessDebug.data(for: URLRequest(url: url), using: session, operation: .health)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw GatewayError.serverError("网关未响应")
         }
@@ -84,7 +84,7 @@ final class RifeGatewayClient {
             )
         )
 
-        let (data, response) = try await session.data(for: req)
+        let (data, response) = try await WirelessDebug.data(for: req, using: session, operation: .start)
         guard let http = response as? HTTPURLResponse else {
             throw GatewayError.serverError("网络响应异常")
         }
@@ -103,7 +103,7 @@ final class RifeGatewayClient {
         guard !baseURL.isEmpty, let url = URL(string: "\(baseURL)/api/sessions/\(sessionId)") else {
             throw GatewayError.invalidURL
         }
-        let (data, response) = try await session.data(from: url)
+        let (data, response) = try await WirelessDebug.data(for: URLRequest(url: url), using: session, operation: .telemetry)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw GatewayError.serverError("无法获取会话状态")
         }
@@ -114,6 +114,6 @@ final class RifeGatewayClient {
         guard !baseURL.isEmpty, let url = URL(string: "\(baseURL)/api/sessions/\(sessionId)") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "DELETE"
-        _ = try? await session.data(for: req)
+        _ = try? await WirelessDebug.data(for: req, using: session, operation: .stop)
     }
 }

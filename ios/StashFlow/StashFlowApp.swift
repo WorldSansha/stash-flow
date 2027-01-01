@@ -3,6 +3,10 @@ import UIKit
 
 @MainActor
 final class StashFlowDelegate: NSObject, UIApplicationDelegate {
+    func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
+        WirelessDebug.record(.memoryWarning)
+    }
+
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
         OfflineDownloads.shared.handleBackgroundEvents(identifier: identifier, completionHandler: completionHandler)

@@ -11,7 +11,7 @@ extension EnvironmentValues {
     }
 }
 
-enum SidebarDestination: String, Hashable, Identifiable {
+enum SidebarDestination: String, Hashable, Identifiable, CaseIterable {
     case home
     case search
     case scenes
@@ -34,6 +34,12 @@ enum SidebarDestination: String, Hashable, Identifiable {
     case settings
 
     var id: String { rawValue }
+
+    func recordVisit() {
+        if WirelessDebug.recording, let index = Self.allCases.firstIndex(of: self) {
+            WirelessDebug.record(.screen, values: ["screen": index])
+        }
+    }
 }
 
 // Keep one navigation bar and scroll hierarchy per visited page. Opacity alone
@@ -198,6 +204,7 @@ struct MainTabView: View {
             .toolbar(.hidden, for: .navigationBar)
         }
         .navigationSplitViewStyle(.balanced)
+        .onChange(of: selection) { $0?.recordVisit() }
         .tint(settings.accentColor)
     }
 
@@ -352,6 +359,13 @@ struct MainTabView: View {
                 Label("设置", systemImage: "gearshape")
             }
             .tag(4)
+        }
+        .onChange(of: compactTab) { index in
+            let tabs: [SidebarDestination] = [.home, libraryPath.last ?? .scenes, .reels, .search, .settings]
+            if tabs.indices.contains(index) { tabs[index].recordVisit() }
+        }
+        .onChange(of: libraryPath) { path in
+            if compactTab == 1 { (path.last ?? .scenes).recordVisit() }
         }
         .tint(settings.accentColor)
     }

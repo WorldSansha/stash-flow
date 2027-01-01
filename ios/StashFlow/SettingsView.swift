@@ -124,6 +124,8 @@ struct SettingsView: View {
                 }
             }
 
+            WirelessDebugSection(gateway: settings.normalizedGatewayURL)
+
             Section("关于 StashFlow") {
                 HStack {
                     Text("版本")
@@ -136,6 +138,50 @@ struct SettingsView: View {
         .scrollContentBackground(.hidden)
         .background(SFTheme.canvas)
         .navigationTitle("设置")
+    }
+}
+
+private struct WirelessDebugSection: View {
+    let gateway: String
+    @ObservedObject private var debug = WirelessDebug.shared
+    @State private var markedAt: Date?
+
+    var body: some View {
+        let target = WirelessDebug.destination(gateway)
+        Section {
+            Toggle(isOn: Binding(
+                get: { debug.endpoint != nil },
+                set: { enabled in
+                    markedAt = nil
+                    if enabled { debug.enable(gateway: gateway) } else { debug.disable() }
+                }
+            )) {
+                Label("无线调试", systemImage: "antenna.radiowaves.left.and.right")
+            }
+            .disabled(target == nil && debug.endpoint == nil)
+            .accessibilityIdentifier("debug.wireless")
+            if debug.endpoint != nil {
+                Text(debug.status).font(.footnote).monospacedDigit()
+                Button {
+                    WirelessDebug.record(.action, values: ["action": 1])
+                    markedAt = Date()
+                } label: {
+                    HStack {
+                        Label("标记问题发生时间", systemImage: "flag")
+                        Spacer()
+                        if let markedAt {
+                            Text(markedAt, style: .time).foregroundColor(SFTheme.muted)
+                        }
+                    }
+                }
+            }
+        } footer: {
+            if let host = target?.host {
+                Text("仅本次运行有效。开启后向 \(host) 发送页面切换、播放、网络和性能数据，不含标题、网址或密钥。进入后台或锁定时暂停。")
+            } else {
+                Text("请先在当前服务器中填写局域网 RIFE 网关地址，例如 http://192.168.1.50:9905。")
+            }
+        }
     }
 }
 

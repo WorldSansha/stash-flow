@@ -3,6 +3,7 @@ server/venv/
 server/__pycache__/
 server/**/__pycache__/
 server/hls_cache/
+server/debug_logs/
 server/rife/train_log/*.pkl
 *.pyc
 

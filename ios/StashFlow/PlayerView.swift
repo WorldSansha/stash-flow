@@ -2087,6 +2087,7 @@ final class PlayerViewModel: ObservableObject {
     private var activeSessionId: String?
     private var streamStartOffset: Double = 0.0
     private var timeObserverToken: Any?
+    private var lastDebugSample: TimeInterval = 0
     private var pendingSeek: UUID?
     private var statusCancellable: AnyCancellable?
     private var rateCancellable: AnyCancellable?
@@ -2188,6 +2189,29 @@ final class PlayerViewModel: ObservableObject {
         else { player.playImmediately(atRate: rate) }
     }
 
+    private func recordPlayerStats(_ item: AVPlayerItem, at seconds: Double) {
+        guard WirelessDebug.recording else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastDebugSample >= 5 else { return }
+        lastDebugSample = now
+        let end = item.loadedTimeRanges.lazy.map { $0.timeRangeValue }.first {
+            $0.start.seconds <= seconds && $0.end.seconds >= seconds
+        }?.end.seconds ?? seconds
+        var stats = [
+            "position_ms": Self.milliseconds(currentTime),
+            "buffer_ms": Self.milliseconds(end - seconds)
+        ]
+        if let event = item.accessLog()?.events.last {
+            stats["dropped"] = event.numberOfDroppedVideoFrames
+            stats["stalls"] = event.numberOfStalls
+        }
+        WirelessDebug.record(.playerStats, values: stats)
+    }
+
+    private static func milliseconds(_ seconds: Double) -> Int {
+        Int(exactly: (seconds * 1000).rounded()) ?? 0
+    }
+
     private func attachObservers() {
         if timeObserverToken == nil {
             let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
@@ -2201,6 +2225,7 @@ final class PlayerViewModel: ObservableObject {
                     guard sec.isFinite, sec >= 0 else { return }
                     let position = self.streamStartOffset + sec
                     self.currentTime = self.totalDuration > 0 ? min(self.totalDuration, position) : position
+                    self.recordPlayerStats(item, at: sec)
                 }
             }
         }
@@ -2209,6 +2234,7 @@ final class PlayerViewModel: ObservableObject {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] status in
                     guard let self, !self.hasCleanedUp else { return }
+                    WirelessDebug.record(.playerState, values: ["state": status.rawValue])
                     if status == .playing && !self.intent.wantsPlayback {
                         self.player.pause()
                         return
@@ -2237,6 +2263,7 @@ final class PlayerViewModel: ObservableObject {
         pendingSeek = nil
         isOpening = true
         let resume = startAt ?? UserDefaults.standard.double(forKey: "offline.position." + url.lastPathComponent)
+        WirelessDebug.record(.playback, values: ["mode": 0, "position_ms": Self.milliseconds(resume)])
         intent.play()
         waitingForPlay = !intent.wantsPlayback
         currentTime = resume
@@ -2276,6 +2303,7 @@ final class PlayerViewModel: ObservableObject {
                     self.playWhenReady()
                 case .failed:
                     self.isOpening = false
+                    WirelessDebug.record(.playerError, values: ["code": (item.error as NSError?)?.code ?? 0])
                     self.errorMessage = item.error?.localizedDescription ?? "无法播放本地原片"
                 default:
                     break
@@ -2416,6 +2444,7 @@ final class PlayerViewModel: ObservableObject {
         guard intent.allowed, !hasCleanedUp else { return }
         hasReachedEnd = false
         let clamped = max(0.0, min(target, max(0.0, totalDuration - 0.5)))
+        WirelessDebug.record(.seek, values: ["position_ms": Self.milliseconds(clamped)])
         if mode == .original {
             seekOriginal(to: clamped)
         } else {
@@ -2429,6 +2458,7 @@ final class PlayerViewModel: ObservableObject {
 
     func togglePlayPause(rate: Float = 1.0, scene: StashScene, settings: AppSettings) {
         guard intent.allowed, !hasCleanedUp else { return }
+        WirelessDebug.record(.action, values: ["action": showsPause ? 2 : 3])
         if showsPause {
             pauseForInterruption()
             return
@@ -2450,6 +2480,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func startPlayback(mode: PlaybackMode, at startSec: Double, scene: StashScene, settings: AppSettings) {
+        WirelessDebug.record(.playback, values: ["mode": mode.multiplier, "position_ms": Self.milliseconds(startSec)])
         activeTask?.cancel()
         telemetryTask?.cancel()
         removeEndObserver()
@@ -2476,6 +2507,7 @@ final class PlayerViewModel: ObservableObject {
                         ?? URL(string: "\(settings.normalizedStashURL)/scene/\(scene.id)/stream") else {
                     isOpening = false
                     errorMessage = "无法解析原画播放地址"
+                    WirelessDebug.record(.playerError, values: ["code": NSURLErrorBadURL])
                     return
                 }
                 streamStartOffset = 0.0
@@ -2548,6 +2580,7 @@ final class PlayerViewModel: ObservableObject {
                 isStartingGateway = false
                 statusMessage = nil
                 errorMessage = "RIFE 启动失败: \(error.localizedDescription)"
+                WirelessDebug.record(.playerError, values: ["code": (error as NSError).code])
             }
         }
         Self.gatewayStart = activeTask
@@ -2563,6 +2596,7 @@ final class PlayerViewModel: ObservableObject {
                     if duration.isFinite && duration > 0 { self.totalDuration = duration }
                 } else if status == .failed {
                     self.isOpening = false
+                    WirelessDebug.record(.playerError, values: ["code": (item.error as NSError?)?.code ?? 0])
                     self.errorMessage = item.error?.localizedDescription ?? "播放器加载流失败"
                     self.isStartingGateway = false
                 }
@@ -2608,6 +2642,7 @@ final class PlayerViewModel: ObservableObject {
                     )
                     if let err = t.error, !err.isEmpty {
                         errorMessage = err
+                        WirelessDebug.record(.playerError, values: ["mode": mode.multiplier])
                         break
                     }
                 }
@@ -2618,6 +2653,7 @@ final class PlayerViewModel: ObservableObject {
 
     func cleanup() {
         guard !hasCleanedUp else { return }
+        WirelessDebug.record(.action, values: ["action": 4])
         hasCleanedUp = true
         pendingSeek = nil
 

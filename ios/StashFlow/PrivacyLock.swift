@@ -159,6 +159,7 @@ final class PrivacyLock: NSObject, ObservableObject {
             state.setDataAvailable(false)
             clearErrors()
         case UIScene.didDisconnectNotification:
+            WirelessDebug.shared.setForeground(false)
             state.background()
             cancelPrompt()
             hideShield()
@@ -212,6 +213,7 @@ final class PrivacyLock: NSObject, ObservableObject {
     }
 
     private func render() {
+        WirelessDebug.shared.setForeground(state.active && state.mediaAllowed)
         if !state.checking { cancelPrompt() }
         if state.covered { showShield() } else { hideShield() }
         if state.shouldPrompt { authenticate(.unlock) }
@@ -221,6 +223,7 @@ final class PrivacyLock: NSObject, ObservableObject {
         guard scene?.activationState == .foregroundActive,
               UIApplication.shared.isProtectedDataAvailable,
               let attempt = state.begin(action) else { return }
+        WirelessDebug.shared.setForeground(false)
         clearErrors()
         if let owner = Self.promptOwner, owner !== self {
             finish(attempt, success: false, message: "请先在另一个窗口完成验证。")

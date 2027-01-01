@@ -27,8 +27,16 @@ jobs:
             StashFlow/PlaybackAccess.swift StashFlow/PlayerGestureMath.swift \
             StashFlow/PrivacyState.swift StashFlow/OfflineTransferPolicy.swift \
             StashFlow/LibraryActivity.swift StashFlow/TagHierarchy.swift \
+            StashFlow/WirelessDebug.swift StashFlow/DebugPerformance.swift \
             Checks/main.swift -o "$RUNNER_TEMP/stash-checks"
           "$RUNNER_TEMP/stash-checks"
+
+      - name: Check wireless debug opt-in, redaction and suspension
+        working-directory: ios
+        run: |
+          swiftc -swift-version 5 -parse-as-library StashFlow/WirelessDebug.swift \
+            StashFlow/DebugPerformance.swift Checks/WirelessDebugChecks.swift -o "$RUNNER_TEMP/debug-checks"
+          "$RUNNER_TEMP/debug-checks"
 
       - name: Build unsigned Archive
         working-directory: ios
@@ -63,6 +71,7 @@ jobs:
           assert info["MinimumOSVersion"] == "16.0"
           assert info["NSAppTransportSecurity"]["NSAllowsLocalNetworking"]
           assert info["NSFaceIDUsageDescription"]
+          assert info["NSLocalNetworkUsageDescription"]
           assert "audio" in info["UIBackgroundModes"]
           assert len(info["UISupportedInterfaceOrientations~ipad"]) == 4
           print("Verified", info["CFBundleIdentifier"], info["CFBundleShortVersionString"], info["CFBundleVersion"])
@@ -75,4 +84,12 @@ jobs:
         with:
           name: StashFlow-ipa
           path: ios/build/StashFlow.ipa
+          retention-days: 30
+
+      - name: Keep matching crash symbols separate from the IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: StashFlow-dSYM
+          path: ios/build/StashFlow.xcarchive/dSYMs/StashFlow.app.dSYM
+          if-no-files-found: error
           retention-days: 30
