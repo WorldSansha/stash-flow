@@ -12,11 +12,12 @@ extension EnvironmentValues {
 }
 
 private extension View {
-    // Keep the system bars and their safe areas. Separate scrolling rows from
-    // the controls using the platform's scroll edge treatment.
-    @ViewBuilder func nativePageBars() -> some View {
+    @ViewBuilder func nativePageBars(isHome: Bool = false) -> some View {
         if #available(iOS 26.0, *) {
-            scrollEdgeEffectStyle(.hard, for: [.top, .bottom])
+            scrollEdgeEffectStyle(isHome ? .soft : .hard, for: .vertical)
+        } else if isHome {
+            // Older systems adjust the bar background as the home page scrolls.
+            self
         } else {
             toolbarBackground(.regularMaterial, for: .navigationBar, .tabBar)
                 .toolbarBackground(.visible, for: .navigationBar, .tabBar)
@@ -83,8 +84,7 @@ struct MainTabView: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.stashMediaAllowed) private var mediaAllowed
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var columns: NavigationSplitViewVisibility = .automatic
-    @State private var detailWidth: CGFloat?
+    @State private var columns: NavigationSplitViewVisibility = .detailOnly
     @State private var selection: SidebarDestination = .home
     @State private var visitedDestinations: [SidebarDestination] = [.home]
     @State private var compactTab: Int = 0
@@ -161,7 +161,8 @@ struct MainTabView: View {
         return SidebarPage(active: active) {
             NavigationStack {
                 detailContent(for: dest)
-                    .nativePageBars()
+                    .nativePageBars(isHome: dest == .home)
+                    .toolbar(.visible, for: .navigationBar)
                     .toolbar {
                         if needsDetailToggle {
                             ToolbarItem(placement: .navigationBarLeading) {
@@ -184,6 +185,8 @@ struct MainTabView: View {
             .environment(\.stashDestinationActive, active)
             .tint(settings.accentColor)
         }
+        // A restored page can predate the other cached hosts in the stack.
+        .zIndex(active ? 1 : 0)
         .opacity(active ? 1 : 0)
         .allowsHitTesting(active)
         .accessibilityHidden(!active)
@@ -192,7 +195,11 @@ struct MainTabView: View {
     private var iPadSidebarLayout: some View {
         let current = Binding<SidebarDestination?>(
             get: { selection },
-            set: { if let target = $0 { navigate(to: target) } }
+            set: { target in
+                guard let target else { return }
+                navigate(to: target)
+                withAnimation { columns = .detailOnly }
+            }
         )
         return NavigationSplitView(columnVisibility: $columns) {
             List(selection: current) {
@@ -224,25 +231,16 @@ struct MainTabView: View {
             .listStyle(.sidebar)
             .navigationTitle("StashFlow")
         } detail: {
-            // Let the system size and animate both columns. Keep the cached stacks
-            // outside its shared navigation controller so each owns its own bar.
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { detailWidth = proxy.size.width }
-                    .onChange(of: proxy.size.width) { detailWidth = $0 }
+            // Fill the column with the page hosts. Each hosted NavigationStack
+            // handles its own safe area and toolbar, including after a page switch.
+            ZStack {
+                ForEach(visitedDestinations) { dest in sidebarDetail(dest) }
             }
+            .background(SFTheme.canvas.ignoresSafeArea())
+            .ignoresSafeArea(.container, edges: .vertical)
             .toolbar(.hidden, for: .navigationBar)
         }
-        .navigationSplitViewStyle(.balanced)
-        .overlay(alignment: .trailing) {
-            if let detailWidth {
-                ZStack {
-                    ForEach(visitedDestinations) { dest in sidebarDetail(dest) }
-                }
-                .frame(width: detailWidth)
-                .clipped()
-            }
-        }
+        .navigationSplitViewStyle(.prominentDetail)
         .onChange(of: selection) { $0.recordVisit() }
         .tint(settings.accentColor)
     }
@@ -343,7 +341,7 @@ struct MainTabView: View {
         TabView(selection: $compactTab) {
             NavigationStack {
                 HomeView(onNavigate: navigate(to:))
-                    .nativePageBars()
+                    .nativePageBars(isHome: true)
             }
             .tabItem {
                 Label("首页", systemImage: "house.fill")

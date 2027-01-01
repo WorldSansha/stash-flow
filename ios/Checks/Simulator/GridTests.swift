@@ -2,6 +2,78 @@ import XCTest
 import UIKit
 
 final class GridTests: XCTestCase {
+    // A destination can already be in the accessibility tree while a cover
+    // or the native sidebar is still animating over its controls.
+    private func assertHittable(_ element: XCUIElement, timeout: TimeInterval = 6,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: timeout),
+                      "Not hittable: \(element)\n\(XCUIApplication().debugDescription)", file: file, line: line)
+    }
+
+    private func checkHomeLayout(_ app: XCUIApplication) throws {
+        let play = app.buttons.matching(identifier: "播放").firstMatch
+        assertHittable(play, timeout: 12)
+        let bounds = app.frame
+        func capture(_ name: String) throws -> CGImage {
+            let screenshot = app.screenshot()
+            let shot = XCTAttachment(screenshot: screenshot)
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+            return try XCTUnwrap(screenshot.image.cgImage)
+        }
+
+        let sample = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 1,
+                                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        let pixel = try XCTUnwrap(sample.data).assumingMemoryBound(to: UInt8.self)
+        func brightness(_ image: CGImage, x: CGFloat, y: CGFloat) throws -> Int {
+            let scale = CGFloat(image.width) / bounds.width
+            let rect = CGRect(x: x - 3, y: y - 3, width: 6, height: 6).applying(CGAffineTransform(scaleX: scale, y: scale))
+            sample.draw(try XCTUnwrap(image.cropping(to: rect)), in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return Int(pixel.pointee)
+        }
+
+        // Sample away from the clock, camera, and home indicator.
+        let home = try capture("Home at rest")
+        for y in [CGFloat(6), bounds.height - 6] {
+            XCTAssertGreaterThan(try brightness(home, x: bounds.width * 0.25, y: y), 5, "Black band at y=\(y)")
+        }
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+
+        // The overlay can hide Home from accessibility. Check the white play
+        // button's position in the actual dimmed screenshot instead.
+        let frame = play.frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+        showSidebar(app)
+        assertHittable(app.buttons["sidebar.home"])
+        let overlay = try capture("Native sidebar over Home")
+        let inside = try brightness(overlay, x: frame.minX + 18, y: frame.midY)
+        let outside = try brightness(overlay, x: frame.minX - 10, y: frame.midY)
+        XCTAssertGreaterThan(inside - outside, 45, "Opening the sidebar moved the centered controls")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).tap()
+        assertHittable(play)
+        XCTAssertEqual(play.frame.midX - bounds.minX, frame.midX, accuracy: 1)
+    }
+
+    private func showSidebar(_ app: XCUIApplication) {
+        let show = app.navigationBars.buttons["切换侧边栏"]
+        assertHittable(show)
+        show.tap()
+        XCTAssertTrue(app.navigationBars["StashFlow"].waitForExistence(timeout: 6), app.debugDescription)
+    }
+
+    private func selectPage(_ id: String, in app: XCUIApplication, towardTop: Bool = false) {
+        showSidebar(app)
+        let row = app.descendants(matching: .any).matching(identifier: "sidebar.\(id)").firstMatch
+        for _ in 0..<4 {
+            if row.exists && row.isHittable { break }
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: towardTop ? 0.30 : 0.74))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: towardTop ? 0.74 : 0.30))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        assertHittable(row)
+        row.tap()
+    }
+
     func testCompactSystemNavigationAndTabs() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Requires the compact tab layout")
         continueAfterFailure = false
@@ -12,6 +84,7 @@ final class GridTests: XCTestCase {
         XCTAssertTrue(tabs.waitForExistence(timeout: 12), app.debugDescription)
         let home = app.navigationBars["首页"]
         XCTAssertTrue(home.waitForExistence(timeout: 6), app.debugDescription)
+        try checkHomeLayout(app)
         for title in ["首页", "媒体库", "探索", "搜索", "设置"] {
             XCTAssertTrue(tabs.buttons[title].exists, "\(title)\n\(app.debugDescription)")
         }
@@ -38,22 +111,19 @@ final class GridTests: XCTestCase {
         defer { XCUIDevice.shared.orientation = .portrait }
         app.launch()
 
-        let home = app.navigationBars.buttons["自定义首页"]
+        let home = app.navigationBars["首页"].buttons["自定义首页"]
         func open(_ id: String, title: String, towardTop: Bool = false) {
-            let row = app.descendants(matching: .any).matching(identifier: "sidebar.\(id)").firstMatch
-            for _ in 0..<4 {
-                if row.exists && row.isHittable { break }
-                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: towardTop ? 0.30 : 0.74))
-                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: towardTop ? 0.74 : 0.30))
-                start.press(forDuration: 0.05, thenDragTo: end)
-            }
-            XCTAssertTrue(row.exists && row.isHittable, "\(id)\n\(app.debugDescription)")
-            row.tap()
+            selectPage(id, in: app, towardTop: towardTop)
             let bar = app.navigationBars.matching(
                 NSPredicate(format: "identifier BEGINSWITH %@ OR label BEGINSWITH %@", title, title)
             ).firstMatch
             XCTAssertTrue(bar.waitForExistence(timeout: 6), "\(id)\n\(app.debugDescription)")
-            XCTAssertEqual(home.exists && home.isHittable, id == "home")
+            assertHittable(bar.buttons["切换侧边栏"])
+            if id == "home" {
+                assertHittable(home)
+            } else {
+                XCTAssertFalse(home.exists && home.isHittable, "Home toolbar still active on \(id)")
+            }
             if id == "watchlist" || id == "smart4K" {
                 let shot = XCTAttachment(screenshot: app.screenshot())
                 shot.name = "Sidebar \(id)"
@@ -62,12 +132,12 @@ final class GridTests: XCTestCase {
             }
         }
 
-        XCTAssertTrue(home.waitForExistence(timeout: 12) && home.isHittable, app.debugDescription)
+        assertHittable(home, timeout: 12)
         open("watchlist", title: "稍后观看")
         XCTAssertTrue(app.staticTexts["稍后观看里还没有视频"].exists, app.debugDescription)
         open("performers", title: "演员 (52)")
         let sort = app.navigationBars.buttons["排序"]
-        XCTAssertTrue(sort.isHittable, app.debugDescription)
+        assertHittable(sort)
         let last = app.descendants(matching: .any).matching(
             NSPredicate(format: "label CONTAINS %@", "Actor 52")
         ).firstMatch
@@ -83,6 +153,11 @@ final class GridTests: XCTestCase {
         open("watchlist", title: "稍后观看", towardTop: true)
         XCTAssertFalse(sort.exists && sort.isHittable)
         open("home", title: "首页", towardTop: true)
+        home.tap()
+        let cancel = app.navigationBars["自定义首页"].buttons["取消"]
+        assertHittable(cancel)
+        cancel.tap()
+        assertHittable(home)
         open("search", title: "全局搜索")
         open("reels", title: "探索流")
         open("scenes", title: "全部视频")
@@ -102,7 +177,8 @@ final class GridTests: XCTestCase {
         open("settings", title: "设置")
         XCTAssertFalse(sort.exists && sort.isHittable)
         open("performers", title: "演员 (52)", towardTop: true)
-        XCTAssertTrue(sort.isHittable && last.isHittable, app.debugDescription)
+        assertHittable(sort)
+        assertHittable(last)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Sidebar restored grid"
         shot.lifetime = .keepAlways
@@ -119,13 +195,13 @@ final class GridTests: XCTestCase {
         defer { XCUIDevice.shared.orientation = .portrait }
         app.launch()
 
-        let home = app.navigationBars.buttons["自定义首页"]
+        let home = app.navigationBars["首页"].buttons["自定义首页"]
         let title = app.descendants(matching: .any).matching(identifier: "spotlight.details").firstMatch
         let collapse = app.buttons["缩回视频详情"]
         let directBack = app.navigationBars.buttons.matching(identifier: "detail.return")
         let bar = app.navigationBars["视频详情"]
         func collapseVideo(_ name: String) {
-            XCTAssertTrue(collapse.waitForExistence(timeout: 10) && collapse.isHittable, app.debugDescription)
+            assertHittable(collapse, timeout: 10)
             collapse.tap()
             let inlineClose = app.buttons["关闭内嵌播放器"]
             XCTAssertTrue(inlineClose.waitForExistence(timeout: 6), app.debugDescription)
@@ -139,32 +215,32 @@ final class GridTests: XCTestCase {
             add(shot)
         }
 
-        XCTAssertTrue(home.waitForExistence(timeout: 12) && home.isHittable, app.debugDescription)
+        assertHittable(home, timeout: 12)
         let play = app.buttons.matching(identifier: "播放").firstMatch
-        XCTAssertTrue(play.waitForExistence(timeout: 8) && play.isHittable, app.debugDescription)
+        assertHittable(play, timeout: 8)
         play.tap()
         collapseVideo("Home direct playback")
         XCTAssertEqual(directBack.count, 1)
         XCTAssertEqual(directBack.firstMatch.label, "返回首页")
-        XCTAssertTrue(directBack.firstMatch.isHittable)
+        assertHittable(directBack.firstMatch)
         XCUIDevice.shared.press(.home)
         app.activate()
-        XCTAssertTrue(directBack.firstMatch.waitForExistence(timeout: 6) && directBack.firstMatch.isHittable)
+        assertHittable(directBack.firstMatch)
         XCTAssertEqual(directBack.count, 1)
         directBack.firstMatch.tap()
-        XCTAssertTrue(home.waitForExistence(timeout: 6) && home.isHittable, app.debugDescription)
+        assertHittable(home)
 
-        XCTAssertTrue(title.waitForExistence(timeout: 6) && title.isHittable, app.debugDescription)
+        assertHittable(title)
         title.tap()
         let expand = app.buttons["全屏播放"]
-        XCTAssertTrue(expand.waitForExistence(timeout: 6) && expand.isHittable, app.debugDescription)
+        assertHittable(expand)
         expand.tap()
         collapseVideo("Home pushed detail")
         XCTAssertEqual(directBack.count, 0)
         let systemBack = bar.buttons.element(boundBy: 0)
-        XCTAssertTrue(systemBack.isHittable, app.debugDescription)
+        assertHittable(systemBack)
         systemBack.tap()
-        XCTAssertTrue(home.waitForExistence(timeout: 6) && home.isHittable, app.debugDescription)
+        assertHittable(home)
     }
 
     func testToolbarActionsBelongOnlyToVisiblePage() throws {
@@ -176,18 +252,13 @@ final class GridTests: XCTestCase {
         defer { XCUIDevice.shared.orientation = .portrait }
         app.launch()
 
-        func open(_ id: String) {
-            let row = app.descendants(matching: .any).matching(identifier: "sidebar.\(id)").firstMatch
-            XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
-            row.tap()
-        }
-
         @discardableResult
         func check(_ title: String, refresh: String, detail: Bool = false, capture: String? = nil) -> XCUIElement {
             let bar = app.navigationBars.matching(
                 NSPredicate(format: "identifier BEGINSWITH %@ OR label BEGINSWITH %@", title, title)
             ).firstMatch
             XCTAssertTrue(bar.waitForExistence(timeout: 12), app.debugDescription)
+            if !detail { assertHittable(bar.buttons["切换侧边栏"]) }
             if let capture {
                 let shot = XCTAttachment(screenshot: app.screenshot())
                 shot.name = capture
@@ -207,19 +278,13 @@ final class GridTests: XCTestCase {
             return bar
         }
 
-        check("首页", refresh: "刷新首页", capture: "Native sidebar")
-        let sidebar = app.navigationBars["StashFlow"]
-        let hide = sidebar.buttons.firstMatch
-        XCTAssertTrue(hide.exists && hide.isHittable, app.debugDescription)
-        hide.tap()
-        XCTAssertFalse(sidebar.exists && sidebar.isHittable, app.debugDescription)
-        let show = app.navigationBars.buttons["切换侧边栏"]
-        XCTAssertTrue(show.waitForExistence(timeout: 6) && show.isHittable, app.debugDescription)
-        show.tap()
-        XCTAssertTrue(sidebar.waitForExistence(timeout: 6))
-        open("scenes")
+        let home = check("首页", refresh: "刷新首页")
+        XCTAssertEqual(home.frame.width, app.frame.width, accuracy: 2)
+        try checkHomeLayout(app)
+        XCTAssertEqual(check("首页", refresh: "刷新首页").frame.width, app.frame.width, accuracy: 2)
+        selectPage("scenes", in: app)
         check("全部视频", refresh: "刷新视频")
-        open("performers")
+        selectPage("performers", in: app)
         check("演员 (52)", refresh: "刷新演员")
         let actor = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Actor 01")).firstMatch
         XCTAssertTrue(actor.waitForExistence(timeout: 8), app.debugDescription)
@@ -227,11 +292,11 @@ final class GridTests: XCTestCase {
         let detail = check("Actor 01", refresh: "刷新视频", detail: true)
         detail.buttons.element(boundBy: 0).tap()
         check("演员 (52)", refresh: "刷新演员", capture: "Toolbar after detail")
-        open("scenes")
+        selectPage("scenes", in: app, towardTop: true)
         XCUIDevice.shared.press(.home)
         app.activate()
         check("全部视频", refresh: "刷新视频", capture: "Toolbar after resume")
-        open("home")
+        selectPage("home", in: app, towardTop: true)
         check("首页", refresh: "刷新首页", capture: "Toolbar after switching")
     }
 

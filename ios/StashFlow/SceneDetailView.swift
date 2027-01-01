@@ -159,8 +159,9 @@ struct SceneDetailView: View {
         }
         .navigationTitle("视频详情")
         .navigationBarTitleDisplayMode(.inline)
-        // Fullscreen covers the detail view. Keep its navigation in place for collapse.
-        .toolbar(.visible, for: .navigationBar)
+        // The fullscreen collapse button occupies the same corner as Back.
+        // Restore the detail bar independently of the player's auto-hiding controls.
+        .toolbar(expanded ? .hidden : .visible, for: .navigationBar)
         .toolbar {
             if let returnToSource {
                 ToolbarItem(placement: .navigationBarLeading) {
