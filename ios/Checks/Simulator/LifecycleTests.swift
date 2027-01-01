@@ -70,7 +70,7 @@ final class LifecycleTests: XCTestCase {
         let close = app.buttons["关闭播放"]
         let play = app.buttons["播放"]
         let expand = app.buttons["全屏播放"]
-        let back = app.buttons["返回来源"]
+        let back = app.navigationBars.buttons["detail.return"]
         XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 10))
         // Wait for actual progress. The pause button is also visible during loading.
         let started = NSPredicate(format: "label MATCHES %@", "0:0[1-9]")
@@ -99,7 +99,12 @@ final class LifecycleTests: XCTestCase {
         XCTAssertEqual(elapsed.label, pausedTime)
         collapse.tap()
 
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertTrue(back.waitForExistence(timeout: 5) && back.isHittable, app.debugDescription)
+        XCTAssertEqual(back.label, "返回")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Phone after second collapse"
+        shot.lifetime = .keepAlways
+        add(shot)
         XCTAssertTrue(expand.exists)
         XCTAssertEqual(elapsed.label, pausedTime)
         back.tap()

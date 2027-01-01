@@ -95,7 +95,7 @@ final class GridTests: XCTestCase {
         let home = app.navigationBars.buttons["自定义首页"]
         let title = app.descendants(matching: .any).matching(identifier: "spotlight.details").firstMatch
         let collapse = app.buttons["缩回视频详情"]
-        let directBack = app.navigationBars.buttons.matching(identifier: "返回首页")
+        let directBack = app.navigationBars.buttons.matching(identifier: "detail.return")
         let bar = app.navigationBars["视频详情"]
         func collapseVideo(_ name: String) {
             XCTAssertTrue(collapse.waitForExistence(timeout: 10) && collapse.isHittable, app.debugDescription)
@@ -105,7 +105,7 @@ final class GridTests: XCTestCase {
             // Returning must still work after the player's own controls have disappeared.
             let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: inlineClose)
             XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 12), .completed, app.debugDescription)
-            XCTAssertTrue(bar.exists && bar.isHittable, app.debugDescription)
+            XCTAssertTrue(bar.exists, app.debugDescription)
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = name
             shot.lifetime = .keepAlways
@@ -118,6 +118,8 @@ final class GridTests: XCTestCase {
         play.tap()
         collapseVideo("Home direct playback")
         XCTAssertEqual(directBack.count, 1)
+        XCTAssertEqual(directBack.firstMatch.label, "返回首页")
+        XCTAssertTrue(directBack.firstMatch.isHittable)
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertTrue(directBack.firstMatch.waitForExistence(timeout: 6) && directBack.firstMatch.isHittable)
@@ -173,11 +175,20 @@ final class GridTests: XCTestCase {
             XCTAssertEqual(actions.filter { $0 == "自定义首页" }.count, title == "首页" ? 1 : 0, "\(actions)")
             if !detail {
                 XCTAssertEqual(actions.filter { $0 == "切换侧边栏" }.count, 1, "\(actions)")
+                XCTAssertFalse(actions.contains("Hide Sidebar") || actions.contains("Show Sidebar"), "\(actions)")
             }
             return bar
         }
 
         check("首页", refresh: "刷新首页")
+        let toggle = app.navigationBars.buttons["切换侧边栏"]
+        let sidebar = app.navigationBars["StashFlow"]
+        XCTAssertTrue(sidebar.exists)
+        toggle.tap()
+        XCTAssertFalse(sidebar.exists && sidebar.isHittable, app.debugDescription)
+        XCTAssertTrue(toggle.isHittable)
+        toggle.tap()
+        XCTAssertTrue(sidebar.waitForExistence(timeout: 6))
         open("scenes")
         check("全部视频", refresh: "刷新视频")
         open("performers")

@@ -31,7 +31,7 @@ struct PlaybackDetailView: View {
     var playlist: [StashScene] = []
     var autoPlayNext = false
     var localFileURL: URL?
-    var returnTitle: String?
+    var returnTitle = "返回"
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -61,11 +61,11 @@ struct SceneDetailView: View {
     @State private var markerJump: PlaybackLaunchRequest?
     private let autoPlayNext: Bool
     private let localFileURL: URL?
-    private let returnTitle: String?
+    private let returnTitle: String
     private let returnToSource: (() -> Void)?
 
     init(scene: StashScene, launch: PlaybackLaunchRequest? = nil, autoPlayNext: Bool = false,
-         localFileURL: URL? = nil, returnTitle: String? = nil, returnToSource: (() -> Void)? = nil) {
+         localFileURL: URL? = nil, returnTitle: String = "返回", returnToSource: (() -> Void)? = nil) {
         _scene = State(initialValue: scene)
         _playback = State(initialValue: launch)
         _expanded = State(initialValue: launch != nil)
@@ -165,10 +165,13 @@ struct SceneDetailView: View {
             if let returnToSource {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button(action: returnToSource) {
-                        Label(returnTitle ?? "返回", systemImage: "chevron.backward")
-                            .labelStyle(.titleAndIcon)
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.backward").accessibilityHidden(true)
+                            Text(returnTitle)
+                        }
                     }
-                    .accessibilityLabel(returnTitle ?? "返回来源")
+                    .accessibilityLabel(Text(returnTitle))
+                    .accessibilityIdentifier("detail.return")
                 }
             }
             ToolbarItem(placement: .navigationBarTrailing) {

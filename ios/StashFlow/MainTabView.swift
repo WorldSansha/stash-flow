@@ -42,8 +42,8 @@ enum SidebarDestination: String, Hashable, Identifiable, CaseIterable {
     }
 }
 
-// Keep one navigation bar and scroll hierarchy per visited page. Opacity alone
-// lets hidden stacks keep publishing their titles and tools to the split view.
+// Each visited page keeps its navigation path and scroll position. End search
+// editing when leaving a page so an invisible text field cannot hold focus.
 private struct SidebarPage<Content: View>: UIViewControllerRepresentable {
     let active: Bool
     @ViewBuilder let content: () -> Content
@@ -70,8 +70,8 @@ struct MainTabView: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.stashMediaAllowed) private var mediaAllowed
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var columns: NavigationSplitViewVisibility = .all
-    @State private var selection: SidebarDestination? = .home
+    @State private var showSidebar = true
+    @State private var selection: SidebarDestination = .home
     @State private var visitedDestinations: [SidebarDestination] = [.home]
     @State private var compactTab: Int = 0
     @State private var libraryPath: [SidebarDestination] = []
@@ -97,7 +97,7 @@ struct MainTabView: View {
         }
     }
 
-    // MARK: - iPad Native Sidebar (NavigationSplitView)
+    // MARK: - iPad Sidebar
 
     private func sidebarLink(_ destination: SidebarDestination, _ title: String, _ icon: String) -> some View {
         let selected = selection == destination
@@ -105,7 +105,9 @@ struct MainTabView: View {
         // Every sidebar accent is light enough for the dark Abyss foreground.
         // Style the two parts separately so the sidebar's symbol tint cannot win.
         let ink = SFTheme.accentInk
-        return NavigationLink(value: destination) {
+        return Button {
+            navigate(to: destination)
+        } label: {
             Label {
                 HStack {
                     Text(title)
@@ -132,27 +134,31 @@ struct MainTabView: View {
                     .foregroundStyle(selected ? ink : accent)
             }
             .labelStyle(.titleAndIcon)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .listRowBackground(RoundedRectangle(cornerRadius: 16).fill(selected ? accent : Color.clear))
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("sidebar.\(destination.id)")
     }
 
     private func sidebarDetail(_ dest: SidebarDestination) -> some View {
-        let active = (selection ?? .home) == dest
+        let active = selection == dest
         return SidebarPage(active: active) {
             NavigationStack {
                 detailContent(for: dest)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
                             Button {
-                                withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+                                withAnimation(.easeInOut(duration: 0.22)) { showSidebar.toggle() }
                             } label: {
                                 Label("切换侧边栏", systemImage: "sidebar.left")
                             }
                         }
                     }
             }
-            // Carry app state across the hosting boundary without inheriting
-            // the split column's hidden navigation bar or its navigation path.
+            // Only app state crosses the hosting boundary.
             .environmentObject(settings)
             .environmentObject(downloads)
             .environmentObject(watchlist)
@@ -167,9 +173,9 @@ struct MainTabView: View {
         .accessibilityHidden(!active)
     }
 
-    private var iPadSidebarLayout: some View {
-        return NavigationSplitView(columnVisibility: $columns) {
-            List(selection: Binding(get: { selection }, set: { if let target = $0 { navigate(to: target) } })) {
+    private var sidebar: some View {
+        NavigationStack {
+            List {
                 Section("发现") {
                     sidebarLink(.home, "首页", "house.fill")
                     sidebarLink(.search, "全局搜索", "magnifyingglass")
@@ -197,14 +203,28 @@ struct MainTabView: View {
             }
             .listStyle(.sidebar)
             .navigationTitle("StashFlow")
-        } detail: {
-            ZStack {
-                ForEach(visitedDestinations) { dest in sidebarDetail(dest) }
-            }
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationBarTitleDisplayMode(.inline)
         }
-        .navigationSplitViewStyle(.balanced)
-        .onChange(of: selection) { $0?.recordVisit() }
+    }
+
+    private var iPadSidebarLayout: some View {
+        // Sibling stacks have no enclosing navigation bar to merge or hide their tools.
+        GeometryReader { proxy in
+            let width = min(330, max(244, proxy.size.width * 0.275))
+            HStack(spacing: 0) {
+                sidebar
+                    .frame(width: width)
+                    .frame(width: showSidebar ? width : 0, alignment: .trailing)
+                    .clipped()
+                    .allowsHitTesting(showSidebar)
+                    .accessibilityHidden(!showSidebar)
+                ZStack {
+                    ForEach(visitedDestinations) { dest in sidebarDetail(dest) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .onChange(of: selection) { $0.recordVisit() }
         .tint(settings.accentColor)
     }
 

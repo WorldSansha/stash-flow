@@ -56,10 +56,11 @@ jobs:
           PY
           server=$!
           trap 'kill "$server" || true' EXIT
+          phone_status=0
           xcodebuild test -quiet -project LifecycleProbe.xcodeproj -scheme LifecycleProbe \
             -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO \
             -skip-testing:LifecycleTests/SpotlightTests \
-            -resultBundlePath "$RUNNER_TEMP/Lifecycle.xcresult"
+            -resultBundlePath "$RUNNER_TEMP/Lifecycle.xcresult" || phone_status=$?
           tablet=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
           tablets = [d for runtime, devices in json.load(sys.stdin)["devices"].items()
@@ -73,6 +74,7 @@ jobs:
             -destination "platform=iOS Simulator,id=$tablet" -parallel-testing-enabled NO \
             -only-testing:LifecycleTests/GridTests -only-testing:LifecycleTests/SpotlightTests \
             -resultBundlePath "$RUNNER_TEMP/GridTablet.xcresult"
+          exit "$phone_status"
       - name: Show test results
         if: always()
         run: |
@@ -82,6 +84,10 @@ jobs:
           if [ -d "$RUNNER_TEMP/GridTablet.xcresult" ]; then
             xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/GridTablet.xcresult"
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/GridTablet.xcresult" --output-path "$RUNNER_TEMP/TabletShots"
+          fi
+          if [ -d "$RUNNER_TEMP/Lifecycle.xcresult" ]; then
+            mkdir -p "$RUNNER_TEMP/TabletShots"
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Lifecycle.xcresult" --output-path "$RUNNER_TEMP/TabletShots/Phone"
           fi
       - name: Keep simulator screenshots for visual review
         if: always()
