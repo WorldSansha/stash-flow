@@ -5,6 +5,7 @@ import UIKit
 final class StashFlowDelegate: NSObject, UIApplicationDelegate {
     func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
         WirelessDebug.record(.memoryWarning)
+        ImageCacheManager.shared.clearMemory()
     }
 
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,

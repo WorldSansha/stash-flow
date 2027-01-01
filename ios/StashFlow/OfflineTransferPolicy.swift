@@ -21,6 +21,18 @@ enum OfflineTransferPolicy {
         !hasTasks && !files.contains { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil }
     }
 
+    // Ensure destination directory exists and safely replace any lingering incoming file.
+    static func stageFile(from location: URL, to target: URL, prepare: ((URL) throws -> Void)? = nil) throws {
+        let manager = FileManager.default
+        try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try prepare?(location)
+        if manager.fileExists(atPath: target.path) {
+            _ = try manager.replaceItemAt(target, withItemAt: location, options: .usingNewMetadataOnly)
+        } else {
+            try manager.moveItem(at: location, to: target)
+        }
+    }
+
     // Keep the good copy if both names survived an interruption. Never unlink
     // a damaged destination until the replacement has passed validation.
     static func recoverFile(at destination: URL, incoming: URL, validate: (URL) throws -> Bool) throws -> Bool {

@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 
 // One state per UIWindowScene. Only the enabled preference is shared.
 struct PrivacyState: Equatable {
@@ -107,5 +108,35 @@ struct PrivacyState: Equatable {
         approved = false
         pending = nil
         automatic = prompt
+    }
+
+    static func errorMessage(for error: Error?, action: Action) -> String? {
+        if let laError = error as? LAError {
+            switch laError.code {
+            case .userCancel, .systemCancel, .appCancel:
+                return nil
+            case .passcodeNotSet:
+                return "请先在系统设置中启用设备密码。"
+            case .biometryLockout:
+                return "生物识别已锁定，请使用设备密码验证。"
+            case .biometryNotAvailable, .biometryNotEnrolled:
+                return "生物识别不可用，请使用设备密码验证。"
+            case .authenticationFailed:
+                switch action {
+                case .unlock: return "身份验证失败，请重试。"
+                case .setEnabled: return "身份验证失败，设置保持不变。"
+                }
+            default:
+                if !laError.localizedDescription.isEmpty {
+                    return laError.localizedDescription
+                }
+            }
+        } else if let error, !error.localizedDescription.isEmpty {
+            return error.localizedDescription
+        }
+        switch action {
+        case .unlock: return "验证未通过，请重试。"
+        case .setEnabled: return "验证未通过，设置保持不变。"
+        }
     }
 }

@@ -35,20 +35,18 @@ private struct StartSessionPayload: Encodable {
 }
 
 final class RifeGatewayClient {
-    private let session: URLSession
-
-    init() {
+    private static let session: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 60
-        self.session = URLSession(configuration: config)
-    }
+        return URLSession(configuration: config)
+    }()
 
     func fetchHealth(baseURL: String) async throws -> GatewayHealthResponse {
-        guard !baseURL.isEmpty, let url = URL(string: "\(baseURL)/health") else {
+        guard let url = StashAPI.endpointURL(baseURL: baseURL, path: "/health") else {
             throw GatewayError.invalidURL
         }
-        let (data, response) = try await WirelessDebug.data(for: URLRequest(url: url), using: session, operation: .health)
+        let (data, response) = try await WirelessDebug.data(for: URLRequest(url: url), using: Self.session, operation: .health)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw GatewayError.serverError("网关未响应")
         }
@@ -65,7 +63,7 @@ final class RifeGatewayClient {
         bitrateMbps: Int,
         enhance: String = "off"
     ) async throws -> GatewaySessionResponse {
-        guard !baseURL.isEmpty, let url = URL(string: "\(baseURL)/api/sessions") else {
+        guard let url = StashAPI.endpointURL(baseURL: baseURL, path: "/api/sessions") else {
             throw GatewayError.invalidURL
         }
 
@@ -84,7 +82,7 @@ final class RifeGatewayClient {
             )
         )
 
-        let (data, response) = try await WirelessDebug.data(for: req, using: session, operation: .start)
+        let (data, response) = try await WirelessDebug.data(for: req, using: Self.session, operation: .start)
         guard let http = response as? HTTPURLResponse else {
             throw GatewayError.serverError("网络响应异常")
         }
@@ -93,17 +91,16 @@ final class RifeGatewayClient {
                let detail = dict["detail"] as? String {
                 throw GatewayError.serverError(detail)
             }
-            let raw = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
-            throw GatewayError.serverError(raw)
+            throw GatewayError.serverError(StashAPI.truncatedErrorBody(from: data, statusCode: http.statusCode))
         }
         return try JSONDecoder().decode(GatewaySessionResponse.self, from: data)
     }
 
     func fetchTelemetry(baseURL: String, sessionId: String) async throws -> GatewaySessionTelemetry {
-        guard !baseURL.isEmpty, let url = URL(string: "\(baseURL)/api/sessions/\(sessionId)") else {
+        guard let url = StashAPI.endpointURL(baseURL: baseURL, path: "/api/sessions/\(sessionId)") else {
             throw GatewayError.invalidURL
         }
-        let (data, response) = try await WirelessDebug.data(for: URLRequest(url: url), using: session, operation: .telemetry)
+        let (data, response) = try await WirelessDebug.data(for: URLRequest(url: url), using: Self.session, operation: .telemetry)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw GatewayError.serverError("无法获取会话状态")
         }
@@ -111,9 +108,9 @@ final class RifeGatewayClient {
     }
 
     func stopSession(baseURL: String, sessionId: String) async {
-        guard !baseURL.isEmpty, let url = URL(string: "\(baseURL)/api/sessions/\(sessionId)") else { return }
+        guard let url = StashAPI.endpointURL(baseURL: baseURL, path: "/api/sessions/\(sessionId)") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "DELETE"
-        _ = try? await WirelessDebug.data(for: req, using: session, operation: .stop)
+        _ = try? await WirelessDebug.data(for: req, using: Self.session, operation: .stop)
     }
 }

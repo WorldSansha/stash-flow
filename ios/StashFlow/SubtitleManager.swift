@@ -1,12 +1,5 @@
 import Foundation
 
-struct SubtitleCue: Identifiable {
-    let id = UUID()
-    let start: Double
-    let end: Double
-    let text: String
-}
-
 enum SubtitleFontSize: String, CaseIterable, Identifiable {
     case small = "小"
     case medium = "中"
@@ -36,6 +29,10 @@ final class SubtitleManager: ObservableObject {
     private var cues: [SubtitleCue] = []
     private var loadTask: Task<Void, Never>?
 
+    deinit {
+        loadTask?.cancel()
+    }
+
     func configure(for scene: StashScene, settings: AppSettings) {
         cancel()
         let tracks = scene.captions ?? []
@@ -60,7 +57,7 @@ final class SubtitleManager: ObservableObject {
         cues = []
 
         guard let baseCaptionURL = settings.resolveStashMediaURL(scene.paths.caption)
-                ?? URL(string: "\(settings.normalizedStashURL)/scene/\(scene.id)/caption") else {
+                ?? StashAPI.endpointURL(baseURL: settings.normalizedStashURL, path: "/scene/\(scene.id)/caption") else {
             return
         }
 
@@ -73,32 +70,35 @@ final class SubtitleManager: ObservableObject {
 
         isLoading = true
         let apiKey = settings.stashAPIKey
-        loadTask = Task {
+        loadTask = Task { [weak self] in
             var req = URLRequest(url: finalURL)
             req.timeoutInterval = 12
             let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 req.setValue(trimmed, forHTTPHeaderField: "ApiKey")
             }
+            var parsedCues: [SubtitleCue]?
             do {
                 let (data, resp) = try await URLSession.shared.data(for: req)
                 guard !Task.isCancelled else { return }
                 if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    isLoading = false
+                    self?.isLoading = false
                     return
                 }
-                if let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) {
-                    let parsed = Self.parseSubtitles(text)
-                    if !Task.isCancelled {
-                        self.cues = parsed
+                parsedCues = await Task.detached(priority: .userInitiated) {
+                    guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else {
+                        return nil
                     }
-                }
+                    return SubtitleParser.parse(text)
+                }.value
             } catch {
                 // Ignore subtitle fetch errors gracefully
             }
-            if !Task.isCancelled {
-                isLoading = false
+            guard let self, !Task.isCancelled else { return }
+            if let parsedCues {
+                self.cues = parsedCues
             }
+            self.isLoading = false
         }
     }
 
@@ -138,55 +138,7 @@ final class SubtitleManager: ObservableObject {
         isLoading = false
     }
 
-    // MARK: - VTT & SRT Parser
-
-    private static func parseSubtitles(_ raw: String) -> [SubtitleCue] {
-        let normalized = raw
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        let blocks = normalized.components(separatedBy: "\n\n")
-        var result: [SubtitleCue] = []
-
-        for block in blocks {
-            let lines = block
-                .components(separatedBy: "\n")
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-            guard !lines.isEmpty else { continue }
-
-            guard let timeLineIdx = lines.firstIndex(where: { $0.contains("-->") }) else { continue }
-            let timeLine = lines[timeLineIdx]
-            let parts = timeLine.components(separatedBy: "-->")
-            guard parts.count == 2,
-                  let start = parseTime(parts[0]),
-                  let end = parseTime(parts[1]) else { continue }
-
-            let textLines = lines[(timeLineIdx + 1)...]
-            let joined = textLines.joined(separator: "\n")
-            let clean = stripHTML(joined).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !clean.isEmpty {
-                result.append(SubtitleCue(start: start, end: end, text: clean))
-            }
-        }
-        return result.sorted { $0.start < $1.start }
-    }
-
-    private static func parseTime(_ raw: String) -> Double? {
-        // Handle optional VTT cue settings after timestamp (e.g. "00:01:02.500 align:start")
-        let firstToken = raw.trimmingCharacters(in: .whitespaces).split(separator: " ").first.map(String.init) ?? ""
-        let dotNormalized = firstToken.replacingOccurrences(of: ",", with: ".")
-        let parts = dotNormalized.split(separator: ":")
-        if parts.count == 3 {
-            guard let h = Double(parts[0]), let m = Double(parts[1]), let s = Double(parts[2]) else { return nil }
-            return h * 3600 + m * 60 + s
-        } else if parts.count == 2 {
-            guard let m = Double(parts[0]), let s = Double(parts[1]) else { return nil }
-            return m * 60 + s
-        }
-        return nil
-    }
-
-    private static func stripHTML(_ text: String) -> String {
-        text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+    static func parseSubtitles(_ raw: String) -> [SubtitleCue] {
+        SubtitleParser.parse(raw)
     }
 }

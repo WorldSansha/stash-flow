@@ -111,6 +111,15 @@ final class PrivacyLock: NSObject, ObservableObject {
     private weak var appWindow: UIWindow?
     private var shield: UIWindow?
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        context?.invalidate()
+    }
+
+    static func errorMessage(for error: Error?, action: PrivacyState.Action) -> String? {
+        PrivacyState.errorMessage(for: error, action: action)
+    }
+
     fileprivate var cover: PrivacyCover {
         PrivacyCover(
             locked: state.locked, checking: state.checking || !state.dataAvailable,
@@ -237,7 +246,7 @@ final class PrivacyLock: NSObject, ObservableObject {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            finish(attempt, success: false, message: error?.localizedDescription ?? "请先在系统设置中启用设备密码。")
+            finish(attempt, success: false, error: error)
             return
         }
         Self.promptOwner = self
@@ -245,12 +254,12 @@ final class PrivacyLock: NSObject, ObservableObject {
         if state.covered { showShield() }
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { [weak self] success, error in
             DispatchQueue.main.async {
-                self?.finish(attempt, success: success, message: error?.localizedDescription)
+                self?.finish(attempt, success: success, error: error)
             }
         }
     }
 
-    private func finish(_ attempt: PrivacyState.Attempt, success: Bool, message: String?) {
+    private func finish(_ attempt: PrivacyState.Attempt, success: Bool, error: Error? = nil, message: String? = nil) {
         guard state.pending == attempt, let scene else { return }
         cancelPrompt()
         if scene.activationState == .background || scene.activationState == .unattached {
@@ -263,9 +272,10 @@ final class PrivacyLock: NSObject, ObservableObject {
             state.finish(attempt, success: success)
             persistChange(from: previous)
             if !success {
+                let resolvedMessage = message ?? Self.errorMessage(for: error, action: attempt.action)
                 switch attempt.action {
-                case .unlock: unlockError = message ?? "验证未通过，请重试。"
-                case .setEnabled: settingsError = message ?? "验证未通过，设置保持不变。"
+                case .unlock: unlockError = resolvedMessage
+                case .setEnabled: settingsError = resolvedMessage
                 }
             }
         }

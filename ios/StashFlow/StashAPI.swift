@@ -184,13 +184,58 @@ final class StashAPI {
       }
     """
 
+    static func endpointURL(baseURL: String, path: String) -> URL? {
+        var trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        guard !trimmed.isEmpty,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            return nil
+        }
+        let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
+        let raw = trimmed + normalizedPath
+        let parsed: URL?
+        if #available(iOS 17.0, macOS 14.0, *) {
+            parsed = URL(string: raw, encodingInvalidCharacters: false)
+        } else {
+            parsed = URL(string: raw)
+        }
+        guard let url = parsed,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+
+    static func truncatedErrorBody(from data: Data, statusCode: Int, limit: Int = 200) -> String {
+        guard let raw = String(data: data, encoding: .utf8) else {
+            return "HTTP \(statusCode)"
+        }
+        let compact = raw
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !compact.isEmpty else {
+            return "HTTP \(statusCode)"
+        }
+        let safeLimit = max(0, limit)
+        if compact.count > safeLimit {
+            return String(compact.prefix(safeLimit)) + "..."
+        }
+        return compact
+    }
+
     func execute<T: Decodable>(
         baseURL: String,
         apiKey: String,
         query: String,
         variables: [String: Any]
     ) async throws -> T {
-        guard !baseURL.isEmpty, let url = URL(string: "\(baseURL)/graphql") else {
+        guard let url = Self.endpointURL(baseURL: baseURL, path: "/graphql") else {
             throw StashAPIError.invalidURL
         }
 
@@ -217,7 +262,7 @@ final class StashAPI {
             throw StashAPIError.emptyData
         }
         guard (200...299).contains(http.statusCode) else {
-            let text = String(data: data, encoding: .utf8) ?? ""
+            let text = Self.truncatedErrorBody(from: data, statusCode: http.statusCode)
             throw StashAPIError.httpError(http.statusCode, text)
         }
 

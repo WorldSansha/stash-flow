@@ -9,8 +9,12 @@ enum ImageTarget: Hashable {
 
     // Round up in device pixels. Small layout fluctuations reuse the same render.
     static func card(_ size: CGSize, scale: CGFloat, mode: ContentMode, animateGIF: Bool = false) -> ImageTarget {
-        func pixels(_ points: CGFloat) -> Int { Int(ceil(points * scale / 32)) * 32 }
-        return .display(width: pixels(size.width), height: pixels(size.height), fill: mode == .fill, animateGIF: animateGIF)
+        .display(
+            width: ImageSizing.displayPixels(points: size.width, scale: scale),
+            height: ImageSizing.displayPixels(points: size.height, scale: scale),
+            fill: mode == .fill,
+            animateGIF: animateGIF
+        )
     }
 }
 
@@ -38,12 +42,11 @@ private actor ImageDecoder {
               let h = info[kCGImagePropertyPixelHeight] as? Int, h > 0 else {
             return fallback()
         }
-        let rotated = (5...8).contains(info[kCGImagePropertyOrientation] as? Int ?? 1)
-        let x = Double(width) / Double(rotated ? h : w)
-        let y = Double(height) / Double(rotated ? w : h)
-        // Fill must cover BOTH axes after cropping. Allow for the hero's 1.08x zoom.
-        let ratio = min(1, (fill ? max(x, y) : min(x, y)) * 1.10)
-        let longest = Int(ceil(Double(max(w, h)) * ratio))
+        let orientation = info[kCGImagePropertyOrientation] as? Int ?? 1
+        let longest = ImageSizing.thumbnailMaxPixel(
+            imageWidth: w, imageHeight: h, orientation: orientation,
+            targetWidth: width, targetHeight: height, fill: fill
+        )
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -75,13 +78,15 @@ final class ImageCacheManager {
     private final class Batch {
         let download: Task<Data?, Never>
         var renders: [ImageTarget: Task<ImageAsset?, Never>] = [:]
-        var consumers: Set<UUID> = []
+        var consumers: [ImageTarget: Set<UUID>] = [:]
 
         init(download: Task<Data?, Never>) { self.download = download }
 
         func cancel() {
             download.cancel()
             for render in renders.values { render.cancel() }
+            renders.removeAll()
+            consumers.removeAll()
         }
     }
 
@@ -167,7 +172,7 @@ final class ImageCacheManager {
             pending[source] = batch
         }
         let ticket = UUID()
-        batch.consumers.insert(ticket)
+        batch.consumers[target, default: []].insert(ticket)
         let render: Task<ImageAsset?, Never>
         if let running = batch.renders[target] {
             render = running
@@ -182,14 +187,14 @@ final class ImageCacheManager {
             batch.renders[target] = render
         }
 
-        defer { release(ticket, source: source) }
+        defer { release(ticket, target: target, source: source) }
         let result = await withTaskCancellationHandler {
             await render.value
         } onCancel: {
             Task { @MainActor in
                 // A prefetch disappearing and its visible card appearing can straddle a frame.
                 try? await Task.sleep(nanoseconds: 250_000_000)
-                self.release(ticket, source: source)
+                self.release(ticket, target: target, source: source)
             }
         }
         guard !Task.isCancelled, pending[source] === batch else { return nil }
@@ -210,11 +215,22 @@ final class ImageCacheManager {
         return result
     }
 
-    private func release(_ ticket: UUID, source: Source) {
-        guard let batch = pending[source], batch.consumers.remove(ticket) != nil,
-              batch.consumers.isEmpty else { return }
-        pending.removeValue(forKey: source)
-        batch.cancel()
+    private func release(_ ticket: UUID, target: ImageTarget, source: Source) {
+        guard let batch = pending[source],
+              batch.consumers[target]?.remove(ticket) != nil else { return }
+        if batch.consumers[target]?.isEmpty == true {
+            batch.consumers.removeValue(forKey: target)
+            batch.renders.removeValue(forKey: target)?.cancel()
+        }
+        if batch.consumers.isEmpty {
+            pending.removeValue(forKey: source)
+            batch.cancel()
+        }
+    }
+
+    func clearMemory() {
+        recent.removeAll()
+        memory.removeAllObjects()
     }
 
     func invalidate(_ url: URL) {
@@ -276,6 +292,10 @@ private struct AnimatedGIF: View {
         func stop() {
             generation += 1
             frame = nil
+        }
+
+        deinit {
+            generation += 1
         }
     }
 }

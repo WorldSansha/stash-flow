@@ -13,6 +13,7 @@ struct LibraryView: View {
     @EnvironmentObject private var settings: AppSettings
 
     @State private var scenes: [StashScene] = []
+    @State private var sceneIDs: Set<String> = []
     @State private var totalCount: Int = 0
     @State private var currentPage: Int = 1
     @State private var isLoading: Bool = false
@@ -167,7 +168,7 @@ struct LibraryView: View {
         .task(id: destinationActive ? currentRequest : nil) {
             if destinationActive, loadedRequest != currentRequest { await reload() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
+        .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged).receive(on: DispatchQueue.main)) { note in
             guard let scene = note.object as? StashScene else { return }
             if let index = scenes.firstIndex(where: { $0.id == scene.id }) { scenes[index] = scene }
             if activeFilter.hasResumeOnly || activeFilter.unwatchedOnly ||
@@ -575,6 +576,7 @@ struct LibraryView: View {
             loadedRequest = request
             currentPage = 1
             scenes = result.scenes
+            sceneIDs = Set(result.scenes.map(\.id))
             totalCount = result.count
         } catch {
             guard !Task.isCancelled, ticket == requestID, request == currentRequest else { return }
@@ -582,6 +584,7 @@ struct LibraryView: View {
                 loadedRequest?.descending != request.descending || loadedRequest?.filter != request.filter {
                 loadedRequest = nil
                 scenes = []
+                sceneIDs = []
                 totalCount = 0
             }
             errorMessage = error.localizedDescription
@@ -608,8 +611,7 @@ struct LibraryView: View {
                 sceneFilter: request.filter
             )
             guard !Task.isCancelled, ticket == requestID, request == currentRequest else { return }
-            let existingIDs = Set(scenes.map(\.id))
-            let newItems = result.scenes.filter { !existingIDs.contains($0.id) }
+            let newItems = result.scenes.filter { sceneIDs.insert($0.id).inserted }
             scenes.append(contentsOf: newItems)
             totalCount = result.scenes.isEmpty ? scenes.count : result.count
             currentPage = nextPage
@@ -795,11 +797,13 @@ private struct CardPreviewPopup: View {
                 player = p
             } else {
                 player?.pause()
+                player?.replaceCurrentItem(with: nil)
                 player = nil
             }
         }
         .onDisappear {
             player?.pause()
+            player?.replaceCurrentItem(with: nil)
             player = nil
         }
     }
@@ -816,7 +820,15 @@ private struct PreviewVideoSurface: UIViewControllerRepresentable {
         return vc
     }
 
-    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
+        if uiViewController.player !== player {
+            uiViewController.player = player
+        }
+    }
+
+    static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: ()) {
+        uiViewController.player = nil
+    }
 }
 
 // MARK: - Filter Chip & Scene Card

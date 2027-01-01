@@ -79,6 +79,7 @@ struct SceneDetailView: View {
     @State private var showTagPicker: Bool = false
     @State private var statusBanner: String?
     @State private var similarScenes: [StashScene] = []
+    @State private var similarTask: Task<Void, Never>?
     @State private var editing = false
     @State private var action: DetailAction?
 
@@ -124,6 +125,8 @@ struct SceneDetailView: View {
                     if full { scroll.scrollTo("video", anchor: .top) }
                 }
                 .onChange(of: scene.id) { _ in
+                    similarTask?.cancel()
+                    similarTask = nil
                     selectedTab = .overview
                     similarScenes = []
                     statusBanner = nil
@@ -196,7 +199,7 @@ struct SceneDetailView: View {
             SceneEditor(scene: scene) { updated in
                 scene = updated
                 settings.mediaRevision += 1
-                Task { await loadSimilarScenes() }
+                reloadSimilarScenes()
             }
         }
         .alert(action?.title ?? "", isPresented: Binding(
@@ -218,14 +221,18 @@ struct SceneDetailView: View {
                 Text("使用原片 \(formatTime(time)) 处的画面，替换服务器上的视频封面。")
             }
         }
-        .onDisappear { closeInline() }
+        .onDisappear {
+            similarTask?.cancel()
+            similarTask = nil
+            closeInline()
+        }
         .onChange(of: destinationActive) { if !$0 { closeInline() } }
         .task(id: scene.id) {
             guard localFileURL == nil else { return }
             await refreshScene()
             if !Task.isCancelled { await loadSimilarScenes() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
+        .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged).receive(on: DispatchQueue.main)) { note in
             guard localFileURL == nil, let fresh = note.object as? StashScene else { return }
             if scene.id == fresh.id {
                 scene.resumeTime = fresh.resumeTime
@@ -770,7 +777,7 @@ struct SceneDetailView: View {
                     .foregroundColor(SFTheme.ink)
                 Spacer()
                 Button {
-                    Task { await loadSimilarScenes() }
+                    reloadSimilarScenes()
                 } label: {
                     Label("换一批", systemImage: "shuffle")
                         .font(.caption.weight(.semibold))
@@ -881,8 +888,15 @@ struct SceneDetailView: View {
         expanded = false
     }
 
+    private func reloadSimilarScenes() {
+        similarTask?.cancel()
+        similarTask = Task { await loadSimilarScenes() }
+    }
+
     private func perform(_ pending: DetailAction) async {
         guard !isUpdating else { return }
+        let library = settings.libraryID
+        let sourceID = scene.id
         let base = settings.normalizedStashURL
         let key = settings.stashAPIKey
         isUpdating = true
@@ -892,120 +906,146 @@ struct SceneDetailView: View {
             switch pending {
             case .deleteScene:
                 closeInline()
-                try await api.removeSceneRecord(baseURL: base, apiKey: key, id: scene.id, marker: false)
-                watchlist.remove(scene.id)
+                try await api.removeSceneRecord(baseURL: base, apiKey: key, id: sourceID, marker: false)
+                guard !Task.isCancelled, settings.libraryID == library, scene.id == sourceID else { return }
+                watchlist.remove(sourceID)
+                settings.mediaRevision += 1
                 if let returnToSource { returnToSource() } else { dismiss() }
+                return
             case .deleteMarker(let marker):
                 try await api.removeSceneRecord(baseURL: base, apiKey: key, id: marker.id, marker: true)
+                guard !Task.isCancelled, settings.libraryID == library, scene.id == sourceID else { return }
                 await refreshScene()
+                guard !Task.isCancelled, settings.libraryID == library, scene.id == sourceID else { return }
+                settings.mediaRevision += 1
             case .cover(let time):
-                try await api.generateCover(baseURL: base, apiKey: key, sceneID: scene.id, at: time)
-                if let url = settings.resolveStashMediaURL(scene.paths.screenshot) {
+                let screenshotPath = scene.paths.screenshot
+                try await api.generateCover(baseURL: base, apiKey: key, sceneID: sourceID, at: time)
+                guard !Task.isCancelled, settings.libraryID == library, scene.id == sourceID else { return }
+                if let url = settings.resolveStashMediaURL(screenshotPath) {
                     ImageCacheManager.shared.invalidate(url)
                 }
                 await refreshScene()
+                guard !Task.isCancelled, settings.libraryID == library, scene.id == sourceID else { return }
                 statusBanner = "封面已更新"
+                settings.mediaRevision += 1
             }
-            settings.mediaRevision += 1
         } catch {
+            guard !Task.isCancelled, settings.libraryID == library, scene.id == sourceID else { return }
             statusBanner = error.localizedDescription
         }
     }
 
     private func loadSimilarScenes() async {
+        let library = settings.libraryID
         let sourceID = scene.id
         if let list = try? await api.fetchSimilarScenes(
             baseURL: settings.normalizedStashURL,
             apiKey: settings.stashAPIKey,
             scene: scene,
             limit: 12
-        ), !Task.isCancelled, scene.id == sourceID {
+        ), !Task.isCancelled, settings.libraryID == library, scene.id == sourceID {
             similarScenes = list
         }
     }
 
     private func refreshScene() async {
+        let library = settings.libraryID
+        let sourceID = scene.id
         if let fresh = try? await api.fetchScene(
             baseURL: settings.normalizedStashURL,
             apiKey: settings.stashAPIKey,
-            id: scene.id
-        ), !Task.isCancelled, scene.id == fresh.id {
+            id: sourceID
+        ), !Task.isCancelled, settings.libraryID == library, scene.id == sourceID, fresh.id == sourceID {
             scene = fresh
         }
     }
 
     private func updateRating(_ newRating100: Int?) async {
         guard !isUpdating else { return }
+        let library = settings.libraryID
+        let sourceID = scene.id
         isUpdating = true
         statusBanner = nil
+        defer { isUpdating = false }
         do {
             let updated = try await api.updateScene(
                 baseURL: settings.normalizedStashURL,
                 apiKey: settings.stashAPIKey,
-                id: scene.id,
+                id: sourceID,
                 rating100: newRating100,
                 clearRating: (newRating100 == nil)
             )
-            guard updated.id == scene.id else { isUpdating = false; return }
+            guard !Task.isCancelled, settings.libraryID == library, scene.id == sourceID, updated.id == sourceID else { return }
             scene = updated
             settings.mediaRevision += 1
         } catch {
+            guard !Task.isCancelled, settings.libraryID == library, scene.id == sourceID else { return }
             statusBanner = "评分更新失败: \(error.localizedDescription)"
         }
-        isUpdating = false
     }
 
     private func incrementO() async {
         guard !isUpdating else { return }
+        let library = settings.libraryID
+        let sourceID = scene.id
         isUpdating = true
         statusBanner = nil
+        defer { isUpdating = false }
         let feedback = UIImpactFeedbackGenerator(style: .medium)
         feedback.impactOccurred()
         do {
-            let id = scene.id
             let newCount = try await api.incrementSceneO(
                 baseURL: settings.normalizedStashURL,
                 apiKey: settings.stashAPIKey,
-                id: scene.id
+                id: sourceID
             )
-            guard scene.id == id else { isUpdating = false; return }
+            guard !Task.isCancelled, settings.libraryID == library, scene.id == sourceID else { return }
             scene.oCounter = newCount
             settings.mediaRevision += 1
         } catch {
+            guard !Task.isCancelled, settings.libraryID == library, scene.id == sourceID else { return }
             statusBanner = "O-Counter 更新失败: \(error.localizedDescription)"
         }
-        isUpdating = false
     }
 
     private func toggleOrganized() async {
         guard !isUpdating else { return }
+        let library = settings.libraryID
+        let sourceID = scene.id
         isUpdating = true
         statusBanner = nil
+        defer { isUpdating = false }
         let target = !(scene.organized == true)
         do {
             let updated = try await api.updateScene(
                 baseURL: settings.normalizedStashURL,
                 apiKey: settings.stashAPIKey,
-                id: scene.id,
+                id: sourceID,
                 organized: target
             )
-            guard updated.id == scene.id else { isUpdating = false; return }
+            guard !Task.isCancelled, settings.libraryID == library, scene.id == sourceID, updated.id == sourceID else { return }
             scene = updated
             settings.mediaRevision += 1
         } catch {
+            guard !Task.isCancelled, settings.libraryID == library, scene.id == sourceID else { return }
             statusBanner = "状态更新失败: \(error.localizedDescription)"
         }
-        isUpdating = false
     }
 
     private func saveTags(_ tagIds: [String]) async throws {
+        guard !isUpdating else { return }
+        let library = settings.libraryID
+        let sourceID = scene.id
         isUpdating = true
         statusBanner = nil
         defer { isUpdating = false }
-        scene = try await api.updateScene(baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey,
-                                          id: scene.id, tagIds: tagIds)
+        let updated = try await api.updateScene(baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey,
+                                                id: sourceID, tagIds: tagIds)
+        guard !Task.isCancelled, settings.libraryID == library, scene.id == sourceID, updated.id == sourceID else { return }
+        scene = updated
         settings.mediaRevision += 1
-        Task { await loadSimilarScenes() }
+        reloadSimilarScenes()
     }
 }
 

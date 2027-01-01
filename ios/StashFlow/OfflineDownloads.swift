@@ -116,8 +116,9 @@ private enum OfflineFiles {
             contentRange: http.value(forHTTPHeaderField: "Content-Range"), fileSize: bytes
         ) else { throw URLError(.badServerResponse) }
         let target = pending(id)
-        try manager.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: location.path)
-        try manager.moveItem(at: location, to: target)
+        try OfflineTransferPolicy.stageFile(from: location, to: target) { url in
+            try manager.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: url.path)
+        }
     }
 
     // A cancelled task may still deliver a file. Cleanup must not block other downloads.
@@ -144,6 +145,7 @@ final class OfflineDownloads: NSObject, ObservableObject, URLSessionDownloadDele
     @Published private(set) var interrupted: [OfflineVideo] = []
     @Published private(set) var unavailableReason: String?
     @Published private(set) var recoveryFailures: Set<UUID> = []
+    @Published private(set) var retryingIDs: Set<UUID> = []
     var unavailable: Bool { unavailableReason != nil }
     @Published private(set) var restoring = true
     var activeTransferCount: Int { transfers.filter { !$0.paused }.count }
@@ -151,6 +153,7 @@ final class OfflineDownloads: NSObject, ObservableObject, URLSessionDownloadDele
 
     private var observers = Set<AnyCancellable>()
     private var backgroundCompletions: [() -> Void] = []
+    private var restoreCompletions: [() -> Void] = []
     private var protectedDataLocked = false
     private var restoreID = UUID()
     private var records: [OfflineVideo] { transfers.map(\.video) + interrupted + saved }
@@ -168,12 +171,14 @@ final class OfflineDownloads: NSObject, ObservableObject, URLSessionDownloadDele
         super.init()
         let center = NotificationCenter.default
         center.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.protectedDataLocked = true
                 self?.lockIndex()
             }.store(in: &observers)
         for notification in [UIApplication.protectedDataDidBecomeAvailableNotification, UIApplication.didBecomeActiveNotification] {
             center.publisher(for: notification)
+                .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in
                     self?.protectedDataLocked = !UIApplication.shared.isProtectedDataAvailable
                     self?.restore()
@@ -192,7 +197,10 @@ final class OfflineDownloads: NSObject, ObservableObject, URLSessionDownloadDele
         DispatchQueue.main.async {
             let completions = self.backgroundCompletions
             self.backgroundCompletions.removeAll()
-            completions.forEach { $0() }
+            guard !completions.isEmpty else { return }
+            self.restore {
+                completions.forEach { $0() }
+            }
         }
     }
 
@@ -221,6 +229,12 @@ final class OfflineDownloads: NSObject, ObservableObject, URLSessionDownloadDele
         }
     }
 
+    private func flushRestoreCompletions() {
+        let completions = restoreCompletions
+        restoreCompletions.removeAll()
+        completions.forEach { $0() }
+    }
+
     private func lockIndex() {
         restoreID = UUID()
         unavailableReason = "设备已锁定，请解锁后重试。"
@@ -229,9 +243,11 @@ final class OfflineDownloads: NSObject, ObservableObject, URLSessionDownloadDele
         saved = []
         interrupted = []
         transfers = []
+        flushRestoreCompletions()
     }
 
-    func restore() {
+    func restore(completion: (() -> Void)? = nil) {
+        if let completion { restoreCompletions.append(completion) }
         guard !protectedDataLocked, UIApplication.shared.isProtectedDataAvailable else { lockIndex(); return }
         let ticket = UUID()
         restoreID = ticket
@@ -249,6 +265,7 @@ final class OfflineDownloads: NSObject, ObservableObject, URLSessionDownloadDele
                     self.unavailableReason = "无法读取本机下载记录，请解锁设备并检查可用空间后重试。"
                 }
                 self.restoring = false
+                self.flushRestoreCompletions()
             }
         }
     }
@@ -322,6 +339,8 @@ final class OfflineDownloads: NSObject, ObservableObject, URLSessionDownloadDele
     func retry(_ video: OfflineVideo, settings: AppSettings) async {
         let library = settings.libraryID
         guard video.owner(in: settings.profiles)?.id == settings.activeServer.id else { return }
+        guard retryingIDs.insert(video.id).inserted else { return }
+        defer { retryingIDs.remove(video.id) }
         do {
             let scene = try await StashAPI().fetchScene(
                 baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey, id: video.sceneID
@@ -396,6 +415,10 @@ final class OfflineDownloads: NSObject, ObservableObject, URLSessionDownloadDele
         do {
             if FileManager.default.fileExists(atPath: video.fileURL.path) {
                 try FileManager.default.removeItem(at: video.fileURL)
+            }
+            let pending = OfflineFiles.pending(video.id)
+            if FileManager.default.fileExists(atPath: pending.path) {
+                try FileManager.default.removeItem(at: pending)
             }
             try OfflineFiles.store(records.filter { $0.id != video.id })
             UserDefaults.standard.removeObject(forKey: video.positionKey)

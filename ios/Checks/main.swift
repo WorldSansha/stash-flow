@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import LocalAuthentication
 
 // Synthetic Stash Web editor values and the SceneFilterType JSON sent over the wire.
 // A nil expectation requires sceneInput() itself to reject the decoded condition.
@@ -231,7 +232,16 @@ other.activate()
 precondition(other.mediaAllowed)
 other.preferenceChanged(true)
 precondition(other.covered && !other.shouldPrompt)
-print("Passed privacy checks for cold start, interrupted authentication, lock, retry and multiple windows.")
+precondition(PrivacyState.errorMessage(for: LAError(.userCancel), action: .unlock) == nil)
+precondition(PrivacyState.errorMessage(for: LAError(.systemCancel), action: .setEnabled(true)) == nil)
+precondition(PrivacyState.errorMessage(for: LAError(.appCancel), action: .unlock) == nil)
+precondition(PrivacyState.errorMessage(for: LAError(.passcodeNotSet), action: .unlock) == "请先在系统设置中启用设备密码。")
+precondition(PrivacyState.errorMessage(for: LAError(.biometryLockout), action: .unlock) == "生物识别已锁定，请使用设备密码验证。")
+precondition(PrivacyState.errorMessage(for: LAError(.authenticationFailed), action: .unlock) == "身份验证失败，请重试。")
+precondition(PrivacyState.errorMessage(for: LAError(.authenticationFailed), action: .setEnabled(false)) == "身份验证失败，设置保持不变。")
+precondition(PrivacyState.errorMessage(for: nil, action: .unlock) == "验证未通过，请重试。")
+precondition(PrivacyState.errorMessage(for: nil, action: .setEnabled(true)) == "验证未通过，设置保持不变。")
+print("Passed privacy checks for cold start, interrupted authentication, lock, retry, error mapping and multiple windows.")
 
 var access = PlaybackAccess(foreground: false, allowed: true)
 precondition(!access.canPlay)
@@ -307,8 +317,23 @@ do {
     let kept = try OfflineTransferPolicy.recoverFile(at: output, incoming: incoming) { try Data(contentsOf: $0).count == 2 }
     let original = try Data(contentsOf: output)
     precondition(kept && original == contents && !FileManager.default.fileExists(atPath: incoming.path))
+
+    let nestedDir = folder.appendingPathComponent("MissingDownloadsDir", isDirectory: true)
+    let staged = nestedDir.appendingPathComponent(b.uuidString + ".stashflow-incoming")
+    let temp1 = folder.appendingPathComponent("temp1.bin")
+    let temp2 = folder.appendingPathComponent("temp2.bin")
+    try Data([10, 20, 30]).write(to: temp1)
+    try OfflineTransferPolicy.stageFile(from: temp1, to: staged)
+    precondition(FileManager.default.fileExists(atPath: staged.path))
+    precondition(!FileManager.default.fileExists(atPath: temp1.path))
+    precondition(try Data(contentsOf: staged) == Data([10, 20, 30]))
+
+    try Data([40, 50, 60, 70]).write(to: temp2)
+    try OfflineTransferPolicy.stageFile(from: temp2, to: staged)
+    precondition(!FileManager.default.fileExists(atPath: temp2.path))
+    precondition(try Data(contentsOf: staged) == Data([40, 50, 60, 70]))
 }
-print("Passed download recovery with real files, truncated response, partial content and storage reservation checks.")
+print("Passed download staging, recovery with real files, truncated response, partial content and storage reservation checks.")
 
 let times = LibraryActivity.events([
     .init(id: "1", play_history: ["2025-10-01T02:00:00Z", "invalid"], o_history: nil),
@@ -331,3 +356,70 @@ let branches = hierarchy.rows(search: "shared", expanded: [])
 precondition(branches.map(\.id) == [["1"], ["1","3"], ["2"], ["2","3"]])
 precondition(hierarchy.rows(search: "loop", expanded: []).map(\.id) == [["4"], ["4","5"]])
 print("Passed tag hierarchy checks for multiple parents and cycles.")
+
+precondition(StashAPI.endpointURL(baseURL: "http://example.local:9999", path: "/graphql")?.absoluteString == "http://example.local:9999/graphql")
+precondition(StashAPI.endpointURL(baseURL: "http://example.local:9999/", path: "/graphql")?.absoluteString == "http://example.local:9999/graphql")
+precondition(StashAPI.endpointURL(baseURL: "  https://example.local///  ", path: "health")?.absoluteString == "https://example.local/health")
+precondition(StashAPI.endpointURL(baseURL: "", path: "/graphql") == nil)
+precondition(StashAPI.endpointURL(baseURL: "   ///  ", path: "/graphql") == nil)
+precondition(StashAPI.endpointURL(baseURL: "http://bad host:9999", path: "/graphql") == nil)
+precondition(StashAPI.endpointURL(baseURL: "not-a-url", path: "/graphql") == nil)
+precondition(StashAPI.endpointURL(baseURL: "ftp://example.local", path: "/graphql") == nil)
+
+precondition(StashAPI.truncatedErrorBody(from: Data("Unauthorized".utf8), statusCode: 401) == "Unauthorized")
+let htmlBody = Data("<html>\n  <body>\n    <h1>502 Bad Gateway</h1>\n  </body>\n</html>".utf8)
+precondition(StashAPI.truncatedErrorBody(from: htmlBody, statusCode: 502) == "<html> <body> <h1>502 Bad Gateway</h1> </body> </html>")
+let longBody = Data(String(repeating: "A", count: 250).utf8)
+let truncated = StashAPI.truncatedErrorBody(from: longBody, statusCode: 500, limit: 200)
+precondition(truncated == String(repeating: "A", count: 200) + "...")
+precondition(StashAPI.truncatedErrorBody(from: Data(), statusCode: 503) == "HTTP 503")
+precondition(StashAPI.truncatedErrorBody(from: Data("  \n\t \n ".utf8), statusCode: 504) == "HTTP 504")
+print("Passed API endpoint URL and HTTP error truncation checks.")
+
+let srtSample = """
+2
+00:00:05,250 --> 00:00:08,500
+<b>第二句</b>
+
+1
+00:00:01,000 --> 00:00:03,200
+<i>第一句</i>
+"""
+let srtCues = SubtitleParser.parse(srtSample)
+precondition(srtCues.count == 2)
+precondition(srtCues[0].start == 1.0 && srtCues[0].end == 3.2 && srtCues[0].text == "第一句")
+precondition(srtCues[1].start == 5.25 && srtCues[1].end == 8.5 && srtCues[1].text == "第二句")
+
+let vttSample = "WEBVTT\r\n\r\n01:02.500 --> 01:05.000 align:start position:10%\r\n<c.yellow>VTT 字幕</c>\r\n第二行\r\n\r\n00:10.000 --> 00:12.000\r\n前置字幕"
+let vttCues = SubtitleParser.parse(vttSample)
+precondition(vttCues.count == 2)
+precondition(vttCues[0].start == 10.0 && vttCues[0].end == 12.0 && vttCues[0].text == "前置字幕")
+precondition(vttCues[1].start == 62.5 && vttCues[1].end == 65.0 && vttCues[1].text == "VTT 字幕\n第二行")
+print("Passed subtitle SRT/VTT parsing, HTML stripping and ordering checks.")
+
+precondition(ImageSizing.displayPixels(points: 100, scale: 3) == 320)
+precondition(ImageSizing.displayPixels(points: 64, scale: 2) == 128)
+precondition(ImageSizing.displayPixels(points: 0, scale: 2) == 32)
+precondition(ImageSizing.displayPixels(points: -10, scale: 2) == 32)
+precondition(ImageSizing.displayPixels(points: .nan, scale: 2) == 32)
+precondition(ImageSizing.displayPixels(points: .infinity, scale: 2) == 32)
+precondition(ImageSizing.displayPixels(points: 100, scale: .nan) == 32)
+precondition(ImageSizing.displayPixels(points: 3000, scale: 3) == 4096)
+
+precondition(ImageSizing.thumbnailMaxPixel(
+    imageWidth: 1920, imageHeight: 1080, orientation: 1,
+    targetWidth: 320, targetHeight: 180, fill: true
+) == 352)
+precondition(ImageSizing.thumbnailMaxPixel(
+    imageWidth: 1920, imageHeight: 1080, orientation: 6,
+    targetWidth: 320, targetHeight: 180, fill: false
+) == 198)
+precondition(ImageSizing.thumbnailMaxPixel(
+    imageWidth: 300, imageHeight: 15000, orientation: 1,
+    targetWidth: 320, targetHeight: 180, fill: true
+) == 960)
+precondition(ImageSizing.thumbnailMaxPixel(
+    imageWidth: 8000, imageHeight: 8000, orientation: 1,
+    targetWidth: 5000, targetHeight: 5000, fill: false
+) == 4096)
+print("Passed image sizing and extreme aspect ratio clamping checks.")

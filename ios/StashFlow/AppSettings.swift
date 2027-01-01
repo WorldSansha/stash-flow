@@ -57,6 +57,7 @@ final class AppSettings: ObservableObject {
         profiles = [ServerProfile(name: "服务器配置不可用")]
         loadServers()
         unlockObserver = NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 if self?.profilesUnavailable == true { self?.loadServers() }
             }
@@ -99,6 +100,10 @@ final class AppSettings: ObservableObject {
         try FileManager.default.createDirectory(at: profilesFile.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
         try JSONEncoder().encode(updated).write(to: profilesFile, options: [.atomic, .completeFileProtection])
+        var file = profilesFile
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try file.setResourceValues(values)
     }
 
     func setServers(_ updated: [ServerProfile]) throws {

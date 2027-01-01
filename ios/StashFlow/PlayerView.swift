@@ -539,7 +539,7 @@ struct PlayerView: View {
             scheduleAutoHide()
         }
         .onDisappear {
-            pip.stop()
+            pip.detach()
             resetTransientGestures()
             hideControlsTask?.cancel()
             hudDismissTask?.cancel()
@@ -1809,7 +1809,7 @@ struct PlayerView: View {
     }
 
     private func dismissPlayer() {
-        pip.stop()
+        pip.detach()
         resetTransientGestures()
         hideControlsTask?.cancel()
         hudDismissTask?.cancel()
@@ -2017,35 +2017,6 @@ private struct AddMarkerSheet: View {
     }
 }
 
-// MARK: - AVPlayer Surface
-
-struct VideoSurfaceView: UIViewControllerRepresentable {
-    let player: AVPlayer
-    let videoGravity: AVLayerVideoGravity
-    let allowsPiP: Bool
-
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let vc = AVPlayerViewController()
-        vc.player = player
-        vc.showsPlaybackControls = false
-        vc.videoGravity = videoGravity
-        vc.allowsPictureInPicturePlayback = allowsPiP
-        return vc
-    }
-
-    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
-        if uiViewController.player !== player {
-            uiViewController.player = player
-        }
-        if uiViewController.videoGravity != videoGravity {
-            uiViewController.videoGravity = videoGravity
-        }
-        if uiViewController.allowsPictureInPicturePlayback != allowsPiP {
-            uiViewController.allowsPictureInPicturePlayback = allowsPiP
-        }
-    }
-}
-
 // MARK: - PlayerViewModel
 
 @MainActor
@@ -2112,6 +2083,7 @@ final class PlayerViewModel: ObservableObject {
         attachObservers()
         let center = NotificationCenter.default
         center.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self, self.localFile != nil, !self.hasCleanedUp else { return }
                 self.pauseForInterruption()
@@ -2132,6 +2104,18 @@ final class PlayerViewModel: ObservableObject {
                       AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
                 self?.pauseForInterruption()
             }.store(in: &interruptionObservers)
+    }
+
+    deinit {
+        activeTask?.cancel()
+        telemetryTask?.cancel()
+        activityReportTask?.cancel()
+        if let obs = endObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let token = timeObserverToken {
+            player.removeTimeObserver(token)
+        }
     }
 
     func pauseForInterruption() {
@@ -2298,9 +2282,12 @@ final class PlayerViewModel: ObservableObject {
                     self.isOpening = false
                     self.statusMessage = nil
                     if resume > 0 && resume < self.totalDuration {
-                        self.seekOriginal(to: resume)
+                        self.seekOriginal(to: resume) { [weak self] in
+                            self?.playWhenReady()
+                        }
+                    } else {
+                        self.playWhenReady()
                     }
-                    self.playWhenReady()
                 case .failed:
                     self.isOpening = false
                     WirelessDebug.record(.playerError, values: ["code": (item.error as NSError?)?.code ?? 0])
@@ -2426,9 +2413,12 @@ final class PlayerViewModel: ObservableObject {
         startPlayback(mode: newMode, at: targetTime, scene: scene, settings: settings)
     }
 
-    private func seekOriginal(to seconds: Double) {
+    private func seekOriginal(to seconds: Double, completion: (() -> Void)? = nil) {
         currentTime = seconds
-        guard let item = player.currentItem else { return }
+        guard let item = player.currentItem else {
+            completion?()
+            return
+        }
         let request = UUID()
         pendingSeek = request
         let time = CMTime(seconds: seconds, preferredTimescale: 600)
@@ -2436,6 +2426,7 @@ final class PlayerViewModel: ObservableObject {
             Task { @MainActor in
                 guard let self, self.pendingSeek == request, self.player.currentItem === item else { return }
                 self.pendingSeek = nil
+                completion?()
             }
         }
     }
@@ -2501,25 +2492,27 @@ final class PlayerViewModel: ObservableObject {
             statusMessage = nil
             player.pause()
 
-            activeTask = Task {
+            let streamURL = settings.resolveStashMediaURL(scene.paths.stream)
+                ?? StashAPI.endpointURL(baseURL: settings.normalizedStashURL, path: "/scene/\(scene.id)/stream")
+            activeTask = Task { [weak self] in
                 guard !Task.isCancelled else { return }
-                guard let url = settings.resolveStashMediaURL(scene.paths.stream)
-                        ?? URL(string: "\(settings.normalizedStashURL)/scene/\(scene.id)/stream") else {
-                    isOpening = false
-                    errorMessage = "无法解析原画播放地址"
+                guard let url = streamURL else {
+                    self?.isOpening = false
+                    self?.errorMessage = "无法解析原画播放地址"
                     WirelessDebug.record(.playerError, values: ["code": NSURLErrorBadURL])
                     return
                 }
-                streamStartOffset = 0.0
+                guard let player = self?.player else { return }
+                self?.streamStartOffset = 0.0
                 let item = settings.mediaItem(for: url)
-                observeItem(item)
+                self?.observeItem(item)
                 player.replaceCurrentItem(with: item)
                 if startSec > 0.5 {
                     await player.seek(to: CMTime(seconds: startSec, preferredTimescale: 600))
                 }
-                guard !Task.isCancelled, player.currentItem === item else { return }
-                isOpening = false
-                if item.status != .failed { playWhenReady() }
+                guard let self, !Task.isCancelled, self.player.currentItem === item else { return }
+                self.isOpening = false
+                if item.status != .failed { self.playWhenReady() }
             }
             return
         }
@@ -2530,16 +2523,19 @@ final class PlayerViewModel: ObservableObject {
         player.pause()
 
         let previousStart = Self.gatewayStart
-        activeTask = Task {
+        let gateway = self.gateway
+        let rawStream = settings.resolveStashMediaURL(scene.paths.stream)?.absoluteString
+        let height = settings.rifeMaxHeight
+        let bitrate = settings.rifeBitrateMbps
+        let enhance = settings.rifeEnhanceMode.rawValue
+        activeTask = Task { [weak self] in
             await previousStart?.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self != nil else { return }
 
             do {
-                let rawStream = settings.resolveStashMediaURL(scene.paths.stream)?.absoluteString
                 // The server may already be transcoding when the view disappears.
                 // Finish the start request to obtain the ID needed for the matching stop.
-                let request = Task { [gateway, height = settings.rifeMaxHeight,
-                                      bitrate = settings.rifeBitrateMbps, enhance = settings.rifeEnhanceMode.rawValue] in
+                let request = Task {
                     try await gateway.startSession(
                         baseURL: gatewayURL, sceneId: scene.id, streamUrl: rawStream,
                         startSec: startSec, multiplier: mode.multiplier,
@@ -2547,39 +2543,39 @@ final class PlayerViewModel: ObservableObject {
                     )
                 }
                 let res = try await request.value
-                guard !Task.isCancelled else {
-                    Task { [gateway] in await gateway.stopSession(baseURL: gatewayURL, sessionId: res.sessionId) }
+                guard let self, !Task.isCancelled, !self.hasCleanedUp else {
+                    Task { await gateway.stopSession(baseURL: gatewayURL, sessionId: res.sessionId) }
                     return
                 }
                 if res.duration > 0 {
-                    totalDuration = max(totalDuration, res.duration)
+                    self.totalDuration = max(self.totalDuration, res.duration)
                 }
-                activeSessionId = res.sessionId
-                streamStartOffset = res.startSec
-                currentTime = res.startSec
+                self.activeSessionId = res.sessionId
+                self.streamStartOffset = res.startSec
+                self.currentTime = res.startSec
 
                 guard let hlsURL = settings.resolveGatewayURL(res.hlsUrl) else {
                     throw GatewayError.invalidURL
                 }
                 let item = AVPlayerItem(url: hlsURL)
                 item.preferredForwardBufferDuration = 4.0
-                observeItem(item)
-                player.replaceCurrentItem(with: item)
-                playWhenReady()
-                isStartingGateway = false
-                statusMessage = nil
+                self.observeItem(item)
+                self.player.replaceCurrentItem(with: item)
+                self.playWhenReady()
+                self.isStartingGateway = false
+                self.statusMessage = nil
 
-                startTelemetryLoop(
+                self.startTelemetryLoop(
                     sessionId: res.sessionId,
-                    gatewayURL: settings.normalizedGatewayURL,
+                    gatewayURL: gatewayURL,
                     outRes: "\(res.outHeight)p",
                     outFps: res.outFps
                 )
             } catch {
-                guard !Task.isCancelled else { return }
-                isStartingGateway = false
-                statusMessage = nil
-                errorMessage = "RIFE 启动失败: \(error.localizedDescription)"
+                guard let self, !Task.isCancelled, !self.hasCleanedUp else { return }
+                self.isStartingGateway = false
+                self.statusMessage = nil
+                self.errorMessage = "RIFE 启动失败: \(error.localizedDescription)"
                 WirelessDebug.record(.playerError, values: ["code": (error as NSError).code])
             }
         }
@@ -2624,16 +2620,18 @@ final class PlayerViewModel: ObservableObject {
 
     private func startTelemetryLoop(sessionId: String, gatewayURL: String, outRes: String, outFps: Double) {
         telemetryTask?.cancel()
-        telemetryTask = Task {
+        let gateway = self.gateway
+        telemetryTask = Task { [weak self] in
             while !Task.isCancelled {
                 if let t = try? await gateway.fetchTelemetry(baseURL: gatewayURL, sessionId: sessionId) {
+                    guard let self, !Task.isCancelled else { break }
                     let fxSuffix: String = {
                         if let label = t.enhanceLabel, !label.isEmpty {
                             return " · \(label)"
                         }
                         return ""
                     }()
-                    telemetryLine = String(
+                    self.telemetryLine = String(
                         format: "RIFE %@ · %.0ffps%@ (实时生成 %.1f fps)",
                         outRes,
                         outFps,
@@ -2641,11 +2639,12 @@ final class PlayerViewModel: ObservableObject {
                         t.avgOutFps
                     )
                     if let err = t.error, !err.isEmpty {
-                        errorMessage = err
-                        WirelessDebug.record(.playerError, values: ["mode": mode.multiplier])
+                        self.errorMessage = err
+                        WirelessDebug.record(.playerError, values: ["mode": self.mode.multiplier])
                         break
                     }
                 }
+                guard self != nil else { break }
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
         }

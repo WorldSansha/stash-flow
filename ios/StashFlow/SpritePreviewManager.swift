@@ -15,25 +15,36 @@ final class SpritePreviewManager: ObservableObject {
         frames.countLimit = 60
     }
 
+    deinit {
+        loadTask?.cancel()
+    }
+
     func load(vttURL: URL?, spriteURL: URL?, apiKey: String) {
         cancel()
         guard let vttURL, let spriteURL else { return }
 
-        loadTask = Task {
-            async let vttDataTask = fetchData(url: vttURL, apiKey: apiKey)
-            async let spriteDataTask = fetchData(url: spriteURL, apiKey: apiKey)
+        loadTask = Task { [weak self] in
+            async let vttDataTask = Self.fetchData(url: vttURL, apiKey: apiKey)
+            async let spriteDataTask = Self.fetchData(url: spriteURL, apiKey: apiKey)
 
             guard let vttData = await vttDataTask,
                   let spriteData = await spriteDataTask,
-                  !Task.isCancelled,
-                  let vttText = String(data: vttData, encoding: .utf8),
-                  let uiImg = UIImage(data: spriteData),
-                  let cgImg = uiImg.cgImage else {
+                  !Task.isCancelled else {
                 return
             }
 
-            let parsed = SpriteTimeline(vtt: vttText)
-            guard !parsed.cues.isEmpty, !Task.isCancelled else { return }
+            let decoded: (SpriteTimeline, CGImage)? = await Task.detached(priority: .userInitiated) {
+                guard let vttText = String(data: vttData, encoding: .utf8),
+                      let uiImg = UIImage(data: spriteData),
+                      let cgImg = uiImg.cgImage else {
+                    return nil
+                }
+                let parsed = SpriteTimeline(vtt: vttText)
+                guard !parsed.cues.isEmpty else { return nil }
+                return (parsed, cgImg)
+            }.value
+
+            guard let self, !Task.isCancelled, let (parsed, cgImg) = decoded else { return }
             self.timeline = parsed
             self.spriteCGImage = cgImg
             self.isReady = true
@@ -65,7 +76,7 @@ final class SpritePreviewManager: ObservableObject {
         return image
     }
 
-    private func fetchData(url: URL, apiKey: String) async -> Data? {
+    private nonisolated static func fetchData(url: URL, apiKey: String) async -> Data? {
         var req = URLRequest(url: url)
         req.timeoutInterval = 12
         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)

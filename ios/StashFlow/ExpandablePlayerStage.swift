@@ -50,6 +50,10 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
 
         required init?(coder: NSCoder) { return nil }
 
+        deinit {
+            stopAnimation()
+        }
+
         override func loadView() {
             let anchor = PlayerStageAnchor()
             anchor.backgroundColor = .black
@@ -132,7 +136,10 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
                 attach(to: root)
                 guard displayLink == nil else { return } // Reverse the current travel on the next tick.
                 layoutPlayer()
-                let link = CADisplayLink(target: self, selector: #selector(step(_:)))
+                let proxy = DisplayLinkProxy(owner: self) { [weak self] link in
+                    self?.step(link)
+                }
+                let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.step(_:)))
                 lastTick = CACurrentMediaTime()
                 displayLink = link
                 link.add(to: .main, forMode: .common)
@@ -161,7 +168,7 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
             container.removeFromParent()
         }
 
-        @objc private func step(_ link: CADisplayLink) {
+        private func step(_ link: CADisplayLink) {
             let delta = CGFloat(max(0, link.targetTimestamp - lastTick) / 0.28)
             lastTick = link.targetTimestamp
             progress = min(1, max(0, progress + (expanded ? delta : -delta)))
@@ -175,7 +182,7 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
         // Move real bounds rather than stretching a snapshot or scaling the controls.
         // Both endpoints follow rotation, Split View resizing and a moving scroll anchor.
         private func layoutPlayer() {
-            let surface = container.view!
+            guard let surface = container.view else { return }
             let t = progress * progress * (3 - 2 * progress)
             let full = surface.bounds
             let small = view.convert(view.bounds, to: surface)
@@ -201,6 +208,9 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
         func tearDown() {
             disposed = true
             stopAnimation()
+            if isViewLoaded {
+                (view as? PlayerStageAnchor)?.windowChanged = nil
+            }
             detach()
             if host.parent != nil {
                 host.willMove(toParent: nil)
@@ -208,6 +218,24 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
                 host.removeFromParent()
             }
         }
+    }
+}
+
+private final class DisplayLinkProxy: NSObject {
+    private weak var owner: AnyObject?
+    private let onTick: (CADisplayLink) -> Void
+
+    init(owner: AnyObject, onTick: @escaping (CADisplayLink) -> Void) {
+        self.owner = owner
+        self.onTick = onTick
+    }
+
+    @objc func step(_ link: CADisplayLink) {
+        guard owner != nil else {
+            link.invalidate()
+            return
+        }
+        onTick(link)
     }
 }
 

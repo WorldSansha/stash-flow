@@ -10,7 +10,13 @@ final class PlayerPictureInPicture: NSObject, ObservableObject, @preconcurrency 
     private var controller: AVPictureInPictureController?
     private var observation: AnyCancellable?
 
+    deinit {
+        observation?.cancel()
+        controller?.delegate = nil
+    }
+
     func attach(_ layer: AVPlayerLayer) {
+        detach()
         guard AVPictureInPictureController.isPictureInPictureSupported(),
               let control = AVPictureInPictureController(playerLayer: layer) else { return }
         controller = control
@@ -18,6 +24,16 @@ final class PlayerPictureInPicture: NSObject, ObservableObject, @preconcurrency 
         observation = control.publisher(for: \.isPictureInPicturePossible)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] value in self?.possible = value }
+    }
+
+    func detach() {
+        controller?.stopPictureInPicture()
+        controller?.delegate = nil
+        controller = nil
+        observation?.cancel()
+        observation = nil
+        possible = false
+        active = false
     }
 
     func toggle() {
@@ -52,6 +68,7 @@ struct FullPlayerSurface: UIViewRepresentable {
     final class Surface: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
         var video: AVPlayerLayer { layer as! AVPlayerLayer }
+        weak var pip: PlayerPictureInPicture?
     }
 
     let player: AVPlayer
@@ -62,6 +79,7 @@ struct FullPlayerSurface: UIViewRepresentable {
         let view = Surface()
         view.video.player = player
         view.video.videoGravity = gravity
+        view.pip = pip
         pip.attach(view.video)
         return view
     }
@@ -69,7 +87,12 @@ struct FullPlayerSurface: UIViewRepresentable {
     func updateUIView(_ view: Surface, context: Context) {
         if view.video.player !== player { view.video.player = player }
         view.video.videoGravity = gravity
+        view.pip = pip
     }
 
-    static func dismantleUIView(_ view: Surface, coordinator: ()) { view.video.player = nil }
+    static func dismantleUIView(_ view: Surface, coordinator: ()) {
+        view.pip?.detach()
+        view.pip = nil
+        view.video.player = nil
+    }
 }

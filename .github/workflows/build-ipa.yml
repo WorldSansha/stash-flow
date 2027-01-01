@@ -23,6 +23,7 @@ jobs:
         run: |
           swiftc -swift-version 5 StashFlow/Models.swift StashFlow/StashAPI.swift \
             StashFlow/SavedSceneFilters.swift StashFlow/SpriteTimeline.swift \
+            StashFlow/SubtitleParser.swift StashFlow/ImageSizing.swift \
             StashFlow/MarkerLibrary.swift StashFlow/GroupLibraryAPI.swift StashFlow/MetadataChanges.swift \
             StashFlow/PlaybackProgress.swift StashFlow/WatchlistQuery.swift \
             StashFlow/PlaybackAccess.swift StashFlow/PlayerGestureMath.swift \
