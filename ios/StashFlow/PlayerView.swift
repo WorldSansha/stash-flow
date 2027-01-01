@@ -83,8 +83,11 @@ struct PlayerView: View {
     @State private var hudText: String?
     @State private var hudProgress: Double?
     @State private var hudDismissTask: Task<Void, Never>?
-    @State private var dragMode: VerticalDragMode = .none
+    @State private var dragMode: PlayerDragMode = .none
     @State private var dragStartValue: Float = 0.5
+    @State private var horizontalSeekStart: Double = 0
+    @State private var horizontalSeekTarget: Double = 0
+    @State private var isHorizontalSeeking: Bool = false
 
     // In-player Marker creation
     @State private var showAddMarkerSheet: Bool = false
@@ -93,8 +96,8 @@ struct PlayerView: View {
     private let rateOptions: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
     private let seekStepOptions: [Double] = [5, 10, 15, 30]
 
-    private enum VerticalDragMode {
-        case none, brightness, volume
+    private enum PlayerDragMode {
+        case none, brightness, volume, horizontalSeek
     }
 
     init(
@@ -171,13 +174,28 @@ struct PlayerView: View {
                     .allowsHitTesting(false)
                 }
 
+                // Instant Backdrop Cover while initial stream is loading (no blank black wait)
+                if !vm.hasStartedPlaying {
+                    CachedAsyncImage(
+                        url: settings.resolveStashMediaURL(currentScene.paths.screenshot),
+                        apiKey: settings.stashAPIKey,
+                        contentMode: .fit
+                    ) {
+                        Color.black
+                    }
+                    .opacity(0.45)
+                    .blur(radius: 6)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                }
+
                 // Buffering / RIFE Startup Overlay
-                if vm.isBuffering || vm.isStartingGateway {
+                if vm.isBuffering || vm.isStartingGateway || !vm.hasStartedPlaying {
                     VStack(spacing: 12) {
                         ProgressView()
                             .scaleEffect(1.3)
                             .tint(.white)
-                        Text(vm.statusMessage ?? "正在缓冲...")
+                        Text(vm.statusMessage ?? (vm.hasStartedPlaying ? "正在缓冲..." : "正在加载视频..."))
                             .font(.callout.weight(.medium))
                             .foregroundColor(.white)
                             .padding(.horizontal, 14)
@@ -185,6 +203,49 @@ struct PlayerView: View {
                             .background(.black.opacity(0.65))
                             .clipShape(Capsule())
                     }
+                    .allowsHitTesting(false)
+                }
+
+                // Horizontal Swipe Seek HUD (with live VTT Sprite Preview!)
+                if isHorizontalSeeking {
+                    let delta = horizontalSeekTarget - horizontalSeekStart
+                    let sign = delta >= 0 ? "+" : "-"
+                    VStack(spacing: 10) {
+                        if let thumb = spriteManager.thumbnail(at: horizontalSeekTarget) {
+                            Image(uiImage: thumb)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: 224, height: 126)
+                                .clipped()
+                                .cornerRadius(10)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(Color.white.opacity(0.35), lineWidth: 1.5)
+                                )
+                        }
+                        HStack(spacing: 8) {
+                            Text(formatTime(horizontalSeekTarget))
+                                .font(.title3.monospacedDigit().bold())
+                                .foregroundColor(.white)
+                            Text("/ \(formatTime(vm.totalDuration))")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundColor(.white.opacity(0.65))
+                            Text("(\(sign)\(formatTime(abs(delta))))")
+                                .font(.subheadline.monospacedDigit().bold())
+                                .foregroundColor(SFTheme.skyBlue)
+                        }
+                        ProgressView(value: min(max(horizontalSeekTarget / max(1, vm.totalDuration), 0), 1))
+                            .tint(.white)
+                            .frame(width: 210)
+                    }
+                    .padding(16)
+                    .background(.black.opacity(0.78))
+                    .background(.ultraThinMaterial)
+                    .cornerRadius(16)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16)
+                            .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                    )
                     .allowsHitTesting(false)
                 }
 
@@ -403,7 +464,8 @@ struct PlayerView: View {
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
                     guard !isLocked else { return }
-                    vm.togglePlayPause(rate: vm.mode == .original ? playbackRate : 1.0)
+                    triggerHaptic(.light)
+                    vm.togglePlayPause(rate: vm.mode == .original ? playbackRate : 1.0, scene: currentScene, settings: settings)
                     showHUD(
                         icon: vm.isPlaying ? "pause.fill" : "play.fill",
                         text: vm.isPlaying ? "已暂停" : "继续播放"
@@ -449,7 +511,7 @@ struct PlayerView: View {
                 }
         )
         .simultaneousGesture(
-            DragGesture(minimumDistance: 16)
+            DragGesture(minimumDistance: 14)
                 .onChanged { value in
                     guard !isLocked, !vm.isDraggingSlider, !showSettingsDrawer else { return }
                     // When zoomed in, single-finger drag pans the video
@@ -463,14 +525,32 @@ struct PlayerView: View {
                     let dx = abs(value.translation.width)
                     let dy = abs(value.translation.height)
                     if dragMode == .none {
-                        guard dy > dx * 1.4 else { return }
-                        if value.startLocation.x < size.width * 0.5 {
-                            dragMode = .brightness
-                            dragStartValue = Float(UIScreen.main.brightness)
+                        if dx > dy * 1.25 {
+                            dragMode = .horizontalSeek
+                            horizontalSeekStart = vm.currentTime
+                            horizontalSeekTarget = vm.currentTime
+                            isHorizontalSeeking = true
+                            hideControlsTask?.cancel()
+                            triggerHaptic(.light)
+                        } else if dy > dx * 1.25 {
+                            if value.startLocation.x < size.width * 0.5 {
+                                dragMode = .brightness
+                                dragStartValue = Float(UIScreen.main.brightness)
+                            } else {
+                                dragMode = .volume
+                                dragStartValue = AVAudioSession.sharedInstance().outputVolume
+                            }
                         } else {
-                            dragMode = .volume
-                            dragStartValue = AVAudioSession.sharedInstance().outputVolume
+                            return
                         }
+                    }
+
+                    if dragMode == .horizontalSeek {
+                        // Adaptive sensitivity: full width swipe covers min(240s, max(60s, 35% of duration))
+                        let spanSeconds = min(max(vm.totalDuration * 0.35, 60.0), 240.0)
+                        let deltaSec = Double(value.translation.width / max(320, size.width)) * spanSeconds
+                        horizontalSeekTarget = min(max(horizontalSeekStart + deltaSec, 0), max(0, vm.totalDuration - 0.5))
+                        return
                     }
 
                     let delta = Float(-value.translation.height / max(220, size.height * 0.55))
@@ -494,6 +574,12 @@ struct PlayerView: View {
                 .onEnded { _ in
                     if zoomScale > 1.05 {
                         lastPanOffset = panOffset
+                    }
+                    if dragMode == .horizontalSeek {
+                        isHorizontalSeeking = false
+                        vm.seek(to: horizontalSeekTarget, scene: currentScene, settings: settings)
+                        triggerHaptic(.light)
+                        if showControls { scheduleAutoHide() }
                     }
                     dragMode = .none
                 }
@@ -654,71 +740,112 @@ struct PlayerView: View {
 
             Spacer()
 
-            // Center transport + side lock button
+            // Center transport + side lock button (AbyssStash frosted circular buttons with instant press scale + haptics)
             ZStack {
                 HStack {
                     Button {
+                        triggerHaptic(.light)
                         isLocked = true
                         scheduleAutoHide()
                     } label: {
                         Image(systemName: "lock.fill")
-                            .font(.callout)
-                            .foregroundColor(.white)
-                            .frame(width: 40, height: 40)
-                            .background(.black.opacity(0.55))
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(SFTheme.ink)
+                            .frame(width: 44, height: 44)
+                            .background(Color(white: 0.18).opacity(0.58))
+                            .background(.ultraThinMaterial)
                             .clipShape(Circle())
+                            .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
                     }
+                    .buttonStyle(TactilePressStyle())
                     .padding(.leading, 22)
                     Spacer()
                 }
 
                 if !vm.isStartingGateway {
-                    HStack(spacing: 32) {
+                    HStack(spacing: 26) {
                         if hasPreviousScene {
                             Button {
+                                triggerHaptic(.light)
                                 switchToPlaylistOffset(-1)
                             } label: {
                                 Image(systemName: "backward.end.fill")
-                                    .font(.system(size: 24))
-                                    .foregroundColor(.white.opacity(0.9))
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundColor(SFTheme.ink)
+                                    .frame(width: 46, height: 46)
+                                    .background(Color(white: 0.18).opacity(0.58))
+                                    .background(.ultraThinMaterial)
+                                    .clipShape(Circle())
+                                    .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
                             }
+                            .buttonStyle(TactilePressStyle())
                         }
 
                         Button {
+                            triggerHaptic(.light)
                             vm.jump(by: -seekStepSeconds, scene: currentScene, settings: settings)
+                            showHUD(icon: seekIconName(forward: false), text: "-\(Int(seekStepSeconds)) 秒")
                             scheduleAutoHide()
                         } label: {
-                            Image(systemName: "gobackward")
-                                .font(.system(size: 28))
-                                .foregroundColor(.white)
+                            Image(systemName: seekIconName(forward: false))
+                                .font(.system(size: 21, weight: .semibold))
+                                .foregroundColor(SFTheme.ink)
+                                .frame(width: 54, height: 54)
+                                .background(Color(white: 0.18).opacity(0.58))
+                                .background(.ultraThinMaterial)
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
                         }
+                        .buttonStyle(TactilePressStyle())
 
                         Button {
-                            vm.togglePlayPause(rate: vm.mode == .original ? playbackRate : 1.0)
+                            triggerHaptic(.medium)
+                            vm.togglePlayPause(rate: vm.mode == .original ? playbackRate : 1.0, scene: currentScene, settings: settings)
                             scheduleAutoHide()
                         } label: {
-                            Image(systemName: vm.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                .font(.system(size: 62))
-                                .foregroundColor(.white)
+                            Image(systemName: vm.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 28, weight: .bold))
+                                .foregroundColor(SFTheme.accentInk)
+                                .offset(x: vm.isPlaying ? 0 : 2)
+                                .frame(width: 68, height: 68)
+                                .background(SFTheme.accent)
+                                .clipShape(Circle())
+                                .shadow(color: .black.opacity(0.45), radius: 14, x: 0, y: 6)
                         }
+                        .buttonStyle(TactilePressStyle())
 
                         Button {
+                            triggerHaptic(.light)
                             vm.jump(by: seekStepSeconds, scene: currentScene, settings: settings)
+                            showHUD(icon: seekIconName(forward: true), text: "+\(Int(seekStepSeconds)) 秒")
                             scheduleAutoHide()
                         } label: {
-                            Image(systemName: "goforward")
-                                .font(.system(size: 28))
-                                .foregroundColor(.white)
+                            Image(systemName: seekIconName(forward: true))
+                                .font(.system(size: 21, weight: .semibold))
+                                .foregroundColor(SFTheme.ink)
+                                .frame(width: 54, height: 54)
+                                .background(Color(white: 0.18).opacity(0.58))
+                                .background(.ultraThinMaterial)
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
                         }
+                        .buttonStyle(TactilePressStyle())
 
                         if hasNextScene {
                             Button {
+                                triggerHaptic(.light)
                                 switchToPlaylistOffset(1)
                             } label: {
                                 Image(systemName: "forward.end.fill")
-                                    .font(.system(size: 24))
-                                    .foregroundColor(.white.opacity(0.9))
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundColor(SFTheme.ink)
+                                    .frame(width: 46, height: 46)
+                                    .background(Color(white: 0.18).opacity(0.58))
+                                    .background(.ultraThinMaterial)
+                                    .clipShape(Circle())
+                                    .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
                             }
+                            .buttonStyle(TactilePressStyle())
                         }
                     }
                 }
@@ -760,63 +887,31 @@ struct PlayerView: View {
                         .foregroundColor(.white)
                         .frame(width: 64, alignment: .leading)
 
-                    ZStack {
-                        // A-B Loop Range Highlight
-                        if let a = loopStartA, vm.totalDuration > 1 {
-                            GeometryReader { sliderGeo in
-                                let startX = sliderGeo.size.width * min(max(a / vm.totalDuration, 0), 1)
-                                if let b = loopEndB, b > a {
-                                    let endX = sliderGeo.size.width * min(max(b / vm.totalDuration, 0), 1)
-                                    Capsule()
-                                        .fill(Color.cyan.opacity(0.75))
-                                        .frame(width: max(4, endX - startX), height: 6)
-                                        .position(x: (startX + endX) / 2, y: sliderGeo.size.height / 2)
-                                } else {
-                                    Circle()
-                                        .fill(Color.cyan)
-                                        .frame(width: 10, height: 10)
-                                        .position(x: startX, y: sliderGeo.size.height / 2)
-                                }
+                    InteractiveProgressBar(
+                        currentTime: vm.isDraggingSlider ? vm.sliderTime : vm.currentTime,
+                        totalDuration: max(1.0, vm.totalDuration),
+                        isDragging: vm.isDraggingSlider,
+                        accentColor: vm.mode == .original ? SFTheme.accent : Color.cyan,
+                        loopStartA: loopStartA,
+                        loopEndB: loopEndB,
+                        markers: currentScene.sceneMarkers ?? [],
+                        onScrubChanged: { newTime in
+                            if !vm.isDraggingSlider {
+                                vm.isDraggingSlider = true
+                                hideControlsTask?.cancel()
+                                triggerHaptic(.light)
                             }
-                            .allowsHitTesting(false)
+                            vm.sliderTime = newTime
+                        },
+                        onScrubEnded: { finalTime in
+                            vm.isDraggingSlider = false
+                            vm.sliderTime = finalTime
+                            vm.seek(to: finalTime, scene: currentScene, settings: settings)
+                            triggerHaptic(.light)
+                            scheduleAutoHide()
                         }
-
-                        Slider(
-                            value: Binding(
-                                get: { vm.isDraggingSlider ? vm.sliderTime : vm.currentTime },
-                                set: { newVal in
-                                    vm.sliderTime = newVal
-                                }
-                            ),
-                            in: 0...max(1.0, vm.totalDuration),
-                            onEditingChanged: { editing in
-                                if editing {
-                                    vm.isDraggingSlider = true
-                                    vm.sliderTime = vm.currentTime
-                                    hideControlsTask?.cancel()
-                                } else {
-                                    vm.isDraggingSlider = false
-                                    vm.seek(to: vm.sliderTime, scene: currentScene, settings: settings)
-                                    scheduleAutoHide()
-                                }
-                            }
-                        )
-                        .tint(vm.mode == .original ? .white : .cyan)
-
-                        // Scene Markers dots on timeline
-                        if let markers = currentScene.sceneMarkers, !markers.isEmpty, vm.totalDuration > 1 {
-                            GeometryReader { sliderGeo in
-                                ForEach(markers) { marker in
-                                    let ratio = min(max(marker.seconds / vm.totalDuration, 0), 1)
-                                    Circle()
-                                        .fill(Color.yellow)
-                                        .frame(width: 7, height: 7)
-                                        .position(x: sliderGeo.size.width * ratio, y: sliderGeo.size.height / 2)
-                                }
-                            }
-                            .allowsHitTesting(false)
-                        }
-                    }
+                    )
+                    .frame(height: 30)
 
                     Text(formatTime(vm.totalDuration))
                         .font(.caption.monospacedDigit())
@@ -1216,6 +1311,22 @@ struct PlayerView: View {
 
     // MARK: - Helpers
 
+    private func triggerHaptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
+        let gen = UIImpactFeedbackGenerator(style: style)
+        gen.impactOccurred()
+    }
+
+    private func seekIconName(forward: Bool) -> String {
+        let prefix = forward ? "goforward" : "gobackward"
+        switch Int(seekStepSeconds) {
+        case 5: return "\(prefix).5"
+        case 10: return "\(prefix).10"
+        case 15: return "\(prefix).15"
+        case 30: return "\(prefix).30"
+        default: return prefix
+        }
+    }
+
     private func handleQuickABTap() {
         if loopStartA == nil {
             loopStartA = vm.currentTime
@@ -1348,6 +1459,91 @@ struct PlayerView: View {
             sceneId: currentScene.id
         )
         dismiss()
+    }
+}
+
+// MARK: - Tactile Button Style & Tap-to-Seek Progress Bar
+
+private struct TactilePressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.88 : 1.0)
+            .opacity(configuration.isPressed ? 0.82 : 1.0)
+            .animation(.spring(response: 0.18, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+}
+
+private struct InteractiveProgressBar: View {
+    let currentTime: Double
+    let totalDuration: Double
+    let isDragging: Bool
+    let accentColor: Color
+    let loopStartA: Double?
+    let loopEndB: Double?
+    let markers: [StashSceneMarker]
+    let onScrubChanged: (Double) -> Void
+    let onScrubEnded: (Double) -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width)
+            let progress = min(max(currentTime / max(1, totalDuration), 0), 1)
+            let barHeight: CGFloat = isDragging ? 8 : 5
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.24))
+                    .frame(height: barHeight)
+
+                if let a = loopStartA, totalDuration > 1 {
+                    let startX = width * min(max(a / totalDuration, 0), 1)
+                    if let b = loopEndB, b > a {
+                        let endX = width * min(max(b / totalDuration, 0), 1)
+                        Capsule()
+                            .fill(Color.cyan.opacity(0.78))
+                            .frame(width: max(4, endX - startX), height: barHeight + 2)
+                            .offset(x: startX)
+                    } else {
+                        Circle()
+                            .fill(Color.cyan)
+                            .frame(width: 10, height: 10)
+                            .offset(x: max(0, startX - 5))
+                    }
+                }
+
+                Capsule()
+                    .fill(accentColor)
+                    .frame(width: max(barHeight, width * progress), height: barHeight)
+
+                ForEach(markers) { marker in
+                    let ratio = min(max(marker.seconds / max(1, totalDuration), 0), 1)
+                    Circle()
+                        .fill(SFTheme.gold)
+                        .frame(width: 7, height: 7)
+                        .offset(x: max(0, width * ratio - 3.5))
+                }
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: isDragging ? 18 : 13, height: isDragging ? 18 : 13)
+                    .shadow(color: .black.opacity(0.45), radius: 4, x: 0, y: 1)
+                    .offset(x: min(max(width * progress - (isDragging ? 9 : 6.5), 0), width - (isDragging ? 18 : 13)))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let ratio = min(max(value.location.x / width, 0), 1)
+                        onScrubChanged(Double(ratio) * totalDuration)
+                    }
+                    .onEnded { value in
+                        let ratio = min(max(value.location.x / width, 0), 1)
+                        onScrubEnded(Double(ratio) * totalDuration)
+                    }
+            )
+            .animation(.easeOut(duration: 0.12), value: isDragging)
+        }
     }
 }
 
@@ -1527,6 +1723,7 @@ private final class PlayerViewModel: ObservableObject {
     @Published var mode: PlaybackMode = .rife2x
     @Published var isPlaying: Bool = false
     @Published var isBuffering: Bool = false
+    @Published var hasStartedPlaying: Bool = false
     @Published var isStartingGateway: Bool = false
     @Published var statusMessage: String?
     @Published var errorMessage: String?
@@ -1555,6 +1752,7 @@ private final class PlayerViewModel: ObservableObject {
     private var trackingStashBaseURL: String?
     private var trackingStashAPIKey: String?
     private var hasCleanedUp: Bool = false
+    private var hasReachedEnd: Bool = false
 
     init() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
@@ -1589,6 +1787,9 @@ private final class PlayerViewModel: ObservableObject {
                     }
                     self.isPlaying = nowPlaying
                     self.isBuffering = (status == .waitingToPlayAtSpecifiedRate)
+                    if nowPlaying {
+                        self.hasStartedPlaying = true
+                    }
                 }
         }
     }
@@ -1600,6 +1801,8 @@ private final class PlayerViewModel: ObservableObject {
         preferredMode: PlaybackMode? = nil
     ) {
         hasCleanedUp = false
+        hasStartedPlaying = false
+        hasReachedEnd = false
         attachObservers()
         unreportedPlaySeconds = 0.0
         lastPlayTickAt = nil
@@ -1694,6 +1897,7 @@ private final class PlayerViewModel: ObservableObject {
     }
 
     func seek(to target: Double, scene: StashScene, settings: AppSettings) {
+        hasReachedEnd = false
         let clamped = max(0.0, min(target, max(0.0, totalDuration - 0.5)))
         currentTime = clamped
         if mode == .original {
@@ -1708,10 +1912,26 @@ private final class PlayerViewModel: ObservableObject {
         seek(to: currentTime + delta, scene: scene, settings: settings)
     }
 
-    func togglePlayPause(rate: Float = 1.0) {
+    func togglePlayPause(rate: Float = 1.0, scene: StashScene, settings: AppSettings) {
         if player.timeControlStatus == .playing {
             player.pause()
         } else {
+            // Replay from beginning when finished or at end of video
+            if hasReachedEnd || (totalDuration > 2 && currentTime >= totalDuration - 1.0) {
+                hasReachedEnd = false
+                if mode == .original {
+                    currentTime = 0
+                    player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                        self?.player.play()
+                        if abs(rate - 1.0) > 0.01 {
+                            self?.player.rate = rate
+                        }
+                    }
+                } else {
+                    startPlayback(mode: mode, at: 0, scene: scene, settings: settings)
+                }
+                return
+            }
             player.play()
             if mode == .original && abs(rate - 1.0) > 0.01 {
                 player.rate = rate
@@ -1833,6 +2053,7 @@ private final class PlayerViewModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
+                self?.hasReachedEnd = true
                 self?.didReachEndTick += 1
             }
         }
