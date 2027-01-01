@@ -31,6 +31,7 @@ struct PlaybackDetailView: View {
     var playlist: [StashScene] = []
     var autoPlayNext = false
     var localFileURL: URL?
+    var returnTitle: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -40,6 +41,7 @@ struct PlaybackDetailView: View {
                 launch: PlaybackLaunchRequest(scene: scene, startAt: initialStartTime,
                                               preferredMode: initialMode, playlist: playlist),
                 autoPlayNext: autoPlayNext, localFileURL: localFileURL,
+                returnTitle: returnTitle,
                 returnToSource: { dismiss() }
             )
         }
@@ -59,15 +61,17 @@ struct SceneDetailView: View {
     @State private var markerJump: PlaybackLaunchRequest?
     private let autoPlayNext: Bool
     private let localFileURL: URL?
+    private let returnTitle: String?
     private let returnToSource: (() -> Void)?
 
     init(scene: StashScene, launch: PlaybackLaunchRequest? = nil, autoPlayNext: Bool = false,
-         localFileURL: URL? = nil, returnToSource: (() -> Void)? = nil) {
+         localFileURL: URL? = nil, returnTitle: String? = nil, returnToSource: (() -> Void)? = nil) {
         _scene = State(initialValue: scene)
         _playback = State(initialValue: launch)
         _expanded = State(initialValue: launch != nil)
         self.autoPlayNext = autoPlayNext
         self.localFileURL = localFileURL
+        self.returnTitle = returnTitle
         self.returnToSource = returnToSource
     }
 
@@ -155,13 +159,16 @@ struct SceneDetailView: View {
         }
         .navigationTitle("视频详情")
         .navigationBarTitleDisplayMode(.inline)
+        // Fullscreen covers the detail view. Keep its navigation in place for collapse.
+        .toolbar(.visible, for: .navigationBar)
         .toolbar {
             if let returnToSource {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button(action: returnToSource) {
-                        Image(systemName: "chevron.down")
+                        Label(returnTitle ?? "返回", systemImage: "chevron.backward")
+                            .labelStyle(.titleAndIcon)
                     }
-                    .accessibilityLabel("返回来源")
+                    .accessibilityLabel(returnTitle ?? "返回来源")
                 }
             }
             ToolbarItem(placement: .navigationBarTrailing) {

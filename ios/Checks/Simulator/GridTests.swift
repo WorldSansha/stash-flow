@@ -83,6 +83,61 @@ final class GridTests: XCTestCase {
         XCTAssertEqual(last.frame.midY, originalY, accuracy: 2)
     }
 
+    func testReturnToHomeAfterCollapsingSpotlightPlayback() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires the regular-width sidebar")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--sidebar"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+
+        let home = app.navigationBars.buttons["自定义首页"]
+        let title = app.descendants(matching: .any).matching(identifier: "spotlight.details").firstMatch
+        let collapse = app.buttons["缩回视频详情"]
+        let directBack = app.navigationBars.buttons.matching(identifier: "返回首页")
+        let bar = app.navigationBars["视频详情"]
+        func collapseVideo(_ name: String) {
+            XCTAssertTrue(collapse.waitForExistence(timeout: 10) && collapse.isHittable, app.debugDescription)
+            collapse.tap()
+            let inlineClose = app.buttons["关闭内嵌播放器"]
+            XCTAssertTrue(inlineClose.waitForExistence(timeout: 6), app.debugDescription)
+            // Returning must still work after the player's own controls have disappeared.
+            let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: inlineClose)
+            XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 12), .completed, app.debugDescription)
+            XCTAssertTrue(bar.exists && bar.isHittable, app.debugDescription)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+
+        XCTAssertTrue(home.waitForExistence(timeout: 12) && home.isHittable, app.debugDescription)
+        let play = app.buttons.matching(identifier: "播放").firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 8) && play.isHittable, app.debugDescription)
+        play.tap()
+        collapseVideo("Home direct playback")
+        XCTAssertEqual(directBack.count, 1)
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(directBack.firstMatch.waitForExistence(timeout: 6) && directBack.firstMatch.isHittable)
+        XCTAssertEqual(directBack.count, 1)
+        directBack.firstMatch.tap()
+        XCTAssertTrue(home.waitForExistence(timeout: 6) && home.isHittable, app.debugDescription)
+
+        XCTAssertTrue(title.waitForExistence(timeout: 6) && title.isHittable, app.debugDescription)
+        title.tap()
+        let expand = app.buttons["全屏播放"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 6) && expand.isHittable, app.debugDescription)
+        expand.tap()
+        collapseVideo("Home pushed detail")
+        XCTAssertEqual(directBack.count, 0)
+        let systemBack = bar.buttons.element(boundBy: 0)
+        XCTAssertTrue(systemBack.isHittable, app.debugDescription)
+        systemBack.tap()
+        XCTAssertTrue(home.waitForExistence(timeout: 6) && home.isHittable, app.debugDescription)
+    }
+
     func testToolbarActionsBelongOnlyToVisiblePage() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires the regular-width sidebar")
         continueAfterFailure = false

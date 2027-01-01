@@ -28,6 +28,15 @@ class GridFixture(BaseHTTPRequestHandler):
         if self.path != "/graphql":
             return self.send_error(404)
         request = json.loads(body)
+        if "findScenes(" in request["query"] or "findScene(" in request["query"]:
+            scene = dict(id="clip", title="Return test", files=[dict(path="clip.mp4", duration=60)],
+                         paths=dict(stream="/preview.mp4"))
+            if "findScenes(" in request["query"]:
+                scenes = [scene] if request["variables"]["filter"]["page"] == 1 else []
+                data = {"findScenes": {"count": 1, "scenes": scenes}}
+            else:
+                data = {"findScene": scene}
+            return self.send_bytes(json.dumps({"data": data}).encode(), "application/json")
         if "findPerformers" not in request["query"]:
             return self.send_error(400)
         args = request["variables"]["filter"]

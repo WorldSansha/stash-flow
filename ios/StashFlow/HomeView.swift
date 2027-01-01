@@ -111,7 +111,8 @@ struct HomeView: View {
                 scene: req.scene,
                 initialStartTime: req.startAt,
                 initialMode: req.preferredMode,
-                playlist: req.playlist
+                playlist: req.playlist,
+                returnTitle: "返回首页"
             )
             .environmentObject(settings)
         }

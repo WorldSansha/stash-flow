@@ -565,6 +565,7 @@ private struct SpotlightCopy: View {
                 }
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("spotlight.details")
 
             VStack(spacing: 8) {
                 metaPillsRow
