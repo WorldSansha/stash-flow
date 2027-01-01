@@ -194,6 +194,9 @@ struct GlobalSearchView: View {
             }
         }
         .navigationTitle("全局搜索")
+        .onChange(of: settings.mediaRevision) { _ in
+            if hasSearched { Task { await performSearch() } }
+        }
         .searchable(text: $query, prompt: "搜索演员、工作室、标签、视频标题...")
         .onSubmit(of: .search) {
             Task { await performSearch() }

@@ -56,6 +56,11 @@ final class ImageCacheManager {
         }
     }
 
+    func invalidate(_ url: URL) {
+        memoryCache.removeObject(forKey: url as NSURL)
+        session.configuration.urlCache?.removeCachedResponse(for: URLRequest(url: url))
+    }
+
     func clearAll() {
         memoryCache.removeAllObjects()
         session.configuration.urlCache?.removeAllCachedResponses()
@@ -104,6 +109,7 @@ struct CachedAsyncImage<Placeholder: View>: View {
                 failed = false
                 return
             }
+            loadedImage = nil
             failed = false
             let img = await ImageCacheManager.shared.loadImage(from: url, apiKey: apiKey)
             if !Task.isCancelled {

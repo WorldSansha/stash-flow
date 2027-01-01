@@ -18,7 +18,11 @@ struct LibraryView: View {
     @State private var errorMessage: String?
 
     @State private var searchText: String = ""
-    @State private var sortField: SceneSortField = .createdAt
+    @State private var sortField = SceneSortField.createdAt.rawValue
+    @State private var requestID = UUID()
+    @State private var pageSort = SceneSortField.createdAt.rawValue
+    @State private var submittedQuery = ""
+    @State private var loadedRequest: LibraryRequest?
     @State private var sortDescending: Bool = true
     @State private var activeFilter: SceneQueryFilter
     @State private var savedFilters: [StashSavedFilter] = []
@@ -96,9 +100,9 @@ struct LibraryView: View {
                                     .foregroundColor(.secondary)
                                 Text("没有找到匹配的视频")
                                     .font(.headline)
-                                if !activeFilter.isEmpty {
+                                if !activeFilter.isEmpty || !submittedQuery.isEmpty {
                                     Button("清除筛选条件") {
-                                        activeFilter = initialFilter
+                                        resetFilters()
                                     }
                                     .buttonStyle(.bordered)
                                 }
@@ -136,21 +140,13 @@ struct LibraryView: View {
         .navigationTitle("\(title) (\(totalCount))")
         .searchable(text: $searchText, prompt: "搜索标题 / 文件名 / 标签")
         .onSubmit(of: .search) {
-            Task { await reload() }
+            submittedQuery = searchText
         }
         .onChange(of: searchText) { newValue in
-            if newValue.isEmpty {
-                Task { await reload() }
-            }
+            if newValue.isEmpty { submittedQuery = "" }
         }
-        .onChange(of: sortField) { _ in
-            Task { await reload() }
-        }
-        .onChange(of: sortDescending) { _ in
-            Task { await reload() }
-        }
-        .onChange(of: activeFilter) { _ in
-            Task { await reload() }
+        .task(id: currentRequest) {
+            if loadedRequest != currentRequest { await reload() }
         }
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
@@ -165,9 +161,9 @@ struct LibraryView: View {
                 Menu {
                     ForEach(SceneSortField.allCases) { field in
                         Button {
-                            sortField = field
+                            sortField = field.rawValue
                         } label: {
-                            if sortField == field {
+                            if sortField == field.rawValue {
                                 Label(field.label, systemImage: "checkmark")
                             } else {
                                 Text(field.label)
@@ -195,9 +191,6 @@ struct LibraryView: View {
             }
         }
         .task {
-            if scenes.isEmpty {
-                await reload()
-            }
             if isRootTab && savedFilters.isEmpty {
                 if let filters = try? await api.fetchSavedFilters(
                     baseURL: settings.normalizedStashURL,
@@ -218,17 +211,15 @@ struct LibraryView: View {
                 filter: $activeFilter,
                 initialFilter: initialFilter,
                 savedFilters: savedFilters,
+                onReset: resetFilters,
                 onApplySavedFilter: { saved in
-                    if let ff = saved.findFilter {
-                        if let q = ff.q { searchText = q }
-                        if let s = ff.sort, let parsed = SceneSortField(rawValue: s) {
-                            sortField = parsed
-                        }
-                        if let dir = ff.direction {
-                            sortDescending = (dir.uppercased() != "ASC")
-                        }
-                    }
-                    Task { await reload() }
+                    let ff = saved.findFilter
+                    searchText = ff?.q ?? ""
+                    submittedQuery = searchText
+                    sortField = ff?.sort ?? SceneSortField.createdAt.rawValue
+                    sortDescending = ff?.direction?.uppercased() != "ASC"
+                    activeFilter = initialFilter
+                    activeFilter.saved = saved
                 }
             )
         }
@@ -313,6 +304,11 @@ struct LibraryView: View {
     private var quickFilterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
+                if let saved = activeFilter.saved {
+                    FilterToggleChip(label: saved.name, systemImage: "bookmark.fill", isActive: true) {
+                        resetFilters()
+                    }
+                }
                 FilterToggleChip(
                     label: "未观看",
                     systemImage: "eye.slash",
@@ -367,7 +363,7 @@ struct LibraryView: View {
 
                 if !activeFilter.isEmpty {
                     Button {
-                        activeFilter = initialFilter
+                        resetFilters()
                     } label: {
                         Label("重置", systemImage: "xmark.circle.fill")
                             .font(.caption.weight(.medium))
@@ -385,31 +381,70 @@ struct LibraryView: View {
         }
     }
 
+    private struct LibraryRequest: Equatable {
+        let query: String
+        let sort: String
+        let descending: Bool
+        let filter: SceneQueryFilter
+        let revision: Int
+    }
+
+    private var currentRequest: LibraryRequest {
+        LibraryRequest(query: submittedQuery, sort: sortField, descending: sortDescending,
+                       filter: activeFilter, revision: settings.mediaRevision)
+    }
+
+    private func resetFilters() {
+        searchText = ""
+        submittedQuery = ""
+        if activeFilter.saved != nil {
+            sortField = SceneSortField.createdAt.rawValue
+            sortDescending = true
+        }
+        activeFilter = initialFilter
+    }
+
     private func reload() async {
+        let request = currentRequest
+        let ticket = UUID()
+        requestID = ticket
+        pageSort = sortField == "random" ? "random_\(Int.random(in: 1...99_999_999))" : sortField
         isLoading = true
+        isLoadingMore = false
         errorMessage = nil
-        currentPage = 1
         do {
             let result = try await api.fetchScenes(
                 baseURL: settings.normalizedStashURL,
                 apiKey: settings.stashAPIKey,
                 page: 1,
                 perPage: perPage,
-                query: searchText,
-                sort: sortField,
+                query: submittedQuery,
+                sortOverride: pageSort,
                 descending: sortDescending,
                 sceneFilter: activeFilter
             )
+            guard ticket == requestID else { return }
+            loadedRequest = request
+            currentPage = 1
             scenes = result.scenes
             totalCount = result.count
         } catch {
+            guard ticket == requestID else { return }
+            if Task.isCancelled {
+                isLoading = false
+                return
+            }
+            loadedRequest = nil
+            scenes = []
+            totalCount = 0
             errorMessage = error.localizedDescription
         }
         isLoading = false
     }
 
     private func loadMoreIfNeeded() async {
-        guard !isLoading, !isLoadingMore, scenes.count < totalCount else { return }
+        guard loadedRequest == currentRequest, !isLoading, !isLoadingMore, scenes.count < totalCount else { return }
+        let ticket = requestID
         isLoadingMore = true
         let nextPage = currentPage + 1
         do {
@@ -418,11 +453,12 @@ struct LibraryView: View {
                 apiKey: settings.stashAPIKey,
                 page: nextPage,
                 perPage: perPage,
-                query: searchText,
-                sort: sortField,
+                query: submittedQuery,
+                sortOverride: pageSort,
                 descending: sortDescending,
                 sceneFilter: activeFilter
             )
+            guard ticket == requestID else { return }
             let existingIDs = Set(scenes.map(\.id))
             let newItems = result.scenes.filter { !existingIDs.contains($0.id) }
             scenes.append(contentsOf: newItems)
@@ -431,7 +467,7 @@ struct LibraryView: View {
         } catch {
             // Ignore transient pagination errors; user can pull-to-refresh
         }
-        isLoadingMore = false
+        if ticket == requestID { isLoadingMore = false }
     }
 }
 
@@ -443,6 +479,7 @@ private struct AdvancedFilterSheet: View {
     @Binding var filter: SceneQueryFilter
     let initialFilter: SceneQueryFilter
     let savedFilters: [StashSavedFilter]
+    let onReset: () -> Void
     let onApplySavedFilter: (StashSavedFilter) -> Void
 
     var body: some View {
@@ -507,7 +544,7 @@ private struct AdvancedFilterSheet: View {
 
                 Section {
                     Button(role: .destructive) {
-                        filter = initialFilter
+                        onReset()
                     } label: {
                         Text("重置所有筛选条件")
                     }
@@ -527,6 +564,7 @@ private struct AdvancedFilterSheet: View {
 // MARK: - Long-Press Card Muted Preview Popup
 
 private struct CardPreviewPopup: View {
+    @EnvironmentObject private var settings: AppSettings
     let scene: StashScene
     let previewURL: URL?
     let screenshotURL: URL?
@@ -538,7 +576,7 @@ private struct CardPreviewPopup: View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
                 Rectangle().fill(Color(white: 0.1))
-                CachedAsyncImage(url: screenshotURL, apiKey: apiKey, contentMode: .fill) {
+                BoundedAsyncImage(url: screenshotURL, apiKey: apiKey, aspectRatio: 16 / 9) {
                     Image(systemName: "film")
                         .font(.title)
                         .foregroundColor(.secondary)
@@ -574,7 +612,7 @@ private struct CardPreviewPopup: View {
         .background(Color(white: 0.12))
         .onAppear {
             if let previewURL {
-                let p = AVPlayer(url: previewURL)
+                let p = AVPlayer(playerItem: settings.mediaItem(for: previewURL))
                 p.isMuted = true
                 p.play()
                 player = p

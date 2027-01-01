@@ -117,7 +117,7 @@ private struct StatsPayload: Decodable {
 final class StashAPI {
     private let session: URLSession
 
-    private static let sceneFields = """
+    static let sceneFields = """
       id
       title
       date
@@ -185,7 +185,7 @@ final class StashAPI {
         self.session = URLSession(configuration: config)
     }
 
-    private func execute<T: Decodable>(
+    func execute<T: Decodable>(
         baseURL: String,
         apiKey: String,
         query: String,
@@ -238,6 +238,7 @@ final class StashAPI {
         perPage: Int = 36,
         query: String = "",
         sort: SceneSortField = .createdAt,
+        sortOverride: String? = nil,
         descending: Bool = true,
         sceneFilter: SceneQueryFilter = SceneQueryFilter()
     ) async throws -> FindScenesResult {
@@ -299,13 +300,13 @@ final class StashAPI {
         }
         if sceneFilter.resolution != .any {
             sf["resolution"] = [
-                "value": sceneFilter.resolution.rawValue,
+                "value": sceneFilter.resolution.precedingTier,
                 "modifier": "GREATER_THAN"
             ]
         }
         if let minMin = sceneFilter.minDurationMinutes, minMin > 0 {
             sf["duration"] = [
-                "value": minMin * 60,
+                "value": minMin * 60 - 1,
                 "modifier": "GREATER_THAN"
             ]
         }
@@ -315,10 +316,18 @@ final class StashAPI {
                 "q": query,
                 "page": page,
                 "per_page": perPage,
-                "sort": sort.rawValue,
+                "sort": sortOverride ?? sort.rawValue,
                 "direction": descending ? "DESC" : "ASC"
             ]
         ]
+        if let saved = sceneFilter.saved, let criteria = saved.objectFilter, !criteria.isEmpty {
+            let savedInput = try saved.sceneInput()
+            if sf.isEmpty {
+                sf = savedInput
+            } else {
+                sf["AND"] = savedInput
+            }
+        }
         if !sf.isEmpty {
             variables["scene_filter"] = sf
         }
@@ -359,7 +368,8 @@ final class StashAPI {
         rating100: Int? = nil,
         clearRating: Bool = false,
         organized: Bool? = nil,
-        tagIds: [String]? = nil
+        tagIds: [String]? = nil,
+        metadata: SceneMetadata? = nil
     ) async throws -> StashScene {
         let gql = """
         mutation SceneUpdate($input: SceneUpdateInput!) {
@@ -379,6 +389,13 @@ final class StashAPI {
         }
         if let tagIds {
             input["tag_ids"] = tagIds
+        }
+        if let metadata {
+            input["title"] = metadata.title
+            input["details"] = metadata.details
+            input["date"] = metadata.date.isEmpty ? NSNull() : metadata.date as Any
+            input["studio_id"] = metadata.studioID as Any? ?? NSNull()
+            input["performer_ids"] = metadata.performerIDs
         }
 
         let payload: SceneUpdatePayload = try await execute(
@@ -453,6 +470,50 @@ final class StashAPI {
             variables: vars
         )
         return payload.sceneSaveActivity
+    }
+
+    func removeSceneRecord(baseURL: String, apiKey: String, id: String, marker: Bool) async throws {
+        struct Result: Decodable { let ok: Bool }
+        let gql = marker
+            ? "mutation DeleteMarker($id: ID!) { ok: sceneMarkerDestroy(id: $id) }"
+            : "mutation DeleteScene($input: SceneDestroyInput!) { ok: sceneDestroy(input: $input) }"
+        let input: [String: Any] = [
+            "id": id, "delete_file": false, "delete_generated": false, "destroy_file_entry": false
+        ]
+        let variables: [String: Any] = marker ? ["id": id] : ["input": input]
+        let result: Result = try await execute(baseURL: baseURL, apiKey: apiKey, query: gql, variables: variables)
+        guard result.ok else { throw StashAPIError.graphQLError("服务器未确认删除") }
+    }
+
+    func generateCover(baseURL: String, apiKey: String, sceneID: String, at seconds: Double) async throws {
+        struct Created: Decodable { let sceneGenerateScreenshot: String }
+        struct Status: Decodable {
+            struct Job: Decodable {
+                let status: String
+                let error: String?
+            }
+            let findJob: Job?
+        }
+        let response: Created = try await execute(
+            baseURL: baseURL, apiKey: apiKey,
+            query: "mutation Cover($id: ID!, $at: Float) { sceneGenerateScreenshot(id: $id, at: $at) }",
+            variables: ["id": sceneID, "at": seconds]
+        )
+        for _ in 0..<30 {
+            try await Task.sleep(nanoseconds: 500_000_000)
+            let result: Status = try await execute(
+                baseURL: baseURL, apiKey: apiKey,
+                query: "query CheckScreenshot($id: ID!) { findJob(input: {id: $id}) { status error } }",
+                variables: ["id": response.sceneGenerateScreenshot]
+            )
+            switch result.findJob?.status {
+            case "FINISHED": return
+            case "FAILED", "CANCELLED":
+                throw StashAPIError.graphQLError(result.findJob?.error ?? "封面生成失败")
+            default: continue
+            }
+        }
+        throw StashAPIError.graphQLError("已提交封面任务，暂未收到完成状态。请稍后刷新。")
     }
 
     // MARK: - Performers
@@ -610,6 +671,8 @@ final class StashAPI {
             tags {
               id
               name
+              description
+              aliases
               image_path
               favorite
               scene_count
@@ -643,6 +706,7 @@ final class StashAPI {
           findSavedFilters(mode: SCENES) {
             id
             name
+            object_filter
             find_filter {
               q
               sort

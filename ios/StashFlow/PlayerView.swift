@@ -48,7 +48,8 @@ struct PlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var settings: AppSettings
 
-    @StateObject private var vm = PlayerViewModel()
+    @StateObject private var vm: PlayerViewModel
+    private let continuingPlayback: Bool
     @StateObject private var spriteManager = SpritePreviewManager()
     @StateObject private var subtitleManager = SubtitleManager()
 
@@ -104,13 +105,18 @@ struct PlayerView: View {
         scene: StashScene,
         initialStartTime: Double = 0,
         initialMode: PlaybackMode? = nil,
-        playlist: [StashScene] = []
+        playlist: [StashScene] = [],
+        autoPlayNext: Bool = false,
+        continuing player: PlayerViewModel? = nil
     ) {
+        _vm = StateObject(wrappedValue: player ?? PlayerViewModel())
+        continuingPlayback = player != nil
         self.initialScene = scene
         self.initialStartTime = initialStartTime
         self.initialMode = initialMode
         self.playlist = playlist
         _currentScene = State(initialValue: scene)
+        _autoPlayNext = State(initialValue: autoPlayNext)
     }
 
     private var currentIndexInPlaylist: Int? {
@@ -140,7 +146,7 @@ struct PlayerView: View {
                 VideoSurfaceView(
                     player: vm.player,
                     videoGravity: aspectMode.gravity,
-                    allowsPiP: vm.mode == .original
+                    allowsPiP: vm.mode == .original && !UserDefaults.standard.bool(forKey: "privacyLockEnabled")
                 )
                 .scaleEffect(x: (isMirrored ? -1 : 1) * zoomScale, y: zoomScale)
                 .offset(panOffset)
@@ -396,7 +402,11 @@ struct PlayerView: View {
             }
         }
         .task {
-            startScene(currentScene, startAt: initialStartTime, preferredMode: initialMode)
+            if continuingPlayback {
+                configureOverlays(for: currentScene)
+            } else {
+                startScene(currentScene, startAt: initialStartTime, preferredMode: initialMode)
+            }
             scheduleAutoHide()
         }
         .onDisappear {
@@ -1366,18 +1376,22 @@ struct PlayerView: View {
         playbackRate = 1.0
         loopStartA = nil
         loopEndB = nil
-        spriteManager.load(
-            vttURL: settings.resolveStashMediaURL(scene.paths.vtt),
-            spriteURL: settings.resolveStashMediaURL(scene.paths.sprite),
-            apiKey: settings.stashAPIKey
-        )
-        subtitleManager.configure(for: scene, settings: settings)
+        configureOverlays(for: scene)
         vm.startInitial(
             scene: scene,
             settings: settings,
             startAt: startAt,
             preferredMode: preferredMode
         )
+    }
+
+    private func configureOverlays(for scene: StashScene) {
+        spriteManager.load(
+            vttURL: settings.resolveStashMediaURL(scene.paths.vtt),
+            spriteURL: settings.resolveStashMediaURL(scene.paths.sprite),
+            apiKey: settings.stashAPIKey
+        )
+        subtitleManager.configure(for: scene, settings: settings)
     }
 
     private func switchToPlaylistOffset(_ offset: Int) {
@@ -1687,7 +1701,7 @@ private struct AddMarkerSheet: View {
 
 // MARK: - AVPlayer Surface
 
-private struct VideoSurfaceView: UIViewControllerRepresentable {
+struct VideoSurfaceView: UIViewControllerRepresentable {
     let player: AVPlayer
     let videoGravity: AVLayerVideoGravity
     let allowsPiP: Bool
@@ -1717,7 +1731,7 @@ private struct VideoSurfaceView: UIViewControllerRepresentable {
 // MARK: - PlayerViewModel
 
 @MainActor
-private final class PlayerViewModel: ObservableObject {
+final class PlayerViewModel: ObservableObject {
     let player = AVPlayer()
 
     @Published var mode: PlaybackMode = .rife2x
@@ -1965,12 +1979,13 @@ private final class PlayerViewModel: ObservableObject {
                     return
                 }
                 streamStartOffset = 0.0
-                let item = AVPlayerItem(url: url)
+                let item = settings.mediaItem(for: url)
                 observeItem(item)
                 player.replaceCurrentItem(with: item)
                 if startSec > 0.5 {
                     await player.seek(to: CMTime(seconds: startSec, preferredTimescale: 600))
                 }
+                guard !Task.isCancelled else { return }
                 player.play()
             }
             return

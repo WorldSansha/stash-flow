@@ -35,35 +35,8 @@ struct SettingsView: View {
 
     private var settingsForm: some View {
         Form {
-            Section("Stash 服务器 (电脑 :9999)") {
-                TextField("例如 http://192.168.1.50:9999", text: $settings.stashURL)
-                    .keyboardType(.URL)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-
-                SecureField("API Key（无鉴权可留空）", text: $settings.stashAPIKey)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-
-                if let stashCheckResult {
-                    Text(stashCheckResult)
-                        .font(.caption)
-                        .foregroundColor(stashCheckResult.hasPrefix("✓") ? .green : .orange)
-                }
-            }
-
-            Section("RIFE 补帧网关 (电脑 :9905)") {
-                TextField("例如 http://192.168.1.50:9905", text: $settings.gatewayURL)
-                    .keyboardType(.URL)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-
-                if let gatewayCheckResult {
-                    Text(gatewayCheckResult)
-                        .font(.caption)
-                        .foregroundColor(gatewayCheckResult.hasPrefix("✓") ? .green : .orange)
-                }
-            }
+            ServersSection()
+            PrivacyLockSection()
 
             Section("外观与布局") {
                 Picker("主题强调色", selection: $settings.accentPresetRaw) {
@@ -86,6 +59,7 @@ struct SettingsView: View {
             }
 
             Section("浏览与播放偏好") {
+                Toggle("首页推荐自动静音预览", isOn: $settings.spotlightPreviewEnabled)
                 Toggle("点击视频卡片先进入详情页", isOn: $settings.tapCardOpensDetail)
 
                 Picker("默认播放模式", selection: $settings.defaultPlaybackModeRaw) {
@@ -128,6 +102,17 @@ struct SettingsView: View {
                 }
                 .disabled(isTesting)
 
+                if let stashCheckResult {
+                    Text(stashCheckResult)
+                        .font(.caption)
+                        .foregroundColor(stashCheckResult.hasPrefix("✓") ? SFTheme.success : .orange)
+                }
+                if let gatewayCheckResult {
+                    Text(gatewayCheckResult)
+                        .font(.caption)
+                        .foregroundColor(gatewayCheckResult.hasPrefix("✓") ? SFTheme.success : .orange)
+                }
+
                 Button(role: .destructive) {
                     ImageCacheManager.shared.clearAll()
                     cacheClearedNotice = true
@@ -148,11 +133,13 @@ struct SettingsView: View {
                 HStack {
                     Text("版本")
                     Spacer()
-                    Text("1.6.1 (iPadOS 16+)")
+                    Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
                         .foregroundColor(.secondary)
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(SFTheme.canvas)
         .navigationTitle("设置")
     }
 
@@ -176,6 +163,7 @@ struct SettingsView: View {
         }()
 
         async let gwTask: String = {
+            guard !settings.normalizedGatewayURL.isEmpty else { return "未配置补帧网关" }
             do {
                 let h = try await gatewayClient.fetchHealth(baseURL: settings.normalizedGatewayURL)
                 let ver = h.rifeVersion.map { String(format: "v%.2f", $0) } ?? ""

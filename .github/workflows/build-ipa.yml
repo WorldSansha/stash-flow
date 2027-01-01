@@ -19,6 +19,13 @@ jobs:
         working-directory: ios
         run: xcodegen generate
 
+      - name: Check Stash Web saved filters
+        working-directory: ios
+        run: |
+          swiftc -swift-version 5 StashFlow/Models.swift StashFlow/StashAPI.swift \
+            StashFlow/SavedSceneFilters.swift Checks/main.swift -o "$RUNNER_TEMP/filter-checks"
+          "$RUNNER_TEMP/filter-checks"
+
       - name: Build unsigned Archive
         working-directory: ios
         run: |
@@ -40,6 +47,21 @@ jobs:
         run: |
           mkdir -p build/Payload
           cp -r build/StashFlow.xcarchive/Products/Applications/StashFlow.app build/Payload/
+          python3 - <<'PY'
+          from pathlib import Path
+          import plistlib, re
+          config = Path("project.yml").read_text()
+          info = plistlib.loads(Path("build/Payload/StashFlow.app/Info.plist").read_bytes())
+          for key, field in [("MARKETING_VERSION", "CFBundleShortVersionString"),
+                             ("CURRENT_PROJECT_VERSION", "CFBundleVersion")]:
+              expected = re.search(rf'{key}:\s*"([^"]+)"', config).group(1)
+              assert info[field] == expected, (field, info[field], expected)
+          assert info["MinimumOSVersion"] == "16.0"
+          assert info["NSAppTransportSecurity"]["NSAllowsLocalNetworking"]
+          assert info["NSFaceIDUsageDescription"]
+          assert len(info["UISupportedInterfaceOrientations~ipad"]) == 4
+          print("Verified", info["CFBundleIdentifier"], info["CFBundleShortVersionString"], info["CFBundleVersion"])
+          PY
           cd build
           zip -r -y StashFlow.ipa Payload
 

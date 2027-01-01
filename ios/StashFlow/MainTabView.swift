@@ -4,6 +4,11 @@ enum SidebarDestination: String, Hashable, Identifiable {
     case home
     case search
     case scenes
+    case galleries
+    case images
+    case groups
+    case markers
+    case downloads
     case reels
     case performers
     case studios
@@ -23,6 +28,19 @@ struct MainTabView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var selection: SidebarDestination? = .home
     @State private var compactTab: Int = 0
+    @State private var libraryPath: [SidebarDestination] = []
+
+    private let mediaLinks: [(destination: SidebarDestination, label: String, icon: String)] = [
+        (.scenes, "全部视频", "film.stack"),
+        (.groups, "合集", "rectangle.stack"),
+        (.galleries, "图库", "photo.on.rectangle.angled"),
+        (.images, "图片", "photo"),
+        (.markers, "高光标记", "bookmark"),
+        (.performers, "演员", "person.2"),
+        (.studios, "工作室", "building.2"),
+        (.tags, "标签", "tag"),
+        (.downloads, "离线下载", "arrow.down.circle")
+    ]
 
     var body: some View {
         if sizeClass == .regular {
@@ -50,17 +68,10 @@ struct MainTabView: View {
                 }
 
                 Section("媒体库") {
-                    NavigationLink(value: SidebarDestination.scenes) {
-                        Label("全部视频", systemImage: "film.stack")
-                    }
-                    NavigationLink(value: SidebarDestination.performers) {
-                        Label("演员", systemImage: "person.2")
-                    }
-                    NavigationLink(value: SidebarDestination.studios) {
-                        Label("工作室", systemImage: "building.2")
-                    }
-                    NavigationLink(value: SidebarDestination.tags) {
-                        Label("标签", systemImage: "tag")
+                    ForEach(mediaLinks, id: \.destination) { link in
+                        NavigationLink(value: link.destination) {
+                            Label(link.label, systemImage: link.icon)
+                        }
                     }
                 }
 
@@ -109,6 +120,16 @@ struct MainTabView: View {
             GlobalSearchView()
         case .scenes:
             LibraryView(title: "全部视频", isRootTab: true)
+        case .galleries:
+            GalleriesView()
+        case .images:
+            ImagesView()
+        case .groups:
+            GroupsView()
+        case .markers:
+            MarkersView()
+        case .downloads:
+            DownloadsView()
         case .reels:
             ReelsView()
                 .navigationBarTitleDisplayMode(.inline)
@@ -165,11 +186,27 @@ struct MainTabView: View {
             }
             .tag(0)
 
-            NavigationStack {
+            NavigationStack(path: $libraryPath) {
                 LibraryView(title: "视频", isRootTab: true)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Menu {
+                                ForEach(mediaLinks.dropFirst(), id: \.destination) { link in
+                                    Button { libraryPath.append(link.destination) } label: {
+                                        Label(link.label, systemImage: link.icon)
+                                    }
+                                }
+                            } label: {
+                                Label("媒体库", systemImage: "square.grid.2x2")
+                            }
+                        }
+                    }
+                    .navigationDestination(for: SidebarDestination.self) { destination in
+                        detailContent(for: destination)
+                    }
             }
             .tabItem {
-                Label("视频", systemImage: "film.stack")
+                Label("媒体库", systemImage: "film.stack")
             }
             .tag(1)
 

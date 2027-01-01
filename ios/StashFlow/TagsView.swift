@@ -56,19 +56,16 @@ struct TagsView: View {
                     LazyVGrid(columns: columns, spacing: 12) {
                         ForEach(tags) { tag in
                             NavigationLink {
-                                LibraryView(
-                                    title: "#\(tag.name)",
-                                    initialFilter: SceneQueryFilter(
-                                        tagId: tag.id,
-                                        tagName: tag.name
-                                    ),
-                                    isRootTab: false
-                                )
+                                TagDetailView(tag: tag) { updated in
+                                    if let index = tags.firstIndex(where: { $0.id == updated.id }) {
+                                        tags[index] = updated
+                                    }
+                                }
                             } label: {
                                 HStack(spacing: 10) {
-                                    Image(systemName: "tag.fill")
+                                    Image(systemName: tag.favorite ? "heart.fill" : "tag.fill")
                                         .font(.caption)
-                                        .foregroundColor(.cyan)
+                                        .foregroundColor(tag.favorite ? .pink : SFTheme.skyBlue)
                                     Text(tag.name)
                                         .font(.subheadline.weight(.medium))
                                         .foregroundColor(.primary)
@@ -214,5 +211,56 @@ struct TagsView: View {
             // ignore transient pagination error
         }
         isLoadingMore = false
+    }
+}
+
+struct TagDetailView: View {
+    @State var tag: StashTag
+    var onUpdate: ((StashTag) -> Void)? = nil
+    @State private var editing = false
+
+    var body: some View {
+        LibraryView(
+            title: "#\(tag.name)",
+            initialFilter: SceneQueryFilter(tagId: tag.id, tagName: tag.name),
+            isRootTab: false,
+            header: AnyView(header)
+        )
+        .sheet(isPresented: $editing) {
+            TagEditor(tag: tag) { updated in
+                tag = updated
+                onUpdate?(updated)
+            }
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: tag.favorite ? "heart.fill" : "tag.fill")
+                    .foregroundColor(tag.favorite ? .pink : SFTheme.skyBlue)
+                Text(tag.name).font(.headline)
+                Spacer()
+                Button { editing = true } label: {
+                    Label("编辑", systemImage: "pencil")
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 14).padding(.vertical, 7)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                .fixedSize()
+                .buttonStyle(.plain)
+            }
+            if let aliases = tag.aliases, !aliases.isEmpty {
+                Text(aliases.joined(separator: " · "))
+                    .font(.caption).foregroundColor(SFTheme.lavender)
+            }
+            if let details = tag.description, !details.isEmpty {
+                Text(details).font(.footnote).foregroundColor(SFTheme.inkSoft)
+            }
+        }
+        .padding(16)
+        .background(SFTheme.surface, in: RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal, 18)
+        .padding(.top, 8)
     }
 }

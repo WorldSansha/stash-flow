@@ -1,385 +1,445 @@
 import AVFoundation
 import AVKit
+import Combine
 import SwiftUI
 import UIKit
 
+private enum ReelMode: String, CaseIterable {
+    case scenes = "随机视频"
+    case markers = "高光标记"
+}
+
 struct ReelsView: View {
+    @State private var mode: ReelMode = .scenes
+    @State private var isMuted = false
+    @State private var batch = UUID()
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            SFTheme.canvasDeep.ignoresSafeArea()
+            ReelFeed(mode: mode, isMuted: $isMuted)
+                .id(mode)
+                .id(batch)
+            HStack {
+                Picker("探索类型", selection: $mode) {
+                    ForEach(ReelMode.allCases, id: \.self) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 232)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 9))
+
+                Spacer(minLength: 8)
+
+                Button {
+                    batch = UUID()
+                } label: {
+                    Label("换一批", systemImage: "shuffle")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(SFTheme.ink)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                .fixedSize()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+        }
+    }
+}
+
+private struct ReelEntry: Identifiable {
+    var scene: StashScene
+    let highlight: SceneHighlight?
+    var id: String { highlight?.id ?? scene.id }
+}
+
+private struct ReelFeed: View {
+    let mode: ReelMode
+    @Binding var isMuted: Bool
     @EnvironmentObject private var settings: AppSettings
+    @Environment(\.scenePhase) private var phase
 
-    @State private var scenes: [StashScene] = []
-    @State private var currentIndex: Int = 0
-    @State private var isLoading: Bool = false
+    @State private var entries: [ReelEntry] = []
+    @State private var index = 0
+    @State private var total = 0
+    @State private var isLoading = false
     @State private var errorMessage: String?
-    @State private var isMuted: Bool = false
-    @State private var isPlaying: Bool = true
+    @State private var paused = false
     @State private var dragOffsetY: CGFloat = 0
-
-    @State private var player = AVPlayer()
-    @State private var loopObserver: NSObjectProtocol?
     @State private var launchRequest: PlaybackLaunchRequest?
 
     private let api = StashAPI()
 
-    private var currentScene: StashScene? {
-        guard currentIndex >= 0 && currentIndex < scenes.count else { return nil }
-        return scenes[currentIndex]
-    }
-
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
-
-            if isLoading && scenes.isEmpty {
-                ProgressView("正在随机抽取探索视频流...")
-                    .tint(.cyan)
-                    .foregroundColor(.white)
-            } else if let errorMessage, scenes.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "sparkles.tv")
-                        .font(.system(size: 44))
-                        .foregroundColor(.orange)
-                    Text(errorMessage)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 28)
-                    Button("重试") {
-                        Task { await loadBatch(reset: true) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-            } else if let scene = currentScene {
-                ZStack {
-                    ReelsVideoSurface(player: player)
+            if entries.indices.contains(index) {
+                let entry = entries[index]
+                if phase == .active, launchRequest == nil {
+                    ReelPlayback(entry: entry, isMuted: isMuted, paused: $paused)
+                        .id(entry.id)
                         .ignoresSafeArea()
                         .offset(y: dragOffsetY)
+                }
+                VStack {
+                    LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 96)
+                    Spacer()
+                    LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 240)
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
 
-                    // Gradient scrim for readability
-                    VStack {
-                        LinearGradient(colors: [.black.opacity(0.65), .clear], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 110)
-                        Spacer()
-                        LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 240)
-                    }
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-
-                    // Tap to play/pause + vertical swipe to next/prev
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            if isPlaying {
-                                player.pause()
-                                isPlaying = false
-                            } else {
-                                player.play()
-                                isPlaying = true
-                            }
-                        }
-                        .gesture(
-                            DragGesture(minimumDistance: 30)
-                                .onChanged { value in
-                                    dragOffsetY = value.translation.height * 0.35
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { paused.toggle() }
+                    .gesture(
+                        DragGesture(minimumDistance: 30)
+                            .onChanged { dragOffsetY = $0.translation.height * 0.35 }
+                            .onEnded { value in
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                    dragOffsetY = 0
                                 }
-                                .onEnded { value in
-                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                                        dragOffsetY = 0
-                                    }
-                                    if value.translation.height < -70 {
-                                        goNext()
-                                    } else if value.translation.height > 70 {
-                                        goPrevious()
-                                    }
-                                }
-                        )
-
-                    if !isPlaying {
-                        Image(systemName: "play.circle.fill")
-                            .font(.system(size: 68))
-                            .foregroundColor(.white.opacity(0.85))
-                            .allowsHitTesting(false)
-                    }
-
-                    // Overlay UI
-                    VStack {
-                        // Top bar
-                        HStack {
-                            HStack(spacing: 6) {
-                                Image(systemName: "sparkles")
-                                    .foregroundColor(.cyan)
-                                Text("随机探索 (\(currentIndex + 1)/\(scenes.count))")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundColor(.white)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(.black.opacity(0.55))
-                            .clipShape(Capsule())
-
-                            Spacer()
-
-                            Button {
-                                Task { await loadBatch(reset: true) }
-                            } label: {
-                                Label("换一批", systemImage: "shuffle")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(.black.opacity(0.55))
-                                    .clipShape(Capsule())
-                            }
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 14)
-
-                        Spacer()
-
-                        // Bottom info + right action rail
-                        HStack(alignment: .bottom, spacing: 16) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(scene.displayTitle)
-                                    .font(.title3.bold())
-                                    .foregroundColor(.white)
-                                    .lineLimit(2)
-
-                                HStack(spacing: 10) {
-                                    if let spec = scene.specBadge {
-                                        Text(spec)
-                                            .font(.caption2.weight(.semibold))
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(.white.opacity(0.18))
-                                            .clipShape(Capsule())
-                                    }
-                                    if scene.durationSeconds > 0 {
-                                        Text(scene.formattedDuration)
-                                            .font(.caption2.monospacedDigit())
-                                            .foregroundColor(.white.opacity(0.85))
-                                    }
-                                    if let studio = scene.studio?.name, !studio.isEmpty {
-                                        Text(studio)
-                                            .font(.caption)
-                                            .foregroundColor(.cyan)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                .foregroundColor(.white)
-
-                                if let tags = scene.tags, !tags.isEmpty {
-                                    ScrollView(.horizontal, showsIndicators: false) {
-                                        HStack(spacing: 6) {
-                                            ForEach(tags.prefix(6)) { tag in
-                                                Text("#\(tag.name)")
-                                                    .font(.caption2)
-                                                    .foregroundColor(.white.opacity(0.9))
-                                                    .padding(.horizontal, 8)
-                                                    .padding(.vertical, 4)
-                                                    .background(.black.opacity(0.45))
-                                                    .clipShape(Capsule())
-                                            }
-                                        }
-                                    }
-                                }
-
-                                HStack(spacing: 10) {
-                                    Button {
-                                        player.pause()
-                                        isPlaying = false
-                                        launchRequest = PlaybackLaunchRequest(
-                                            scene: scene,
-                                            startAt: 0,
-                                            preferredMode: nil,
-                                            playlist: scenes
-                                        )
-                                    } label: {
-                                        Label("播放完整版", systemImage: "play.fill")
-                                            .font(.subheadline.weight(.semibold))
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(settings.accentColor)
-                                    .foregroundColor(.black)
-                                }
-                                .padding(.top, 2)
-                            }
-
-                            Spacer(minLength: 8)
-
-                            // Right vertical action rail
-                            VStack(spacing: 18) {
-                                Button {
-                                    goPrevious()
-                                } label: {
-                                    Image(systemName: "chevron.up")
-                                        .font(.headline)
-                                        .foregroundColor(currentIndex > 0 ? .white : .white.opacity(0.3))
-                                        .frame(width: 44, height: 44)
-                                        .background(.black.opacity(0.55))
-                                        .clipShape(Circle())
-                                }
-                                .disabled(currentIndex <= 0)
-
-                                Button {
+                                if value.translation.height < -70 {
                                     goNext()
-                                } label: {
-                                    Image(systemName: "chevron.down")
-                                        .font(.headline)
-                                        .foregroundColor(.white)
-                                        .frame(width: 44, height: 44)
-                                        .background(.black.opacity(0.55))
-                                        .clipShape(Circle())
-                                }
-
-                                Button {
-                                    isMuted.toggle()
-                                    player.isMuted = isMuted
-                                } label: {
-                                    Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                        .font(.headline)
-                                        .foregroundColor(.white)
-                                        .frame(width: 44, height: 44)
-                                        .background(.black.opacity(0.55))
-                                        .clipShape(Circle())
-                                }
-
-                                Button {
-                                    Task { await incrementCurrentO() }
-                                } label: {
-                                    VStack(spacing: 2) {
-                                        Image(systemName: "flame.fill")
-                                            .font(.title3)
-                                            .foregroundColor(.orange)
-                                        Text("\(scene.oCounter ?? 0)")
-                                            .font(.caption2.monospacedDigit().bold())
-                                            .foregroundColor(.white)
-                                    }
-                                    .frame(width: 48, height: 48)
-                                    .background(.black.opacity(0.55))
-                                    .clipShape(Circle())
+                                } else if value.translation.height > 70 {
+                                    goPrevious()
                                 }
                             }
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 22)
+                    )
+
+                if paused {
+                    Image(systemName: "play.circle.fill")
+                        .font(.system(size: 68))
+                        .foregroundColor(.white.opacity(0.85))
+                        .allowsHitTesting(false)
+                }
+
+                VStack {
+                    Spacer()
+                    HStack(alignment: .bottom, spacing: 16) {
+                        details(entry)
+                        Spacer(minLength: 0)
+                        controls(entry.scene)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 20)
+                }
+            } else if isLoading {
+                ProgressView().tint(SFTheme.ink)
+            } else if errorMessage == nil {
+                VStack(spacing: 12) {
+                    Image(systemName: mode == .markers ? "bookmark" : "film").font(.largeTitle)
+                    Text(mode == .markers ? "暂无高光标记" : "暂无视频").font(.headline)
+                    if mode == .markers {
+                        Text("播放视频时，轻点顶栏的书签图标添加高光。")
+                            .font(.subheadline).foregroundColor(SFTheme.muted)
                     }
                 }
             }
-        }
-        .task {
-            if scenes.isEmpty {
-                await loadBatch(reset: true)
-            } else {
-                playCurrent()
+
+            if let errorMessage {
+                VStack(spacing: 12) {
+                    Text(errorMessage).multilineTextAlignment(.center)
+                    Button("重试") { Task { await loadBatch() } }
+                        .buttonStyle(.bordered)
+                }
+                .padding(18)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .padding(.horizontal, 24)
             }
         }
-        .onDisappear {
-            player.pause()
-            isPlaying = false
-            removeLoopObserver()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .foregroundColor(SFTheme.ink)
+        .task {
+            if entries.isEmpty { await loadBatch() }
         }
-        .fullScreenCover(item: $launchRequest, onDismiss: {
-            playCurrent()
-        }) { req in
+        .fullScreenCover(item: $launchRequest) { request in
             PlayerView(
-                scene: req.scene,
-                initialStartTime: req.startAt,
-                initialMode: req.preferredMode,
-                playlist: req.playlist
+                scene: request.scene, initialStartTime: request.startAt,
+                initialMode: request.preferredMode, playlist: request.playlist
             )
             .environmentObject(settings)
         }
     }
 
-    private func loadBatch(reset: Bool) async {
+    private func details(_ entry: ReelEntry) -> some View {
+        let scene = entry.scene
+        let marker = entry.highlight?.marker
+        let tags = entry.highlight?.tags ?? scene.tags ?? []
+        return VStack(alignment: .leading, spacing: 8) {
+            if let marker {
+                Label(formatTime(marker.seconds), systemImage: "bookmark.fill")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundColor(SFTheme.gold)
+                Text(marker.displayTitle)
+                    .font(.title3.bold())
+                    .lineLimit(1)
+            }
+            Text(scene.displayTitle)
+                .font(marker == nil ? .title3.bold() : .subheadline)
+                .lineLimit(2)
+            HStack(spacing: 10) {
+                if let spec = scene.specBadge {
+                    Text(spec)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(.white.opacity(0.18), in: Capsule())
+                }
+                if scene.durationSeconds > 0 {
+                    Text(scene.formattedDuration).font(.caption2.monospacedDigit())
+                }
+                if let studio = scene.studio?.name, !studio.isEmpty {
+                    Text(studio)
+                        .font(.caption)
+                        .foregroundColor(SFTheme.lavender)
+                        .lineLimit(1)
+                }
+            }
+            if !tags.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(tags.prefix(6)) { tag in
+                            Text("#\(tag.name)")
+                                .font(.caption2.weight(.medium))
+                                .foregroundColor(SFTheme.skyBlue)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.48), in: Capsule())
+                        }
+                    }
+                }
+            }
+            Button {
+                launchRequest = PlaybackLaunchRequest(
+                    scene: scene, startAt: marker?.seconds ?? 0, preferredMode: nil,
+                    playlist: marker == nil ? entries.map(\.scene) : []
+                )
+            } label: {
+                Label(marker == nil ? "播放完整版" : "从标记处播放", systemImage: "play.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(SFTheme.accentInk)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(settings.accentColor, in: Capsule())
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private func controls(_ scene: StashScene) -> some View {
+        VStack(spacing: 12) {
+            Text("\(index + 1) / \(entries.count)")
+                .font(.caption2.monospacedDigit())
+            Button(action: goPrevious) { Image(systemName: "chevron.up") }
+                .disabled(index == 0)
+                .opacity(index == 0 ? 0.35 : 1)
+                .accessibilityLabel("上一条")
+            Button(action: goNext) {
+                if isLoading { ProgressView() } else { Image(systemName: "chevron.down") }
+            }
+            .accessibilityLabel("下一条")
+            Button {
+                isMuted.toggle()
+            } label: {
+                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+            }
+            .accessibilityLabel(isMuted ? "取消静音" : "静音")
+            Button {
+                Task { await incrementO(sceneID: scene.id) }
+            } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: "flame.fill").foregroundColor(SFTheme.gold)
+                    Text("\(scene.oCounter ?? 0)").font(.caption2.monospacedDigit().bold())
+                }
+            }
+        }
+        .buttonStyle(ReelControlStyle())
+    }
+
+    private func loadBatch() async {
+        guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
+        defer { isLoading = false }
         do {
-            let res = try await api.fetchScenes(
-                baseURL: settings.normalizedStashURL,
-                apiKey: settings.stashAPIKey,
-                page: 1,
-                perPage: 25,
-                sort: .random,
-                descending: true
-            )
-            if reset {
-                scenes = res.scenes
-                currentIndex = 0
-            } else {
-                let existing = Set(scenes.map(\.id))
-                scenes.append(contentsOf: res.scenes.filter { !existing.contains($0.id) })
+            let batch: [ReelEntry]
+            let count: Int
+            switch mode {
+            case .scenes:
+                let result = try await api.fetchScenes(
+                    baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey,
+                    page: 1, perPage: 25, sort: .random
+                )
+                batch = result.scenes.map { ReelEntry(scene: $0, highlight: nil) }
+                count = result.count
+            case .markers:
+                let result = try await api.fetchMarkers(
+                    baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey,
+                    page: 1, perPage: 25, random: true
+                )
+                batch = result.markers.map { ReelEntry(scene: $0.scene, highlight: $0) }
+                count = result.count
             }
-            playCurrent()
+            guard !Task.isCancelled else { return }
+            total = count
+            let existing = Set(entries.map(\.id))
+            entries.append(contentsOf: batch.filter { !existing.contains($0.id) })
         } catch {
-            errorMessage = error.localizedDescription
+            if !Task.isCancelled { errorMessage = error.localizedDescription }
         }
-        isLoading = false
     }
 
     private func goNext() {
-        guard !scenes.isEmpty else { return }
-        if currentIndex + 1 < scenes.count {
-            currentIndex += 1
-            playCurrent()
-            if currentIndex >= scenes.count - 3 {
-                Task { await loadBatch(reset: false) }
+        if index + 1 < entries.count {
+            index += 1
+            paused = false
+            if index == entries.count - 3, entries.count < total {
+                Task { await loadBatch() }
             }
-        } else {
-            Task { await loadBatch(reset: false) }
+        } else if entries.count >= total {
+            index = 0
+            paused = false
+        } else if !isLoading {
+            let previous = index
+            Task {
+                await loadBatch()
+                guard index == previous, errorMessage == nil, !entries.isEmpty else { return }
+                index = (index + 1) % entries.count
+                paused = false
+            }
         }
     }
 
     private func goPrevious() {
-        guard currentIndex > 0 else { return }
-        currentIndex -= 1
-        playCurrent()
+        guard index > 0 else { return }
+        index -= 1
+        paused = false
     }
 
-    private func playCurrent() {
-        removeLoopObserver()
-        guard let scene = currentScene else { return }
-        let url = settings.resolveStashMediaURL(scene.paths.preview)
-            ?? settings.resolveStashMediaURL(scene.paths.stream)
-        guard let url else { return }
-
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
-
-        let item = AVPlayerItem(url: url)
-        player.replaceCurrentItem(with: item)
-        player.isMuted = isMuted
-        player.play()
-        isPlaying = true
-
-        loopObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { _ in
-            player.seek(to: .zero)
-            player.play()
-        }
-    }
-
-    private func removeLoopObserver() {
-        if let obs = loopObserver {
-            NotificationCenter.default.removeObserver(obs)
-            loopObserver = nil
-        }
-    }
-
-    private func incrementCurrentO() async {
-        guard currentIndex >= 0 && currentIndex < scenes.count else { return }
-        let sceneId = scenes[currentIndex].id
-        let feedback = UIImpactFeedbackGenerator(style: .medium)
-        feedback.impactOccurred()
-        if let newCount = try? await api.incrementSceneO(
-            baseURL: settings.normalizedStashURL,
-            apiKey: settings.stashAPIKey,
-            id: sceneId
+    private func incrementO(sceneID: String) async {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if let count = try? await api.incrementSceneO(
+            baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey, id: sceneID
         ) {
-            scenes[currentIndex].oCounter = newCount
+            for position in entries.indices where entries[position].scene.id == sceneID {
+                entries[position].scene.oCounter = count
+            }
+        }
+    }
+}
+
+private struct ReelControlStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.headline)
+            .frame(width: 46, height: 46)
+            .background(.ultraThinMaterial, in: Circle())
+            .opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
+// A generated marker stream already begins at its marker. For the original video
+// seek explicitly, and bound a point marker to a short, repeatable excerpt.
+private struct ReelPlayback: View {
+    let entry: ReelEntry
+    let isMuted: Bool
+    @Binding var paused: Bool
+    @EnvironmentObject private var settings: AppSettings
+    @State private var player = AVPlayer()
+    @State private var item: AVPlayerItem?
+    @State private var fallback = false
+    @State private var failed = false
+    @State private var start = CMTime.zero
+    @State private var started = false
+
+    var body: some View {
+        ZStack {
+            if failed {
+                Text("预览不可用，请尝试播放原片").font(.subheadline)
+            } else if let item {
+                ReelsVideoSurface(player: player)
+                    .onReceive(item.publisher(for: \.status).receive(on: RunLoop.main)) { status in
+                        guard player.currentItem === item else { return }
+                        if status == .failed {
+                            tryFallback()
+                        } else if status == .readyToPlay, !started {
+                            started = true
+                            restart()
+                        }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime, object: item)) { _ in
+                        if player.currentItem === item { restart() }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: item)) { _ in
+                        if player.currentItem === item { tryFallback() }
+                    }
+            }
+        }
+        .onAppear {
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+            try? AVAudioSession.sharedInstance().setActive(true)
+            configure()
+        }
+        .onChange(of: isMuted) { player.isMuted = $0 }
+        .onChange(of: paused) { paused in
+            if paused { player.pause() } else if started { player.play() }
+        }
+        .onDisappear {
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+            item = nil
+        }
+    }
+
+    private func configure() {
+        let source: String?
+        if let highlight = entry.highlight {
+            source = fallback ? highlight.marker.stream : entry.scene.paths.stream
+        } else {
+            source = fallback ? entry.scene.paths.stream : entry.scene.paths.preview
+        }
+        guard let url = settings.resolveStashMediaURL(source) else {
+            tryFallback()
+            return
+        }
+        let next = settings.mediaItem(for: url)
+        start = .zero
+        if let highlight = entry.highlight, !fallback {
+            let seconds = max(0, highlight.marker.seconds)
+            let end = highlight.endSeconds.flatMap { $0 > seconds ? $0 : nil } ?? (seconds + 20)
+            start = CMTime(seconds: seconds, preferredTimescale: 600)
+            next.forwardPlaybackEndTime = CMTime(seconds: end, preferredTimescale: 600)
+        }
+        player.isMuted = isMuted
+        player.pause()
+        started = false
+        player.replaceCurrentItem(with: next)
+        item = next
+    }
+
+    private func restart() {
+        guard let item else { return }
+        player.seek(to: start, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+            Task { @MainActor in
+                guard player.currentItem === item else { return }
+                if !finished { tryFallback() } else if !paused { player.play() }
+            }
+        }
+    }
+
+    private func tryFallback() {
+        if fallback {
+            failed = true
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+        } else {
+            fallback = true
+            configure()
         }
     }
 }
@@ -391,6 +451,7 @@ private struct ReelsVideoSurface: UIViewControllerRepresentable {
         let vc = AVPlayerViewController()
         vc.player = player
         vc.showsPlaybackControls = false
+        vc.allowsPictureInPicturePlayback = false
         vc.videoGravity = .resizeAspect
         return vc
     }

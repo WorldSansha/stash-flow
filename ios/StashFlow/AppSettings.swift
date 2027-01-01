@@ -1,11 +1,25 @@
+import AVFoundation
 import Foundation
 import SwiftUI
 
+struct ServerProfile: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var name = ""
+    var stashURL = ""
+    var apiKey = ""
+    var gatewayURL = ""
+}
+
 @MainActor
 final class AppSettings: ObservableObject {
-    @AppStorage("stashURL") var stashURL: String = ""
-    @AppStorage("stashAPIKey") var stashAPIKey: String = ""
-    @AppStorage("gatewayURL") var gatewayURL: String = ""
+    // The first profile is active. Store the complete selection in one atomic write.
+    @Published private(set) var profiles: [ServerProfile]
+    @Published private(set) var libraryID = UUID()
+    @Published var mediaRevision = 0
+    private let profilesFile = URL.applicationSupportDirectory.appendingPathComponent("Servers.json")
+    var activeServer: ServerProfile { profiles[0] }
+    var stashAPIKey: String { activeServer.apiKey }
+    @AppStorage("spotlightPreviewEnabled") var spotlightPreviewEnabled = true
     @AppStorage("rifeMaxHeight") var rifeMaxHeight: Int = 1080
     @AppStorage("rifeBitrateMbps") var rifeBitrateMbps: Int = 16
     @AppStorage("rifeEnhanceMode") var rifeEnhanceModeRaw: String = EnhanceMode.off.rawValue
@@ -13,6 +27,44 @@ final class AppSettings: ObservableObject {
     @AppStorage("tapCardOpensDetail") var tapCardOpensDetail: Bool = true
     @AppStorage("accentPreset") var accentPresetRaw: String = AccentPreset.abyssWhite.rawValue
     @AppStorage("cardDensity") var cardDensityRaw: String = CardDensity.standard.rawValue
+
+    init() {
+        let defaults = UserDefaults.standard
+        if let data = try? Data(contentsOf: profilesFile),
+           let saved = try? JSONDecoder().decode([ServerProfile].self, from: data), !saved.isEmpty {
+            profiles = saved
+        } else {
+            profiles = [ServerProfile(
+                name: "默认服务器",
+                stashURL: defaults.string(forKey: "stashURL") ?? "",
+                apiKey: defaults.string(forKey: "stashAPIKey") ?? "",
+                gatewayURL: defaults.string(forKey: "gatewayURL") ?? ""
+            )]
+        }
+    }
+
+    func setServers(_ updated: [ServerProfile]) throws {
+        guard let active = updated.first else { return }
+        try FileManager.default.createDirectory(at: profilesFile.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try JSONEncoder().encode(updated).write(to: profilesFile, options: [.atomic, .completeFileProtection])
+        let changed = active != activeServer
+        profiles = updated
+        if changed {
+            ImageCacheManager.shared.clearAll()
+            libraryID = UUID()
+        }
+    }
+
+    func mediaItem(for url: URL) -> AVPlayerItem {
+        let key = stashAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, let base = URL(string: normalizedStashURL),
+              url.host == base.host, url.port == base.port, url.scheme == base.scheme else {
+            return AVPlayerItem(url: url)
+        }
+        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["ApiKey": key]])
+        return AVPlayerItem(asset: asset)
+    }
 
     var accentPreset: AccentPreset {
         get { AccentPreset(rawValue: accentPresetRaw) ?? .abyssWhite }
@@ -27,15 +79,15 @@ final class AppSettings: ObservableObject {
     }
 
     var normalizedStashURL: String {
-        Self.normalizeBaseURL(stashURL)
+        Self.normalizeBaseURL(activeServer.stashURL)
     }
 
     var normalizedGatewayURL: String {
-        Self.normalizeBaseURL(gatewayURL)
+        Self.normalizeBaseURL(activeServer.gatewayURL)
     }
 
     var defaultPlaybackMode: PlaybackMode {
-        get { PlaybackMode(rawValue: defaultPlaybackModeRaw) ?? .rife2x }
+        get { PlaybackMode(rawValue: defaultPlaybackModeRaw) ?? .original }
         set { defaultPlaybackModeRaw = newValue.rawValue }
     }
 

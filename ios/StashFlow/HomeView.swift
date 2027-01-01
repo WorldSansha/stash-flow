@@ -14,6 +14,7 @@ struct HomeView: View {
     @State private var isLoading: Bool = false
     @State private var errorMessage: String?
     @State private var launchRequest: PlaybackLaunchRequest?
+    @State private var loadedRevision: Int?
 
     private let api = StashAPI()
 
@@ -123,8 +124,9 @@ struct HomeView: View {
                 }
             }
         }
-        .task {
-            if stats == nil && recentlyAdded.isEmpty {
+        .task(id: settings.mediaRevision) {
+            if loadedRevision != settings.mediaRevision || (stats == nil && recentlyAdded.isEmpty) {
+                loadedRevision = settings.mediaRevision
                 await loadDashboard()
             }
         }

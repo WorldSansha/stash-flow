@@ -9,7 +9,22 @@ private enum DetailTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+private enum DetailAction {
+    case deleteScene
+    case deleteMarker(StashSceneMarker)
+    case cover(Double)
+
+    var title: String {
+        switch self {
+        case .deleteScene: return "从媒体库删除这个视频？"
+        case .deleteMarker: return "删除这条高光标记？"
+        case .cover: return "替换当前封面？"
+        }
+    }
+}
+
 struct SceneDetailView: View {
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.horizontalSizeClass) private var sizeClass
 
@@ -20,6 +35,10 @@ struct SceneDetailView: View {
     @State private var showTagPicker: Bool = false
     @State private var statusBanner: String?
     @State private var similarScenes: [StashScene] = []
+    @State private var editing = false
+    @State private var action: DetailAction?
+    @State private var inlinePlayer: PlayerViewModel?
+    @State private var expandedPlayer: PlayerViewModel?
 
     private let api = StashAPI()
 
@@ -58,18 +77,63 @@ struct SceneDetailView: View {
         .background(SFTheme.canvas)
         .navigationTitle("视频详情")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button { editing = true } label: {
+                        Label("编辑视频", systemImage: "pencil")
+                    }
+                    DownloadButton(scene: scene)
+                    Button(role: .destructive) { action = .deleteScene } label: {
+                        Label("从媒体库删除", systemImage: "trash")
+                    }
+                } label: {
+                    if isUpdating { ProgressView() } else { Image(systemName: "ellipsis.circle") }
+                }
+                .disabled(isUpdating)
+            }
+        }
+        .sheet(isPresented: $editing) {
+            SceneEditor(scene: scene) { updated in
+                scene = updated
+                settings.mediaRevision += 1
+                Task { await loadSimilarScenes() }
+            }
+        }
+        .alert(action?.title ?? "", isPresented: Binding(
+            get: { action != nil }, set: { if !$0 { action = nil } }
+        ), presenting: action) { pending in
+            if case .cover = pending {
+                Button("设为封面") { Task { await perform(pending) } }
+            } else {
+                Button("删除", role: .destructive) { Task { await perform(pending) } }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { pending in
+            switch pending {
+            case .deleteScene:
+                Text("将删除《\(scene.displayTitle)》的场景记录和关联信息，保留原片与生成文件。")
+            case .deleteMarker(let marker):
+                Text("\(marker.displayTitle) · \(formatTime(marker.seconds))")
+            case .cover(let time):
+                Text("使用原片 \(formatTime(time)) 处的画面，替换服务器上的视频封面。")
+            }
+        }
+        .onDisappear { closeInline() }
         .task {
             await refreshScene()
             await loadSimilarScenes()
         }
         .fullScreenCover(item: $launchRequest, onDismiss: {
+            expandedPlayer = nil
             Task { await refreshScene() }
         }) { req in
             PlayerView(
                 scene: req.scene,
                 initialStartTime: req.startAt,
                 initialMode: req.preferredMode,
-                playlist: req.playlist
+                playlist: req.playlist,
+                continuing: expandedPlayer
             )
             .environmentObject(settings)
         }
@@ -86,7 +150,25 @@ struct SceneDetailView: View {
 
     // MARK: - 16:9 Hero Player Poster
 
+    @ViewBuilder
     private var heroBanner: some View {
+        if let inlinePlayer {
+            InlineScenePlayer(
+                player: inlinePlayer, scene: scene,
+                expand: {
+                    expandedPlayer = inlinePlayer
+                    self.inlinePlayer = nil
+                    openFullscreen(at: inlinePlayer.currentTime)
+                },
+                close: closeInline,
+                capture: { time in action = .cover(time) }
+            )
+        } else {
+            poster
+        }
+    }
+
+    private var poster: some View {
         BoundedAsyncImage(
             url: settings.resolveStashMediaURL(scene.paths.screenshot),
             apiKey: settings.stashAPIKey,
@@ -103,12 +185,9 @@ struct SceneDetailView: View {
         .overlay {
             Button {
                 let start = scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0
-                launchRequest = PlaybackLaunchRequest(
-                    scene: scene,
-                    startAt: start,
-                    preferredMode: nil,
-                    playlist: [scene] + similarScenes
-                )
+                let player = PlayerViewModel()
+                player.startInitial(scene: scene, settings: settings, startAt: start, preferredMode: .original)
+                inlinePlayer = player
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "play.fill")
@@ -124,6 +203,19 @@ struct SceneDetailView: View {
                 .shadow(color: .black.opacity(0.55), radius: 14, x: 0, y: 6)
             }
             .buttonStyle(.plain)
+        }
+        .overlay(alignment: .topTrailing) {
+            Button {
+                openFullscreen(at: scene.resumeProgress == nil ? 0 : (scene.resumeTime ?? 0))
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.subheadline.bold())
+                    .frame(width: 38, height: 38)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .accessibilityLabel("全屏播放")
+            .buttonStyle(.plain)
+            .padding(10)
         }
         .overlay(alignment: .bottomLeading) {
             HStack(spacing: 6) {
@@ -499,12 +591,8 @@ struct SceneDetailView: View {
         ) {
             ForEach(sorted) { marker in
                 Button {
-                    launchRequest = PlaybackLaunchRequest(
-                        scene: scene,
-                        startAt: marker.seconds,
-                        preferredMode: nil,
-                        playlist: [scene] + similarScenes
-                    )
+                    closeInline()
+                    openFullscreen(at: marker.seconds)
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
                         BoundedAsyncImage(
@@ -535,6 +623,16 @@ struct SceneDetailView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .overlay(alignment: .topTrailing) {
+                    Button { action = .deleteMarker(marker) } label: {
+                        Image(systemName: "trash").font(.caption.bold())
+                            .frame(width: 32, height: 32).background(.ultraThinMaterial, in: Circle())
+                    }
+                    .accessibilityLabel("删除标记")
+                    .buttonStyle(.plain)
+                    .padding(5)
+                    .disabled(isUpdating)
+                }
             }
         }
     }
@@ -681,6 +779,51 @@ struct SceneDetailView: View {
     }
 
     // MARK: - API Actions
+
+    private func openFullscreen(at time: Double) {
+        launchRequest = PlaybackLaunchRequest(
+            scene: scene, startAt: time, preferredMode: nil, playlist: [scene] + similarScenes
+        )
+    }
+
+    private func closeInline() {
+        guard let player = inlinePlayer else { return }
+        scene.resumeTime = player.currentTime
+        player.cleanup(gatewayBaseURL: settings.normalizedGatewayURL,
+                       stashBaseURL: settings.normalizedStashURL,
+                       stashAPIKey: settings.stashAPIKey, sceneId: scene.id)
+        inlinePlayer = nil
+    }
+
+    private func perform(_ pending: DetailAction) async {
+        guard !isUpdating else { return }
+        let base = settings.normalizedStashURL
+        let key = settings.stashAPIKey
+        isUpdating = true
+        statusBanner = nil
+        defer { isUpdating = false }
+        do {
+            switch pending {
+            case .deleteScene:
+                closeInline()
+                try await api.removeSceneRecord(baseURL: base, apiKey: key, id: scene.id, marker: false)
+                dismiss()
+            case .deleteMarker(let marker):
+                try await api.removeSceneRecord(baseURL: base, apiKey: key, id: marker.id, marker: true)
+                await refreshScene()
+            case .cover(let time):
+                try await api.generateCover(baseURL: base, apiKey: key, sceneID: scene.id, at: time)
+                if let url = settings.resolveStashMediaURL(scene.paths.screenshot) {
+                    ImageCacheManager.shared.invalidate(url)
+                }
+                await refreshScene()
+                statusBanner = "封面已更新"
+            }
+            settings.mediaRevision += 1
+        } catch {
+            statusBanner = error.localizedDescription
+        }
+    }
 
     private func loadSimilarScenes() async {
         if let list = try? await api.fetchSimilarScenes(

@@ -57,7 +57,11 @@ struct PerformersView: View {
                     LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(performers) { performer in
                             NavigationLink {
-                                PerformerDetailView(performer: performer)
+                                PerformerDetailView(performer: performer) { updated in
+                                    if let index = performers.firstIndex(where: { $0.id == updated.id }) {
+                                        performers[index] = updated
+                                    }
+                                }
                             } label: {
                                 PerformerCardView(
                                     performer: performer,
@@ -148,7 +152,7 @@ struct PerformersView: View {
             }
         }
         .task {
-            if performers.isEmpty {
+            if performers.isEmpty || (favoritesOnly && performers.contains(where: { !$0.favorite })) {
                 await reload()
             }
         }
@@ -285,7 +289,10 @@ struct PerformerDetailView: View {
     @EnvironmentObject private var settings: AppSettings
 
     @State var performer: StashPerformer
+    var onUpdate: ((StashPerformer) -> Void)? = nil
     @State private var isUpdatingFavorite: Bool = false
+    @State private var editing = false
+    @State private var updateError: String?
     private let api = StashAPI()
 
     var body: some View {
@@ -309,29 +316,39 @@ struct PerformerDetailView: View {
                 .disabled(isUpdatingFavorite)
             }
         }
+        .sheet(isPresented: $editing) {
+            PerformerEditor(performer: performer) { updated in
+                performer = updated
+                onUpdate?(updated)
+            }
+        }
+        .alert("收藏更新失败", isPresented: Binding(
+            get: { updateError != nil }, set: { if !$0 { updateError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(updateError ?? "")
+        }
     }
 
     private var performerHeader: some View {
         HStack(alignment: .top, spacing: 18) {
-            SFTheme.surfaceElevated
-                .frame(width: 108, height: 152)
-                .overlay(alignment: .top) {
-                    CachedAsyncImage(
-                        url: settings.resolveStashMediaURL(performer.imagePath),
-                        apiKey: settings.stashAPIKey,
-                        contentMode: .fill
-                    ) {
-                        Image(systemName: "person.fill")
-                            .font(.largeTitle)
-                            .foregroundColor(.secondary)
-                    }
-                }
-                .clipped()
-                .cornerRadius(12)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(SFTheme.border, lineWidth: 1)
-                )
+            BoundedAsyncImage(
+                url: settings.resolveStashMediaURL(performer.imagePath),
+                apiKey: settings.stashAPIKey,
+                aspectRatio: 108 / 152,
+                alignment: .top
+            ) {
+                Image(systemName: "person.fill")
+                    .font(.largeTitle)
+                    .foregroundColor(.secondary)
+            }
+            .frame(width: 108, height: 152)
+            .cornerRadius(12)
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(SFTheme.border, lineWidth: 1)
+            )
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
@@ -343,17 +360,27 @@ struct PerformerDetailView: View {
                     }
                 }
 
-                HStack(spacing: 10) {
-                    Label("\(performer.sceneCount) 部视频", systemImage: "film")
-                    if let country = performer.country, !country.isEmpty {
-                        Label(country, systemImage: "globe")
-                    }
-                    if let birth = performer.birthdate, !birth.isEmpty {
-                        Label(birth, systemImage: "calendar")
-                    }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { performerFacts }
+                    VStack(alignment: .leading, spacing: 4) { performerFacts }
                 }
                 .font(.caption)
-                .foregroundColor(.secondary)
+                .foregroundColor(SFTheme.muted)
+
+                HStack(spacing: 12) {
+                    Button { editing = true } label: {
+                        Label("编辑", systemImage: "pencil")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isUpdatingFavorite)
+                    if let rating = performer.rating100, rating > 0 {
+                        Label(String(format: "%.1f", Double(rating) / 20), systemImage: "star.fill")
+                            .font(.caption.weight(.medium)).foregroundColor(SFTheme.gold)
+                    }
+                }
 
                 if let details = performer.details?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !details.isEmpty {
@@ -368,10 +395,21 @@ struct PerformerDetailView: View {
             Spacer(minLength: 0)
         }
         .padding(16)
-        .background(Color(white: 0.11))
+        .background(SFTheme.surface)
         .cornerRadius(14)
         .padding(.horizontal, 18)
         .padding(.top, 8)
+    }
+
+    @ViewBuilder
+    private var performerFacts: some View {
+        Label("\(performer.sceneCount) 部视频", systemImage: "film")
+        if let country = performer.country, !country.isEmpty {
+            Label(country, systemImage: "globe")
+        }
+        if let birth = performer.birthdate, !birth.isEmpty {
+            Label(birth, systemImage: "calendar")
+        }
     }
 
     private func toggleFavorite() async {
@@ -385,8 +423,9 @@ struct PerformerDetailView: View {
                 favorite: target
             )
             performer.favorite = updated
+            onUpdate?(performer)
         } catch {
-            // Keep previous state on failure
+            updateError = error.localizedDescription
         }
         isUpdatingFavorite = false
     }

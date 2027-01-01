@@ -139,6 +139,17 @@ enum ResolutionFilter: String, CaseIterable, Identifiable, Hashable {
     case qhd1440 = "QUAD_HD"
     case uhd4k = "FOUR_K"
 
+    // Stash's GREATER_THAN excludes the selected tier itself.
+    var precedingTier: String {
+        switch self {
+        case .any: return ""
+        case .hd720: return "WEB_HD"
+        case .hd1080: return "STANDARD_HD"
+        case .qhd1440: return "FULL_HD"
+        case .uhd4k: return "QUAD_HD"
+        }
+    }
+
     var id: String { rawValue }
 
     var label: String {
@@ -166,6 +177,7 @@ struct SceneQueryFilter: Hashable {
     var minRating100: Int? = nil
     var resolution: ResolutionFilter = .any
     var minDurationMinutes: Int? = nil
+    var saved: StashSavedFilter?
 
     var isEmpty: Bool {
         performerId == nil &&
@@ -177,7 +189,7 @@ struct SceneQueryFilter: Hashable {
         !hasResumeOnly &&
         minRating100 == nil &&
         resolution == .any &&
-        minDurationMinutes == nil
+        minDurationMinutes == nil && saved == nil
     }
 
     var activeAdvancedCount: Int {
@@ -188,19 +200,22 @@ struct SceneQueryFilter: Hashable {
         if minRating100 != nil { c += 1 }
         if resolution != .any { c += 1 }
         if minDurationMinutes != nil { c += 1 }
+        if saved != nil { c += 1 }
         return c
     }
 }
 
-struct StashSavedFilter: Codable, Identifiable, Hashable {
+struct StashSavedFilter: Decodable, Identifiable, Hashable {
     let id: String
     let name: String
     let findFilter: SavedFindFilter?
+    let objectFilter: [String: SavedValue]?
 
     enum CodingKeys: String, CodingKey {
         case id
         case name
         case findFilter = "find_filter"
+        case objectFilter = "object_filter"
     }
 
     struct SavedFindFilter: Codable, Hashable {
@@ -356,6 +371,22 @@ struct StashSceneMarker: Codable, Hashable, Identifiable {
     }
 }
 
+struct SceneMetadata: Equatable {
+    var title: String
+    var details: String
+    var date: String
+    var performerIDs: [String]
+    var studioID: String?
+
+    init(_ scene: StashScene) {
+        title = scene.title ?? ""
+        details = scene.details ?? ""
+        date = scene.date ?? ""
+        performerIDs = scene.performers?.map(\.id) ?? []
+        studioID = scene.studio?.id
+    }
+}
+
 struct StashScene: Codable, Identifiable, Hashable {
     let id: String
     let title: String?
@@ -497,6 +528,8 @@ struct StashStudio: Codable, Identifiable, Hashable {
 struct StashTag: Codable, Identifiable, Hashable {
     let id: String
     let name: String
+    let description: String?
+    let aliases: [String]?
     let imagePath: String?
     let favorite: Bool
     let sceneCount: Int
@@ -504,6 +537,7 @@ struct StashTag: Codable, Identifiable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id
         case name
+        case description, aliases
         case imagePath = "image_path"
         case favorite
         case sceneCount = "scene_count"
