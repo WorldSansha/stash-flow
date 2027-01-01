@@ -169,13 +169,17 @@ precondition(validStashDate("2000-02-29") && !validStashDate("1900-02-29"))
 print("Passed partial metadata and date checks.")
 
 func spriteStamp(_ i: Int) -> String {
-    String(format: "00:00:%06.3f", locale: Locale(identifier: "en_US_POSIX"), Double(i * 1000 / 12) / 1000)
+    let ms = i * 1000 / 12
+    return String(format: "00:00:%02d.%03d", ms / 1000, ms % 1000)
 }
+precondition(spriteStamp(1) == "00:00:00.083", spriteStamp(1))
+let firstCue = "WEBVTT\n\n00:00:00.000 --> 00:00:00.083\nsample_sprite.jpg#xywh=0,0,160,90\n"
+precondition(SpriteTimeline(vtt: firstCue).cues.count == 1, "Cannot parse the Stash 0.32 single-frame fixture")
 let spriteRows = (0..<81).map { i in
     "\(spriteStamp(i)) --> \(spriteStamp(i + 1)) align:start\r\nsample.jpg#xywh=\(i % 9 * 160),\(i / 9 * 90),160,90"
 }
 let timeline = SpriteTimeline(vtt: "WEBVTT\r\n\r\n" + spriteRows.joined(separator: "\r\n\r\n"))
-precondition(timeline.cues.count == 81)
+precondition(timeline.cues.count == 81, "Read \(timeline.cues.count) of 81 CRLF frames. First row \(spriteRows[0])")
 for (i, cue) in timeline.cues.enumerated() {
     precondition(timeline.index(at: cue.start) == i)
     precondition(timeline.index(at: (cue.start + cue.end) / 2) == i)

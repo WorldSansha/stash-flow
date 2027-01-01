@@ -71,8 +71,10 @@ struct SpriteTimeline {
     }
 
     private static func frame(_ payload: Substring) -> CGRect? {
-        guard let anchor = payload.range(of: "#xywh=") else { return nil }
-        var value = payload[anchor.upperBound...]
+        guard let anchor = payload.firstIndex(of: "#") else { return nil }
+        let fragment = payload[anchor...]
+        guard fragment.hasPrefix("#xywh=") else { return nil }
+        var value = fragment.dropFirst("#xywh=".count)
         if value.hasPrefix("pixel:") { value = value.dropFirst("pixel:".count) }
         let coords = value.prefix { !$0.isWhitespace && $0 != "&" }
             .split(separator: ",", omittingEmptySubsequences: false)
