@@ -26,7 +26,6 @@ private enum DetailAction {
 struct SceneDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var settings: AppSettings
-    @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State var scene: StashScene
     @State private var selectedTab: DetailTab = .overview
@@ -43,35 +42,29 @@ struct SceneDetailView: View {
     private let api = StashAPI()
 
     var body: some View {
-        ScrollView {
-            if sizeClass == .regular {
-                // AbyssStash 2-Column Watch Layout: Main Left + "推荐视频" Right Rail
-                HStack(alignment: .top, spacing: 22) {
+        GeometryReader { proxy in
+            // The available column can be much narrower than the iPad screen with the sidebar open.
+            let wide = proxy.size.width >= 840
+            let mainWidth = proxy.size.width - (wide ? 398 : 32)
+            let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 22))
+                              : AnyLayout(VStackLayout(alignment: .leading, spacing: 18))
+            ScrollView {
+                layout {
                     VStack(alignment: .leading, spacing: 18) {
                         heroBanner
-                        headerAndToolbarSection
+                        headerAndToolbarSection(wide: mainWidth >= 570)
                         tabPickerBar
                         tabContentSection
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    recommendationsRail
-                        .frame(width: 336)
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
-            } else {
-                VStack(alignment: .leading, spacing: 18) {
-                    heroBanner
-                    headerAndToolbarSection
-                    tabPickerBar
-                    tabContentSection
-                    if !similarScenes.isEmpty {
+                    if wide || !similarScenes.isEmpty {
                         recommendationsRail
+                            .frame(width: wide ? 336 : nil)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
+                .padding(.horizontal, wide ? 20 : 16)
+                .padding(.vertical, wide ? 16 : 14)
             }
         }
         .background(SFTheme.canvas)
@@ -266,13 +259,15 @@ struct SceneDetailView: View {
 
     // MARK: - AbyssStash Title, Studio Row & Glass Pill Toolbars
 
-    private var headerAndToolbarSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
+    private func headerAndToolbarSection(wide: Bool) -> some View {
+        let layout = wide ? AnyLayout(HStackLayout(spacing: 14))
+                          : AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+        return VStack(alignment: .leading, spacing: 14) {
             Text(scene.displayTitle)
                 .font(.title2.bold())
                 .foregroundColor(SFTheme.ink)
 
-            HStack(alignment: .center, spacing: 14) {
+            layout {
                 // Studio avatar + name + subheader
                 if let studio = scene.studio {
                     NavigationLink {
@@ -313,7 +308,7 @@ struct SceneDetailView: View {
                     subheaderMetaText
                 }
 
-                Spacer(minLength: 8)
+                if wide { Spacer(minLength: 8) }
 
                 // AbyssStash Frosted Pill Toolbars
                 HStack(spacing: 8) {
@@ -789,9 +784,7 @@ struct SceneDetailView: View {
     private func closeInline() {
         guard let player = inlinePlayer else { return }
         scene.resumeTime = player.currentTime
-        player.cleanup(gatewayBaseURL: settings.normalizedGatewayURL,
-                       stashBaseURL: settings.normalizedStashURL,
-                       stashAPIKey: settings.stashAPIKey, sceneId: scene.id)
+        player.cleanup()
         inlinePlayer = nil
     }
 

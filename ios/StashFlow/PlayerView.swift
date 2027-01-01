@@ -415,12 +415,7 @@ struct PlayerView: View {
             sleepTimerTask?.cancel()
             spriteManager.cancel()
             subtitleManager.cancel()
-            vm.cleanup(
-                gatewayBaseURL: settings.normalizedGatewayURL,
-                stashBaseURL: settings.normalizedStashURL,
-                stashAPIKey: settings.stashAPIKey,
-                sceneId: currentScene.id
-            )
+            vm.cleanup()
         }
         .sheet(isPresented: $showAddMarkerSheet) {
             AddMarkerSheet(
@@ -448,6 +443,7 @@ struct PlayerView: View {
                         sceneMarkers: existing,
                         captions: currentScene.captions
                     )
+                    settings.mediaRevision += 1
                     showHUD(icon: "bookmark.fill", text: "已添加标记 \(formatTime(newMarker.seconds))")
                 }
             )
@@ -1399,12 +1395,7 @@ struct PlayerView: View {
         let nextIdx = idx + offset
         guard nextIdx >= 0 && nextIdx < playlist.count else { return }
         let target = playlist[nextIdx]
-        vm.cleanup(
-            gatewayBaseURL: settings.normalizedGatewayURL,
-            stashBaseURL: settings.normalizedStashURL,
-            stashAPIKey: settings.stashAPIKey,
-            sceneId: currentScene.id
-        )
+        vm.cleanup()
         let start = target.resumeProgress != nil ? (target.resumeTime ?? 0) : 0
         startScene(target, startAt: start, preferredMode: vm.mode)
         showHUD(icon: offset > 0 ? "forward.end.fill" : "backward.end.fill", text: target.displayTitle)
@@ -1466,12 +1457,7 @@ struct PlayerView: View {
         sleepTimerTask?.cancel()
         spriteManager.cancel()
         subtitleManager.cancel()
-        vm.cleanup(
-            gatewayBaseURL: settings.normalizedGatewayURL,
-            stashBaseURL: settings.normalizedStashURL,
-            stashAPIKey: settings.stashAPIKey,
-            sceneId: currentScene.id
-        )
+        vm.cleanup()
         dismiss()
     }
 }
@@ -1765,6 +1751,7 @@ final class PlayerViewModel: ObservableObject {
     private var trackingSceneId: String?
     private var trackingStashBaseURL: String?
     private var trackingStashAPIKey: String?
+    private var trackingGatewayURL = ""
     private var hasCleanedUp: Bool = false
     private var hasReachedEnd: Bool = false
 
@@ -1778,9 +1765,10 @@ final class PlayerViewModel: ObservableObject {
         if timeObserverToken == nil {
             let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
             timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-                guard let self else { return }
                 let sec = time.seconds
-                if sec.isFinite && sec >= 0 {
+                guard sec.isFinite && sec >= 0 else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, !self.hasCleanedUp else { return }
                     self.currentTime = min(self.totalDuration, self.streamStartOffset + sec)
                 }
             }
@@ -1823,6 +1811,7 @@ final class PlayerViewModel: ObservableObject {
         trackingSceneId = scene.id
         trackingStashBaseURL = settings.normalizedStashURL
         trackingStashAPIKey = settings.stashAPIKey
+        trackingGatewayURL = settings.normalizedGatewayURL
         totalDuration = max(1.0, scene.durationSeconds)
         let clampedStart = max(0.0, min(startAt, max(0.0, totalDuration - 2.0)))
         currentTime = clampedStart
@@ -1857,19 +1846,12 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    private func reportActivity(
-        isFinal: Bool,
-        overrideBaseURL: String? = nil,
-        overrideAPIKey: String? = nil,
-        overrideSceneId: String? = nil
-    ) {
+    private func reportActivity(isFinal: Bool) {
         flushPlaySeconds(keepRunning: !isFinal && isPlaying)
 
         let delta = unreportedPlaySeconds
-        let baseURL = overrideBaseURL ?? trackingStashBaseURL
-        let apiKey = overrideAPIKey ?? trackingStashAPIKey
-        let sceneId = overrideSceneId ?? trackingSceneId
-        guard let baseURL, let apiKey, let sceneId else { return }
+        guard let baseURL = trackingStashBaseURL, let apiKey = trackingStashAPIKey,
+              let sceneId = trackingSceneId else { return }
 
         let savedPos: Double? = {
             if currentTime >= max(0, totalDuration - 10) && totalDuration > 20 {
@@ -2109,12 +2091,7 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    func cleanup(
-        gatewayBaseURL: String,
-        stashBaseURL: String,
-        stashAPIKey: String,
-        sceneId: String
-    ) {
+    func cleanup() {
         guard !hasCleanedUp else { return }
         hasCleanedUp = true
 
@@ -2123,12 +2100,7 @@ final class PlayerViewModel: ObservableObject {
         activityReportTask?.cancel()
         activityReportTask = nil
 
-        reportActivity(
-            isFinal: true,
-            overrideBaseURL: stashBaseURL,
-            overrideAPIKey: stashAPIKey,
-            overrideSceneId: sceneId
-        )
+        reportActivity(isFinal: true)
 
         statusCancellable?.cancel()
         rateCancellable?.cancel()
@@ -2143,6 +2115,7 @@ final class PlayerViewModel: ObservableObject {
 
         if let sid = activeSessionId {
             activeSessionId = nil
+            let gatewayBaseURL = trackingGatewayURL
             Task.detached { [gateway] in
                 await gateway.stopSession(baseURL: gatewayBaseURL, sessionId: sid)
             }

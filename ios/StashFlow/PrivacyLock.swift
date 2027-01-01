@@ -160,11 +160,12 @@ private final class PrivacyLock: NSObject, ObservableObject {
             return
         }
         pending = context
+        let attempt = ObjectIdentifier(context)
         checking = true
         if target == nil { showShield() }
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { [weak self] success, failure in
             DispatchQueue.main.async {
-                guard let self, self.pending === context else { return }
+                guard let self, let pending = self.pending, ObjectIdentifier(pending) == attempt else { return }
                 self.pending = nil
                 self.checking = false
                 if success {
@@ -221,7 +222,7 @@ private struct PrivacyCover: View {
     var body: some View {
         ZStack {
             Rectangle().fill(.ultraThickMaterial).ignoresSafeArea()
-            SFTheme.canvas.opacity(0.85).ignoresSafeArea()
+            SFTheme.canvas.opacity(locked ? 1 : 0.85).ignoresSafeArea()
             VStack(spacing: 18) {
                 Image(systemName: "lock.fill").font(.largeTitle)
                 Text("StashFlow").font(.title2.weight(.semibold))

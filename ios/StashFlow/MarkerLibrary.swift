@@ -109,6 +109,7 @@ struct MarkersView: View {
     @State private var isLoading = false
     @State private var failure: (message: String, page: Int)?
     @State private var launchRequest: PlaybackLaunchRequest?
+    @State private var loadedRevision: Int?
     private let api = StashAPI()
 
     private var columns: [GridItem] {
@@ -165,7 +166,10 @@ struct MarkersView: View {
                             Text("播放视频时，轻点顶栏的书签图标添加高光。")
                                 .font(.subheadline).foregroundColor(SFTheme.muted)
                         } else {
-                            Button("查看全部") { tagID = nil }
+                            Button("查看全部") {
+                                page = 0
+                                tagID = nil
+                            }
                         }
                     }
                     .padding(.vertical, 80)
@@ -181,7 +185,9 @@ struct MarkersView: View {
         .navigationTitle("场景标记 (\(total))")
         .task { await loadTags() }
         .task(id: tagID) {
-            if page == 0 { await load(page: 1) }
+            if page == 0 || loadedRevision != settings.mediaRevision {
+                await load(page: 1)
+            }
         }
         .fullScreenCover(item: $launchRequest) { request in
             PlayerView(scene: request.scene, initialStartTime: request.startAt)
@@ -284,6 +290,7 @@ struct MarkersView: View {
     private func load(page requestedPage: Int) async {
         guard !isLoading else { return }
         let selectedID = tagID
+        let revision = settings.mediaRevision
         isLoading = true
         failure = nil
         defer { if selectedID == tagID { isLoading = false } }
@@ -293,6 +300,7 @@ struct MarkersView: View {
                 page: requestedPage, tagID: selectedID
             )
             guard !Task.isCancelled, selectedID == tagID else { return }
+            loadedRevision = revision
             if requestedPage == 1 {
                 markers = result.markers
             } else {

@@ -162,10 +162,11 @@ struct SettingsView: View {
             }
         }()
 
+        let gatewayURL = settings.normalizedGatewayURL
         async let gwTask: String = {
-            guard !settings.normalizedGatewayURL.isEmpty else { return "未配置补帧网关" }
+            guard !gatewayURL.isEmpty else { return "未配置补帧网关" }
             do {
-                let h = try await gatewayClient.fetchHealth(baseURL: settings.normalizedGatewayURL)
+                let h = try await gatewayClient.fetchHealth(baseURL: gatewayURL)
                 let ver = h.rifeVersion.map { String(format: "v%.2f", $0) } ?? ""
                 let vfxTag = (h.nvvfxAvailable == true) ? " | RTX VFX 就绪" : ""
                 return "✓ 已连接网关 | \(h.gpu) | RIFE \(ver) \(h.rifeLoaded ? "就绪" : "未加载")\(vfxTag)"

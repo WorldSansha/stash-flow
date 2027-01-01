@@ -1,3 +1,5 @@
+import AVFoundation
+import Combine
 import SwiftUI
 
 struct SpotlightHeroView: View {
@@ -5,11 +7,12 @@ struct SpotlightHeroView: View {
     let onPlay: (StashScene, PlaybackMode?) -> Void
     let onShuffle: () -> Void
 
-    @EnvironmentObject private var settings: AppSettings
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var currentIndex: Int = 0
-    @State private var autoAdvanceTask: Task<Void, Never>?
+    @State private var inViewport = false
 
     private var heroHeight: CGFloat {
         let screenH = UIScreen.main.bounds.height
@@ -28,12 +31,17 @@ struct SpotlightHeroView: View {
                         scene: scene,
                         heroHeight: heroHeight,
                         isWide: sizeClass == .regular,
-                        isActive: idx == currentIndex,
+                        isActive: idx == currentIndex && inViewport && phase == .active && !reduceMotion,
+                        onAdvance: {
+                            guard scenes.count > 1, currentIndex == idx else { return }
+                            withAnimation(.easeInOut(duration: 0.45)) {
+                                currentIndex = (idx + 1) % scenes.count
+                            }
+                        },
                         onPlay: onPlay,
                         onShuffle: {
                             onShuffle()
                             currentIndex = 0
-                            restartAutoAdvance()
                         }
                     )
                     .tag(idx)
@@ -57,10 +65,9 @@ struct SpotlightHeroView: View {
             if scenes.count > 1 {
                 HStack {
                     Button {
-                        withAnimation(.easeInOut(duration: 0.35)) {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
                             currentIndex = (currentIndex - 1 + scenes.count) % scenes.count
                         }
-                        restartAutoAdvance()
                     } label: {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 16, weight: .semibold))
@@ -78,10 +85,9 @@ struct SpotlightHeroView: View {
                     Spacer()
 
                     Button {
-                        withAnimation(.easeInOut(duration: 0.35)) {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
                             currentIndex = (currentIndex + 1) % scenes.count
                         }
-                        restartAutoAdvance()
                     } label: {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 16, weight: .semibold))
@@ -108,12 +114,11 @@ struct SpotlightHeroView: View {
                             Capsule()
                                 .fill(idx == currentIndex ? Color(white: 0.97) : Color(white: 0.96).opacity(0.55))
                                 .frame(width: idx == currentIndex ? 20 : 7, height: 7)
-                                .animation(.spring(response: 0.3, dampingFraction: 0.8), value: currentIndex)
+                                .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8), value: currentIndex)
                                 .onTapGesture {
-                                    withAnimation(.easeInOut(duration: 0.35)) {
+                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
                                         currentIndex = idx
                                     }
-                                    restartAutoAdvance()
                                 }
                         }
                     }
@@ -137,34 +142,76 @@ struct SpotlightHeroView: View {
         )
         .shadow(color: .black.opacity(0.48), radius: 24, x: 0, y: 14)
         .padding(.horizontal, 20)
-        .onAppear {
-            restartAutoAdvance()
-        }
-        .onDisappear {
-            autoAdvanceTask?.cancel()
-            autoAdvanceTask = nil
+        .background {
+            GeometryReader { proxy in
+                let visible = proxy.frame(in: .global).intersection(UIScreen.main.bounds).height >= proxy.size.height * 0.5
+                Color.clear
+                    .onAppear { inViewport = visible }
+                    .onChange(of: visible) { inViewport = $0 }
+                    .onDisappear { inViewport = false }
+            }
         }
         .onChange(of: scenes.count) { newCount in
             if currentIndex >= newCount {
                 currentIndex = 0
             }
-            restartAutoAdvance()
         }
     }
+}
 
-    private func restartAutoAdvance() {
-        autoAdvanceTask?.cancel()
-        guard scenes.count > 1 else { return }
-        autoAdvanceTask = Task {
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 9_000_000_000)
-                guard !Task.isCancelled, scenes.count > 1 else { break }
-                await MainActor.run {
-                    withAnimation(.easeInOut(duration: 0.45)) {
-                        currentIndex = (currentIndex + 1) % scenes.count
-                    }
-                }
+private enum SpotlightStage {
+    case idle, cover, waiting, playing, tail, still
+}
+
+private struct SpotlightPreview: UIViewRepresentable {
+    let url: URL
+    let onStage: (SpotlightStage) -> Void
+    @EnvironmentObject private var settings: AppSettings
+
+    final class Surface: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var observers = Set<AnyCancellable>()
+    }
+
+    func makeUIView(context: Context) -> Surface {
+        let surface = Surface()
+        guard let layer = surface.layer as? AVPlayerLayer else { return surface }
+        let item = settings.mediaItem(for: url)
+        let player = AVPlayer(playerItem: item)
+        player.isMuted = true
+        layer.videoGravity = .resizeAspectFill
+        layer.player = player
+
+        // Do not soften the foreground until a video frame can actually be shown.
+        layer.publisher(for: \.isReadyForDisplay)
+            .combineLatest(player.publisher(for: \.timeControlStatus), item.publisher(for: \.status))
+            .map { ready, playback, status -> SpotlightStage in
+                if status == .failed { return .still }
+                return ready && playback == .playing ? .playing : .waiting
             }
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink(receiveValue: onStage)
+            .store(in: &surface.observers)
+
+        for name in [Notification.Name.AVPlayerItemDidPlayToEndTime, .AVPlayerItemFailedToPlayToEndTime] {
+            NotificationCenter.default.publisher(for: name, object: item)
+                .receive(on: RunLoop.main)
+                .sink { _ in onStage(.tail) }
+                .store(in: &surface.observers)
+        }
+        player.play()
+        return surface
+    }
+
+    func updateUIView(_ uiView: Surface, context: Context) {}
+
+    static func dismantleUIView(_ uiView: Surface, coordinator: ()) {
+        uiView.observers.removeAll()
+        if let layer = uiView.layer as? AVPlayerLayer {
+            layer.player?.pause()
+            layer.player?.replaceCurrentItem(with: nil)
+            layer.player = nil
         }
     }
 }
@@ -174,11 +221,22 @@ private struct AbyssSpotlightSlide: View {
     let heroHeight: CGFloat
     let isWide: Bool
     let isActive: Bool
+    let onAdvance: () -> Void
     let onPlay: (StashScene, PlaybackMode?) -> Void
     let onShuffle: () -> Void
 
     @EnvironmentObject private var settings: AppSettings
-    @State private var kenBurnsExpanded: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var kenBurnsExpanded = false
+    @State private var stage = SpotlightStage.idle
+
+    private var previewURL: URL? {
+        settings.spotlightPreviewEnabled ? settings.resolveStashMediaURL(scene.paths.preview) : nil
+    }
+
+    private var transition: Animation? {
+        reduceMotion ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.42)
+    }
 
     private var adaptiveTitleFontSize: CGFloat {
         let len = scene.displayTitle.count
@@ -197,26 +255,34 @@ private struct AbyssSpotlightSlide: View {
     var body: some View {
         ZStack {
             // 1. Full-bleed cover image with slow AbyssStash Ken Burns zoom
-            Color.black
-                .frame(maxWidth: .infinity)
-                .frame(height: heroHeight)
-                .overlay {
-                    CachedAsyncImage(
-                        url: settings.resolveStashMediaURL(scene.paths.screenshot),
-                        apiKey: settings.stashAPIKey,
-                        contentMode: .fill
-                    ) {
-                        Image(systemName: "film")
-                            .font(.largeTitle)
-                            .foregroundColor(.secondary)
-                    }
-                    .scaleEffect(kenBurnsExpanded ? 1.08 : 1.01)
-                    .animation(.linear(duration: 9.0), value: kenBurnsExpanded)
+            GeometryReader { proxy in
+                BoundedAsyncImage(
+                    url: settings.resolveStashMediaURL(scene.paths.screenshot),
+                    apiKey: settings.stashAPIKey,
+                    aspectRatio: max(1, proxy.size.width) / heroHeight
+                ) {
+                    Image(systemName: "film")
+                        .font(.largeTitle)
+                        .foregroundColor(.secondary)
                 }
-                .clipped()
+                .scaleEffect(kenBurnsExpanded ? 1.08 : 1.01)
+                .animation(kenBurnsExpanded && !reduceMotion ? .linear(duration: 9) : nil, value: kenBurnsExpanded)
+            }
 
-            // 2. Uniform solid black scrim
-            Color.black.opacity(0.56)
+            if isActive, stage == .waiting || stage == .playing, let url = previewURL {
+                SpotlightPreview(url: url) { next in
+                    if stage == .waiting || stage == .playing { stage = next }
+                }
+                .id(url)
+                .opacity(stage == .playing ? 1 : 0)
+                .animation(transition, value: stage == .playing)
+                .transition(.opacity.animation(transition))
+                .allowsHitTesting(false)
+            }
+
+            // 2. Uniform solid black scrim (AbyssStash: rgba(0,0,0,0.60), no harsh gradient)
+            Color.black.opacity(stage == .playing ? 0.48 : 0.56)
+                .animation(transition, value: stage == .playing)
 
             // 3. Dead-Center Content Stack — EVERY pill is an independent real NavigationLink!
             VStack(spacing: 16) {
@@ -256,12 +322,15 @@ private struct AbyssSpotlightSlide: View {
             }
             .padding(.horizontal, isWide ? 80 : 28)
             .padding(.bottom, 54)
+            .opacity(stage == .playing ? 0.30 : 1)
+            .animation(transition, value: stage == .playing)
 
-            // 4. Bottom-Center Action Row (播放 + 更换)
+            // 4. Bottom-Center Action Row (Pinned above pagination dots: 播放 + 更换)
             VStack {
                 Spacer()
                 HStack(spacing: 11) {
                     Button {
+                        stage = .idle
                         onPlay(scene, nil)
                     } label: {
                         HStack(spacing: 8) {
@@ -278,7 +347,10 @@ private struct AbyssSpotlightSlide: View {
                     }
                     .buttonStyle(.plain)
 
-                    Button(action: onShuffle) {
+                    Button {
+                        resetSlide()
+                        onShuffle()
+                    } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "shuffle")
                                 .font(.system(size: 13, weight: .semibold))
@@ -302,24 +374,37 @@ private struct AbyssSpotlightSlide: View {
         }
         .frame(height: heroHeight)
         .clipped()
-        .onAppear {
-            if isActive {
-                kenBurnsExpanded = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    kenBurnsExpanded = true
-                }
+        .onAppear { resetSlide() }
+        .onDisappear { stage = .idle }
+        .onChange(of: isActive) { _ in resetSlide() }
+        .onChange(of: previewURL) { _ in resetSlide() }
+        .task(id: stage) {
+            // One clock owns both preview and paging. A playing preview advances on its end notification.
+            switch stage {
+            case .idle, .playing:
+                return
+            case .cover:
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                guard !Task.isCancelled else { return }
+                kenBurnsExpanded = true
+                try? await Task.sleep(nanoseconds: 1_950_000_000)
+                guard !Task.isCancelled else { return }
+                stage = previewURL == nil ? .still : .waiting
+            case .waiting:
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled else { return }
+                stage = .tail
+            case .still, .tail:
+                try? await Task.sleep(nanoseconds: stage == .still ? 7_000_000_000 : 2_000_000_000)
+                guard !Task.isCancelled else { return }
+                onAdvance()
             }
         }
-        .onChange(of: isActive) { active in
-            if active {
-                kenBurnsExpanded = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    kenBurnsExpanded = true
-                }
-            } else {
-                kenBurnsExpanded = false
-            }
-        }
+    }
+
+    private func resetSlide() {
+        kenBurnsExpanded = false
+        stage = isActive ? .cover : .idle
     }
 
     // MARK: - AbyssStash Interactive Color-Coded Meta Pills
