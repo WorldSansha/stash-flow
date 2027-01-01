@@ -36,7 +36,7 @@ class RtxOnlyTests(unittest.TestCase):
     def test_1x_preserves_input_rate_and_uses_selected_geometry(self):
         model = Mock(device=torch.device("cpu"), fp16=False)
         with tempfile.TemporaryDirectory() as root, patch("nvvfx_enhancer.is_nvvfx_available", return_value=True), \
-                patch("pipeline.NvVfxEnhancer"):
+                patch("pipeline.NvVfxEnhancer"), patch("pipeline.NvVfxFrameGen") as framegen:
             for width, height, cap, expected in (
                 (1920, 1080, 0, (3840, 2160)),
                 (3840, 2160, 0, (3840, 2160)),
@@ -47,6 +47,8 @@ class RtxOnlyTests(unittest.TestCase):
                 try:
                     self.assertEqual((session.out_w, session.out_h), expected)
                     self.assertEqual(session.out_fps, 29.97)
+                    self.assertIsNone(session.interp_engine)
+                    framegen.assert_not_called()
                 finally:
                     session.stop()
 

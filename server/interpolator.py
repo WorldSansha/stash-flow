@@ -42,11 +42,11 @@ OutputFrame = bytearray | memoryview | DownloadedFrame | PackedFrame
 
 
 class RifeInterpolator:
-    """Double-buffered CUDA FP16 RIFE interpolation engine with GPU scene-cut detection."""
+    """Double-buffered video processing with scene-cut detection."""
 
     def __init__(
         self,
-        model: MotionEngine | Lite422,
+        model: MotionEngine | Lite422 | NvVfxFrameGen,
         width: int,
         height: int,
         multiplier: int = 2,
@@ -102,6 +102,7 @@ class RifeInterpolator:
         self.padding = (0, self.pad_w - width, 0, self.pad_h - height)
 
         self.stats = InterpStats()
+        self.preserve_engines = False
         self.download = torch.cuda.Stream(device=self.device) if self.device.type == "cuda" and encoder is None else None
         self._timesteps = [(i + 1) / multiplier for i in range(multiplier - 1)]
 
@@ -226,16 +227,25 @@ class RifeInterpolator:
         return "interpolate"
 
     def close(self) -> None:
-        if self.lite422 or self.nvfg:
-            self.model.close()
+        if not self.preserve_engines:
+            if self.lite422 or self.nvfg:
+                self.model.close()
+                self._rgb_slots = None
+                self._motion_slots = None
+            if self.nv12_input is not None:
+                self.nv12_input.close()
+                self.nv12_input = None
+            if self.enhancer is not None:
+                self.enhancer.close()
+                self.enhancer = None
+        else:
+            if self.stream is not None:
+                try:
+                    self.stream.synchronize()
+                except Exception:
+                    pass
             self._rgb_slots = None
             self._motion_slots = None
-        if self.nv12_input is not None:
-            self.nv12_input.close()
-            self.nv12_input = None
-        if self.enhancer is not None:
-            self.enhancer.close()
-            self.enhancer = None
         if self.encoder is not None:
             self.encoder.close()
             self.encoder = None
@@ -259,7 +269,7 @@ class RifeInterpolator:
         on_error=None,
     ) -> None:
         read_q: queue.Queue[tuple[bytearray | torch.Tensor, torch.Tensor | None] | None] = queue.Queue(maxsize=16)
-        write_q: queue.Queue[OutputFrame | None] = queue.Queue(maxsize=6)
+        write_q: queue.Queue[OutputFrame | None] = queue.Queue(maxsize=max(6, self.multiplier * 4))
         # Reuse a fixed pool of pinned host buffers to avoid per-frame cudaHostAlloc/Free driver locks.
         use_pool = self.stream is not None
         free_q: queue.Queue[torch.Tensor] | None = None
@@ -320,6 +330,7 @@ class RifeInterpolator:
                 put_read(None)
 
         def writer_loop() -> None:
+            recent_times: deque[float] = deque()
             try:
                 while not stop_event.is_set():
                     try:
@@ -339,9 +350,17 @@ class RifeInterpolator:
                         raw_stdin.write(chunk)
                     self.stats.frames_out += 1
                     now = time.perf_counter()
-                    elapsed = now - self.stats.started_at
-                    if elapsed > 0.2:
-                        self.stats.current_out_fps = self.stats.frames_out / elapsed
+                    recent_times.append(now)
+                    cutoff = now - 2.0
+                    while len(recent_times) > 2 and recent_times[0] < cutoff:
+                        recent_times.popleft()
+                    window = now - recent_times[0]
+                    if len(recent_times) >= 4 and window > 0.2:
+                        self.stats.current_out_fps = (len(recent_times) - 1) / window
+                    else:
+                        elapsed = now - self.stats.started_at
+                        if elapsed > 0.2:
+                            self.stats.current_out_fps = self.stats.frames_out / elapsed
             except Exception as exc:
                 if on_error and not stop_event.is_set():
                     on_error(f"encoder writer error: {exc}")
@@ -501,12 +520,24 @@ class RifeInterpolator:
                                 prev_out_bytes = cur_out_bytes
                                 continue
                         # 4x predicts three distinct instants from the same original pair.
-                        for t_val in timesteps:
+                        n_steps = len(timesteps)
+                        fg_mult = n_steps + 1 if n_steps in (1, 3) else 0
+                        for step_idx, t_val in enumerate(timesteps, start=1):
                             if self.nvfg:
                                 if self.encoder is not None and self.width % 2 == 0 and self.height % 2 == 0:
-                                    out_frame = self.encoder.wrap_nv12(self.model.inference_nv12(i0, i1, timestep=t_val))
+                                    out_frame = self.encoder.wrap_nv12(
+                                        self.model.inference_nv12(
+                                            i0, i1, timestep=t_val,
+                                            multiplier=fg_mult, frame_index=step_idx,
+                                        )
+                                    )
                                 else:
-                                    out_frame = self._gpu_to_bytes(self.model.inference(i0, i1, timestep=t_val))
+                                    out_frame = self._gpu_to_bytes(
+                                        self.model.inference(
+                                            i0, i1, timestep=t_val,
+                                            multiplier=fg_mult, frame_index=step_idx,
+                                        )
+                                    )
                             elif fused_nv12:
                                 self.model.estimate_motion(i0, i1, timestep=t_val, **motion_kwargs)
                                 out_frame = self.encoder.wrap_nv12(self.model.render_nv12(i0, i1))
@@ -525,7 +556,7 @@ class RifeInterpolator:
                             break
         except Exception as exc:
             if on_error and not stop_event.is_set():
-                stage = "RTX" if self.multiplier == 1 else "RIFE"
+                stage = "RTX" if self.multiplier == 1 else ("NV 均衡" if self.nvfg else "RIFE")
                 on_error(f"{stage} worker error: {exc}")
         finally:
             put_write(None)

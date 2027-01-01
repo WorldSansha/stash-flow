@@ -79,7 +79,7 @@ struct SettingsView: View {
             }
 
             Section {
-                Picker("RIFE 补帧", selection: $settings.defaultPlaybackModeRaw) {
+                Picker("NV 均衡补帧", selection: $settings.defaultPlaybackModeRaw) {
                     ForEach(PlaybackMode.allCases) { mode in
                         Text(mode.title).tag(mode.rawValue)
                     }
@@ -91,10 +91,18 @@ struct SettingsView: View {
                     }
                 }
 
+                Picker("RTX 超分档位", selection: $settings.rtxVsrQuality) {
+                    Text("自动分档 (4K60→Q4 / 4K120→Q3)").tag(0)
+                    Text("Q4 极致 (Ultra)").tag(4)
+                    Text("Q3 高清 (High)").tag(3)
+                    Text("Q2 流畅 (Medium)").tag(2)
+                }
+
                 Picker("输出分辨率上限", selection: $settings.rifeMaxHeight) {
                     Text("720p").tag(720)
                     Text("1080p (推荐)").tag(1080)
-                    Text("原画分辨率 (4K 负载高)").tag(0)
+                    Text("1440p").tag(1440)
+                    Text("4K / 原画上限").tag(0)
                 }
 
                 Picker("NVENC 推流码率", selection: $settings.rifeBitrateMbps) {
@@ -185,7 +193,7 @@ private struct WirelessDebugSection: View {
             if let host = target?.host {
                 Text("仅本次运行有效。开启后向 \(host) 发送页面切换、播放、网络和性能数据，不含标题、网址或密钥。进入后台或锁定时暂停。")
             } else {
-                Text("请先在当前服务器中填写 RIFE 网关的局域网 IPv4 地址和端口。")
+                Text("请先在当前服务器中填写补帧网关的局域网 IPv4 地址和端口。")
             }
         }
     }
@@ -204,7 +212,7 @@ struct ServerConnectionTest: View {
             request = request == nil ? profile : nil
         } label: {
             HStack {
-                Text(request != nil ? "取消检测" : (profile.gatewayURL.isEmpty ? "测试 Stash 连接" : "测试 Stash 与 RIFE 网关连接"))
+                Text(request != nil ? "取消检测" : (profile.gatewayURL.isEmpty ? "测试 Stash 连接" : "测试 Stash 与补帧网关连接"))
                 Spacer()
                 if request != nil { ProgressView() }
             }
@@ -242,14 +250,14 @@ struct ServerConnectionTest: View {
         do {
             let health = try await RifeGatewayClient().fetchHealth(baseURL: snapshot.gatewayURL)
             guard !Task.isCancelled else { return }
-            guard health.ok && health.cudaAvailable && health.rifeLoaded else {
-                let detail = !health.ok ? "健康检查失败" : (!health.cudaAvailable ? "CUDA 不可用" : "RIFE 未加载")
+            guard health.ok && health.cudaAvailable else {
+                let detail = !health.ok ? "健康检查失败" : "CUDA 不可用"
                 gatewayResult = "已连接网关，\(detail)。"
                 return
             }
-            let version = health.rifeVersion.map { String(format: " v%.2f", $0) } ?? ""
+            let nvfg = health.nvfgAvailable == true ? "✓ 已连接网关 · NV 均衡就绪" : "已连接网关 · NV 均衡不可用"
             let vfx = health.nvvfxAvailable == true ? " · RTX VFX 就绪" : ""
-            gatewayResult = "✓ 已连接网关 · RIFE\(version) 就绪\(vfx)"
+            gatewayResult = nvfg + vfx
         } catch {
             if !Task.isCancelled { gatewayResult = "无法连接补帧网关，请检查网关地址和运行状态。" }
         }

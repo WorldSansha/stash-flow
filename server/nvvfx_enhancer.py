@@ -83,7 +83,9 @@ def is_vsr_sdk(sdk: Path | None = None) -> bool:
     )
 
 
-def _vsr_quality_level(target_fps: float = 0.0) -> int:
+def _vsr_quality_level(out_h: int = 0, target_fps: float = 0.0, override: int | None = None) -> int:
+    if override in (1, 2, 3, 4, 21, 23):
+        return int(override)
     env = os.environ.get("NVVFX_VSR_QUALITY")
     if env:
         try:
@@ -92,10 +94,10 @@ def _vsr_quality_level(target_fps: float = 0.0) -> int:
                 return val
         except ValueError:
             pass
-    # Adapt VSR quality tier to output frame rate so high-FPS sources (50->100, 60->120) stay real-time.
-    if target_fps > 95.0:
-        return 2
-    if target_fps > 65.0:
+    # Balance quality vs real-time headroom:
+    # - Up to 1440p (any FPS) and 4K <= 75 fps: Quality 4 (Ultra)
+    # - 4K > 75 fps (e.g. 4K 96/100/120 fps): Quality 3 (High)
+    if out_h > 1440 and target_fps > 75.0:
         return 3
     return 4
 
@@ -129,6 +131,7 @@ def plan_vfx_geometry(
     max_height: int,
     enhance: EnhanceMode,
     target_fps: float = 0.0,
+    vsr_quality: int | None = None,
 ) -> VfxGeometryPlan:
     """Decide decoder resolution, VFX effect, and final output resolution."""
     # Baseline output dimensions (downscale-only cap by max_height)
@@ -151,7 +154,7 @@ def plan_vfx_geometry(
         )
 
     use_vsr = is_vsr_sdk()
-    vsr_q = _vsr_quality_level(target_fps) if use_vsr else 1
+    vsr_base_q = _vsr_quality_level(base_h, target_fps, vsr_quality) if use_vsr else 1
 
     if enhance == "denoise":
         return VfxGeometryPlan(
@@ -171,7 +174,7 @@ def plan_vfx_geometry(
             out_w=base_w,
             out_h=base_h,
             effect_name="VideoSuperRes" if use_vsr else "ArtifactReduction",
-            effect_mode=vsr_q if use_vsr else 1,
+            effect_mode=vsr_base_q if use_vsr else 1,
             label="RTX 强力去噪",
         )
 
@@ -179,7 +182,6 @@ def plan_vfx_geometry(
     # Cap upscaled height at max_height (or 2160p when max_height == 0).
     cap_h = max_height if max_height > 0 else min(2160, src_h * 2)
     sr_effect = "VideoSuperRes" if use_vsr else "SuperRes"
-    sr_mode = vsr_q if use_vsr else 1
 
     # Modular VideoSuperRes (VFX 1.3+) supports arbitrary scale factors up to 4K,
     # removing the legacy 2x / 1.5x / 1.33x fixed-ratio restriction.
@@ -189,6 +191,7 @@ def plan_vfx_geometry(
             dec_w, dec_h = _even(src_w), _even(src_h)
             out_h = target_h
             out_w = _even(int(round(dec_w * (out_h / dec_h))))
+            sr_mode = _vsr_quality_level(out_h, target_fps, vsr_quality)
             factor = out_h / dec_h
             ratio_str = f"{factor:.0f}x" if abs(factor - round(factor)) < 0.05 else f"{factor:.2g}x"
             return VfxGeometryPlan(
@@ -198,7 +201,7 @@ def plan_vfx_geometry(
                 out_h=out_h,
                 effect_name=sr_effect,
                 effect_mode=sr_mode,
-                label=f"RTX VSR {ratio_str}",
+                label=f"RTX VSR {ratio_str} Q{sr_mode}",
             )
         return VfxGeometryPlan(
             dec_w=base_w,
@@ -206,9 +209,11 @@ def plan_vfx_geometry(
             out_w=base_w,
             out_h=base_h,
             effect_name="VideoSuperRes",
-            effect_mode=sr_mode,
+            effect_mode=vsr_base_q,
             label="RTX 去噪 (已达上限)",
         )
+
+    sr_mode = 1
 
     # Legacy SuperRes supports 4/3x, 1.5x, 2x, 3x, 4x upscaling.
     # Pick the largest supported SuperRes factor that fits within cap_h
@@ -399,6 +404,8 @@ class NvVfxEnhancer:
         self._last_motion: torch.Tensor | None = None
         self._emit_nv12 = False
         self._need_rgb = True
+        self._rgba_only = False
+        self._rgba_buffers: tuple[torch.Tensor, ...] = ()
         self._last_nv12: torch.Tensor | None = None
         self._frame_graphs: tuple[torch.cuda.CUDAGraph, ...] = ()
         self._slot = 0
@@ -547,10 +554,12 @@ class NvVfxEnhancer:
         *,
         emit_nv12: bool = False,
         need_rgb: bool = True,
+        rgba_only: bool = False,
     ) -> bool:
         """Capture RTX and both conversions once per output slot, before playback.
 
-        On failure discard this effect and recreate it without a bound stream.
+        When rgba_only=True on VideoSuperRes, output slots stay in native 8-bit RGBA
+        so VideoFrameGeneration can consume them directly with zero FP16 bounce.
         """
         converter = self._converter
         if (converter is None and not self._tiles) or self._effect_stream is None or stream != self._effect_stream:
@@ -560,7 +569,8 @@ class NvVfxEnhancer:
         plan = self.plan
         padded_h = (plan.out_h + 31) // 32 * 32
         use_nv12 = self._nv12_bt709 is not None and converter is not None and not self._tiles
-        capture_motion = motion_size is not None and converter is not None and not self._tiles
+        use_rgba_slots = rgba_only and self._is_vsr and converter is not None and not self._tiles
+        capture_motion = motion_size is not None and converter is not None and not self._tiles and not use_rgba_slots
         fuse_nv12 = (
             emit_nv12
             and self._is_vsr
@@ -573,6 +583,12 @@ class NvVfxEnhancer:
             with torch.cuda.stream(stream):
                 in_shape = (plan.dec_h * 3 // 2, plan.dec_w) if use_nv12 else (plan.dec_h, plan.dec_w, 3)
                 rgb = torch.zeros(in_shape, device=self.device, dtype=torch.uint8)
+                rgba_buffers: tuple[torch.Tensor, ...] = ()
+                if use_rgba_slots:
+                    rgba_buffers = tuple(
+                        torch.empty((plan.out_h, plan.out_w, 4), device=self.device, dtype=torch.uint8).contiguous()
+                        for _ in range(2)
+                    )
                 # The output kernel writes visible rows only. Padding stays zero
                 # for the lifetime of these read-only inputs to RIFE.
                 buffers = (
@@ -580,7 +596,7 @@ class NvVfxEnhancer:
                         torch.zeros((1, 3, padded_h, plan.out_w), device=self.device, dtype=torch.float16)
                         for _ in range(2)
                     )
-                    if (need_rgb or not fuse_nv12)
+                    if (not use_rgba_slots and (need_rgb or not fuse_nv12))
                     else ()
                 )
                 motion_buffers: tuple[torch.Tensor, ...] = ()
@@ -592,7 +608,11 @@ class NvVfxEnhancer:
                         for _ in range(2)
                     )
 
-                def render(dst: torch.Tensor | None, motion_dst: torch.Tensor | None) -> None:
+                def render(
+                    dst: torch.Tensor | None,
+                    motion_dst: torch.Tensor | None,
+                    rgba_dst: torch.Tensor | None,
+                ) -> None:
                     if self._tiles:
                         self._denoise_tiles(rgb.permute(2, 0, 1), dst, stream)
                         return
@@ -609,6 +629,28 @@ class NvVfxEnhancer:
                             if mh > mw:
                                 src_rgb = src_rgb.transpose(-1, -2)
                             motion_dst.copy_(src_rgb)
+                        if rgba_dst is not None:
+                            dst_img = NvCVImage()
+                            st = self._cv.NvCVImage_Init(
+                                ctypes.byref(dst_img),
+                                plan.out_w,
+                                plan.out_h,
+                                plan.out_w * 4,
+                                ctypes.c_void_p(rgba_dst.data_ptr()),
+                                NVCV_RGBA,
+                                NVCV_U8,
+                                NVCV_CHUNKY,
+                                NVCV_GPU,
+                            )
+                            if st != 0:
+                                raise RuntimeError(f"NvCVImage_Init(dst_slot) failed: {st}")
+                            st = self._vfx.NvVFX_SetImage(self._handle, b"DstImage0", ctypes.byref(dst_img))
+                            if st != 0:
+                                raise RuntimeError(f"NvVFX_SetImage(DstImage0) failed: {st}")
+                            st = self._vfx.NvVFX_Run(self._handle, 1)
+                            if st != 0:
+                                raise RuntimeError(f"NvVFX_Run({plan.effect_name}) failed: {st}")
+                            return
                         st = self._vfx.NvVFX_Run(self._handle, 1)
                         if st != 0:
                             raise RuntimeError(f"NvVFX_Run({plan.effect_name}) failed: {st}")
@@ -640,14 +682,16 @@ class NvVfxEnhancer:
                 # Let the SDK finish lazy initialization outside of capture.
                 for idx in range(2):
                     dst = buffers[idx] if buffers else None
-                    render(dst, motion_buffers[idx] if motion_buffers else None)
+                    rdst = rgba_buffers[idx] if rgba_buffers else None
+                    render(dst, motion_buffers[idx] if motion_buffers else None, rdst)
                 stream.synchronize()
                 graphs = []
                 for idx in range(2):
                     dst = buffers[idx] if buffers else None
+                    rdst = rgba_buffers[idx] if rgba_buffers else None
                     graph = torch.cuda.CUDAGraph()
                     with torch.cuda.graph(graph, stream=stream, capture_error_mode="thread_local"):
-                        render(dst, motion_buffers[idx] if motion_buffers else None)
+                        render(dst, motion_buffers[idx] if motion_buffers else None, rdst)
                     graph.replay()
                     graphs.append(graph)
                 stream.synchronize()
@@ -656,10 +700,12 @@ class NvVfxEnhancer:
             return False
         self._frame_input = rgb
         self._frame_buffers = buffers
+        self._rgba_buffers = rgba_buffers
         self._motion_buffers = motion_buffers
         self._last_motion = None
         self._emit_nv12 = fuse_nv12
-        self._need_rgb = need_rgb or not fuse_nv12
+        self._need_rgb = (need_rgb or not fuse_nv12) and not use_rgba_slots
+        self._rgba_only = use_rgba_slots
         self._last_nv12 = None
         self._frame_graphs = tuple(graphs)
         return True
@@ -680,6 +726,15 @@ class NvVfxEnhancer:
         self._frame_graphs[slot].replay()
         self._slot = 1 - slot
         self._last_motion = self._motion_buffers[slot] if self._motion_buffers else None
+        if self._rgba_only:
+            rgba_slot = self._rgba_buffers[slot]
+            if self._emit_nv12 and self._converter is not None:
+                nv12 = torch.empty((self.plan.out_h * 3 // 2, self.plan.out_w), dtype=torch.uint8, device=self.device)
+                self._converter.convert_from_rgba_and_nv12(rgba_slot, None, nv12, self._effect_stream)
+                self._last_nv12 = nv12
+            else:
+                self._last_nv12 = None
+            return rgba_slot
         dst_rgb = self._frame_buffers[slot] if self._frame_buffers else None
         if self._emit_nv12 and self._converter is not None:
             nv12 = torch.empty((self.plan.out_h * 3 // 2, self.plan.out_w), dtype=torch.uint8, device=self.device)
@@ -776,9 +831,11 @@ class NvVfxEnhancer:
         # Captured kernels refer to both the SDK and converter modules.
         self._frame_graphs = ()
         self._frame_buffers = ()
+        self._rgba_buffers = ()
         self._motion_buffers = ()
         self._last_motion = None
         self._emit_nv12 = False
+        self._rgba_only = False
         self._last_nv12 = None
         self._frame_input = None
         if self._converter is not None:

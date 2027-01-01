@@ -72,7 +72,8 @@ class DirectEncoder:
                 # Supplying CQ can silently clear both bitrate fields in the binding.
                 average = bitrate_mbps * 1_000_000
                 peak = round(bitrate_mbps * 1.5) * 1_000_000
-                preset = "P2" if (width >= 3840 or height >= 2160) else "P4"
+                # On single-NVENC GPUs, 4K H.264 P3/P4 caps around ~104 fps while P2 reaches ~277 fps.
+                preset = "P2" if ((width >= 3840 or height >= 2160) and fps > 80.0) else "P3"
                 with torch.cuda.stream(self._stream):
                     self._encoder = nvc.CreateEncoder(
                         width, height, "NV12", False, gpu_id=self._device.index,

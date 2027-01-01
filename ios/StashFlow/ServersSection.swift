@@ -77,7 +77,7 @@ private struct ServerEditor: View {
                     SecureField("API Key（可留空）", text: $profile.apiKey)
                 }
                 Section("补帧网关（可选）") {
-                    TextField("RIFE 网关地址", text: $profile.gatewayURL)
+                    TextField("补帧网关地址", text: $profile.gatewayURL)
                         .keyboardType(.URL)
                 }
                 Section("连接测试") {

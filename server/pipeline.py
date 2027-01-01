@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
@@ -19,11 +20,38 @@ from frame_cadence import Cadence, detect_cadence
 from interpolator import RifeInterpolator
 from nvenc_direct import DirectEncoder
 from nvvfx_enhancer import EnhanceMode, NvVfxEnhancer, plan_vfx_geometry
-from nvvfx_framegen import InterpEngineMode, NvVfxFrameGen, is_framegen_available
+from nvvfx_framegen import NV_BALANCED, InterpEngineMode, NvVfxFrameGen, is_framegen_available
 from rife.lite422 import Lite422, MotionEngine, motion_size
 from rife.nv12_input import Nv12Input
 
 _log = logging.getLogger(__name__)
+
+_CACHE_LOCK = threading.Lock()
+_PROBE_CACHE: OrderedDict[str, VideoInfo] = OrderedDict()
+_CADENCE_CACHE: OrderedDict[tuple[str, float], Cadence] = OrderedDict()
+_CACHE_MAX = 16
+
+
+@dataclass
+class WarmEngineBundle:
+    """Reusable GPU engines preserved across seeks on the same video/geometry."""
+    key: tuple
+    stream: torch.cuda.Stream | None
+    enhancer: NvVfxEnhancer | None
+    nvfg: NvVfxFrameGen | None
+    lite: Lite422 | None
+    nv12_input: Nv12Input | None
+    rtx_graph: bool
+
+    def close(self) -> None:
+        if self.lite is not None:
+            self.lite.close()
+        if self.nvfg is not None:
+            self.nvfg.close()
+        if self.nv12_input is not None:
+            self.nv12_input.close()
+        if self.enhancer is not None:
+            self.enhancer.close()
 
 
 @dataclass
@@ -88,6 +116,13 @@ def _probe_failure(stderr: str, code: int) -> str:
 
 
 def probe_video(stream_url: str) -> VideoInfo:
+    use_cache = stream_url.startswith(("http://", "https://"))
+    if use_cache:
+        with _CACHE_LOCK:
+            cached = _PROBE_CACHE.get(stream_url)
+            if cached is not None:
+                _PROBE_CACHE.move_to_end(stream_url)
+                return cached
     cmd = [
         "ffprobe",
         "-v",
@@ -138,7 +173,7 @@ def probe_video(stream_url: str) -> VideoInfo:
             and not any(s.get("rotation") for s in v_stream.get("side_data_list", []))):
         nv12_matrix = "bt709" if matrix == "bt709" else "bt601"
 
-    return VideoInfo(
+    info = VideoInfo(
         duration=duration,
         width=width,
         height=height,
@@ -149,6 +184,13 @@ def probe_video(stream_url: str) -> VideoInfo:
         nv12_matrix=nv12_matrix,
         constant_rate=not nominal or abs(fps - nominal) <= 0.005 * fps,
     )
+    if use_cache:
+        with _CACHE_LOCK:
+            _PROBE_CACHE[stream_url] = info
+            _PROBE_CACHE.move_to_end(stream_url)
+            while len(_PROBE_CACHE) > _CACHE_MAX:
+                _PROBE_CACHE.popitem(last=False)
+    return info
 
 
 def read_playlist(path: Path) -> str:
@@ -192,7 +234,9 @@ class TranscodeSession:
         scale: float = 1.0,
         enhance: EnhanceMode = "off",
         auto_dedup: bool = True,
-        interp_engine: InterpEngineMode = "rife",
+        interp_engine: InterpEngineMode = NV_BALANCED,
+        warm_bundle: WarmEngineBundle | None = None,
+        vsr_quality: int | None = None,
     ) -> None:
         self.session_id = uuid.uuid4().hex[:12]
         self.stream_url = stream_url
@@ -205,16 +249,39 @@ class TranscodeSession:
         self.bitrate_mbps = bitrate_mbps
         self.scale = 1.0 if multiplier == 1 else scale
         self.enhance = enhance
-        self.interp_engine: InterpEngineMode = interp_engine if multiplier > 1 else "rife"
+        self.interp_engine = interp_engine if multiplier > 1 else None
 
         self.cadence = Cadence()
         if multiplier > 1 and auto_dedup and video_info.constant_rate:
-            self.cadence = detect_cadence(stream_url, self.start_sec, video_info.duration, video_info.fps)
+            cache_key = (stream_url, video_info.fps)
+            use_cadence_cache = stream_url.startswith(("http://", "https://"))
+            cached_cadence = None
+            if use_cadence_cache:
+                with _CACHE_LOCK:
+                    cached_cadence = _CADENCE_CACHE.get(cache_key)
+                    if cached_cadence is not None:
+                        _CADENCE_CACHE.move_to_end(cache_key)
+            if cached_cadence is not None:
+                self.cadence = cached_cadence
+            else:
+                self.cadence = detect_cadence(stream_url, self.start_sec, video_info.duration, video_info.fps)
+                if use_cadence_cache:
+                    with _CACHE_LOCK:
+                        _CADENCE_CACHE[cache_key] = self.cadence
+                        _CADENCE_CACHE.move_to_end(cache_key)
+                        while len(_CADENCE_CACHE) > _CACHE_MAX:
+                            _CADENCE_CACHE.popitem(last=False)
         self.effective_src_fps = video_info.fps * self.cadence.ratio
         self.out_fps = round(self.effective_src_fps * multiplier, 3)
         self.gop = max(12, int(round(self.out_fps * 1.5)))
+        # Scale encoder bitrate proportionally above 60 fps (e.g. 4x -> 120 fps)
+        # so 4x frame generation is not starved by a 60 fps bitrate budget.
+        self.effective_bitrate_mbps = min(
+            80, max(bitrate_mbps, int(round(bitrate_mbps * max(1.0, self.out_fps / 60.0))))
+        )
         self.vfx_plan = plan_vfx_geometry(
-            video_info.width, video_info.height, max_height, enhance, target_fps=self.out_fps
+            video_info.width, video_info.height, max_height, enhance,
+            target_fps=self.out_fps, vsr_quality=vsr_quality,
         )
         self.dec_w, self.dec_h = self.vfx_plan.dec_w, self.vfx_plan.dec_h
         self.out_w, self.out_h = self.vfx_plan.out_w, self.vfx_plan.out_h
@@ -252,73 +319,109 @@ class TranscodeSession:
         self.status = "starting"
         self.error: str | None = None
 
+        rtx_nv12_matrix = (
+            video_info.nv12_matrix
+            if (
+                capture_rtx
+                and effect in ("SuperRes", "VideoSuperRes")
+                and video_info.nv12_matrix
+                and (self.dec_w, self.dec_h) == (video_info.width, video_info.height)
+                and self.dec_w % 2 == 0
+                and self.dec_h % 2 == 0
+            )
+            else None
+        )
+        self.warm_key = (
+            self.dec_w, self.dec_h, self.out_w, self.out_h,
+            effect, self.vfx_plan.effect_mode, rtx_nv12_matrix,
+            video_info.nv12_matrix if effect is None else None,
+            self.interp_engine, self.multiplier, direct_pack,
+        )
+        reused_warm = warm_bundle is not None and warm_bundle.key == self.warm_key
+        if warm_bundle is not None and not reused_warm:
+            warm_bundle.close()
+            warm_bundle = None
+
         try:
-            rtx_nv12_matrix = None
-            if capture_rtx:
-                rtx_nv12_matrix = (
-                    video_info.nv12_matrix
-                    if (
-                        effect in ("SuperRes", "VideoSuperRes")
-                        and video_info.nv12_matrix
-                        and (self.dec_w, self.dec_h) == (video_info.width, video_info.height)
-                        and self.dec_w % 2 == 0
-                        and self.dec_h % 2 == 0
-                    )
-                    else None
-                )
-                rtx_motion = (
-                    motion_size(self.out_w, self.out_h, self.scale)
-                    if use_lite and effect in ("SuperRes", "VideoSuperRes")
-                    else None
-                )
-                try:
+            if reused_warm and warm_bundle is not None:
+                stream = warm_bundle.stream
+                enhancer = warm_bundle.enhancer
+                nvfg = warm_bundle.nvfg
+                lite = warm_bundle.lite
+                nv12_input = warm_bundle.nv12_input
+                self.rtx_graph = warm_bundle.rtx_graph
+                if nvfg is not None:
+                    nvfg.reset_pair_cache()
+                if enhancer is not None:
+                    enhancer._slot = 0
+                if stream is not None and direct_pack:
                     with torch.cuda.stream(stream):
-                        enhancer = NvVfxEnhancer(
-                            self.vfx_plan,
-                            device=model.device,
-                            stream=stream,
-                            nv12_matrix=rtx_nv12_matrix,
-                        )
-                        self.rtx_graph = enhancer.prepare_double_buffer(
-                            stream,
-                            motion_size=rtx_motion,
-                            emit_nv12=direct_pack and effect == "VideoSuperRes",
-                            need_rgb=use_lite or use_nvfg,
-                        )
-                except Exception as exc:
-                    _log.warning("Using standard RTX processing: %s", exc)
-                if not self.rtx_graph:
-                    if enhancer is not None:
-                        enhancer.close()
-                        enhancer = None
-                    if not use_lite and not use_nvfg and not direct_pack:
-                        stream = None
-            if effect is not None and enhancer is None:
-                enhancer = NvVfxEnhancer(self.vfx_plan, device=model.device)
-            if stream is not None:
-                with torch.cuda.stream(stream):
-                    if use_lite:
-                        lite = Lite422(model, self.out_w, self.out_h, self.scale)
-                    elif use_nvfg:
-                        nvfg = NvVfxFrameGen(
-                            model.device, self.out_w, self.out_h,
-                            engine_mode=self.interp_engine, multiplier=multiplier,
-                        )
-                    if (use_lite or use_nvfg) and (
-                        effect is None and standard and video_info.nv12_matrix
-                        and size == (video_info.width, video_info.height)
-                    ):
                         try:
-                            nv12_input = Nv12Input(model.device, bt709=video_info.nv12_matrix == "bt709",
-                                                   width=self.out_w, height=self.out_h)
-                        except (OSError, RuntimeError) as exc:
-                            _log.warning("Using FFmpeg RGB conversion: %s", exc)
-                    if direct_pack:
-                        try:
-                            encoder = DirectEncoder(model.device, self.out_fps, bitrate_mbps, self.gop,
-                                                    width=self.out_w, height=self.out_h)
+                            encoder = DirectEncoder(
+                                model.device, self.out_fps, self.effective_bitrate_mbps, self.gop,
+                                width=self.out_w, height=self.out_h,
+                            )
                         except Exception as exc:
                             _log.warning("Using FFmpeg NVENC with RGB input: %s", exc)
+            else:
+                if capture_rtx:
+                    rtx_motion = (
+                        motion_size(self.out_w, self.out_h, self.scale)
+                        if use_lite and effect in ("SuperRes", "VideoSuperRes")
+                        else None
+                    )
+                    try:
+                        with torch.cuda.stream(stream):
+                            enhancer = NvVfxEnhancer(
+                                self.vfx_plan,
+                                device=model.device,
+                                stream=stream,
+                                nv12_matrix=rtx_nv12_matrix,
+                            )
+                            self.rtx_graph = enhancer.prepare_double_buffer(
+                                stream,
+                                motion_size=rtx_motion,
+                                emit_nv12=direct_pack and effect == "VideoSuperRes",
+                                need_rgb=use_lite,
+                                rgba_only=use_nvfg and effect == "VideoSuperRes",
+                            )
+                    except Exception as exc:
+                        _log.warning("Using standard RTX processing: %s", exc)
+                    if not self.rtx_graph:
+                        if enhancer is not None:
+                            enhancer.close()
+                            enhancer = None
+                        if not use_lite and not use_nvfg and not direct_pack:
+                            stream = None
+                if effect is not None and enhancer is None:
+                    enhancer = NvVfxEnhancer(self.vfx_plan, device=model.device)
+                if stream is not None:
+                    with torch.cuda.stream(stream):
+                        if use_lite:
+                            lite = Lite422(model, self.out_w, self.out_h, self.scale)
+                        elif use_nvfg:
+                            nvfg = NvVfxFrameGen(
+                                model.device, self.out_w, self.out_h,
+                                engine_mode=self.interp_engine, multiplier=multiplier,
+                            )
+                        if (use_lite or use_nvfg) and (
+                            effect is None and standard and video_info.nv12_matrix
+                            and size == (video_info.width, video_info.height)
+                        ):
+                            try:
+                                nv12_input = Nv12Input(model.device, bt709=video_info.nv12_matrix == "bt709",
+                                                       width=self.out_w, height=self.out_h)
+                            except (OSError, RuntimeError) as exc:
+                                _log.warning("Using FFmpeg RGB conversion: %s", exc)
+                        if direct_pack:
+                            try:
+                                encoder = DirectEncoder(
+                                    model.device, self.out_fps, self.effective_bitrate_mbps, self.gop,
+                                    width=self.out_w, height=self.out_h,
+                                )
+                            except Exception as exc:
+                                _log.warning("Using FFmpeg NVENC with RGB input: %s", exc)
+            self._warm_refs = (stream, enhancer, nvfg, lite, nv12_input)
             self.direct = encoder is not None
             self.nv12_decode = nv12_input is not None or (
                 self.rtx_graph
@@ -326,7 +429,7 @@ class TranscodeSession:
                 and rtx_nv12_matrix is not None
                 and bool(getattr(enhancer, "uses_nv12", False))
             )
-            self.rife_version = lite.version if use_lite else (nvfg.version if use_nvfg else None)
+            self.rife_version = lite.version if use_lite else None
             self.flow_scale = lite.mw / self.out_w if use_lite else 1.0
             self.interpolator = RifeInterpolator(
                 model=lite if use_lite else (nvfg if use_nvfg else model),
@@ -594,6 +697,26 @@ class TranscodeSession:
             "direct_nvenc": self.direct,
             "rtx_cuda_graph": self.rtx_graph,
         }
+
+    def stop_and_extract_warm(self, cleanup_dir: bool = True) -> WarmEngineBundle | None:
+        """Stop FFmpeg/worker threads while preserving loaded GPU engines for warm seek."""
+        self.interpolator.preserve_engines = True
+        self.stop(cleanup_dir=cleanup_dir)
+        if self._worker_thread is not None and self._worker_thread.is_alive():
+            return None
+        stream, enhancer, nvfg, lite, nv12_input = self._warm_refs
+        self._warm_refs = (None, None, None, None, None)
+        if enhancer is None and nvfg is None and lite is None and nv12_input is None:
+            return None
+        return WarmEngineBundle(
+            key=self.warm_key,
+            stream=stream,
+            enhancer=enhancer,
+            nvfg=nvfg,
+            lite=lite,
+            nv12_input=nv12_input,
+            rtx_graph=self.rtx_graph,
+        )
 
     def stop(self, cleanup_dir: bool = True) -> None:
         self.stop_event.set()

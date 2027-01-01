@@ -267,15 +267,20 @@ intent.update(allowed: true)
 precondition(!intent.wantsPlayback)
 print("Passed playback checks for delayed callbacks, foreground return, PiP and manual pause.")
 
-for interpolation in PlaybackMode.allCases {
+// Preferences saved before NV Balanced used the original engine's name in the multiplier key.
+for (savedMode, expectedMultiplier) in [("original", 1), ("rife2x", 2), ("rife4x", 4)] {
+    guard let interpolation = PlaybackMode(rawValue: savedMode) else { fatalError("Lost playback preference") }
     for enhancement in EnhanceMode.allCases {
         let effects = PlaybackEffects(interpolation: interpolation, enhancement: enhancement)
         precondition(effects.usesGateway == (interpolation != .original || enhancement != .off))
-        if enhancement != .off && interpolation == .original {
-            precondition(effects.interpolation.multiplier == 1)
-        }
+        precondition(effects.interpolation.multiplier == expectedMultiplier)
+        precondition(effects.interpolation.interpEngine == (expectedMultiplier == 1 ? nil : "nvfg_med"))
     }
 }
+let nvHealth = try JSONDecoder().decode(GatewayHealthResponse.self, from: Data(
+    #"{"ok":true,"cuda_available":true,"nvfg_available":true,"nvvfx_available":false}"#.utf8
+))
+precondition(nvHealth.nvfgAvailable == true && nvHealth.nvvfxAvailable == false)
 
 let verticalDrag = CGSize(width: 3, height: -40)
 precondition(PlayerGestureMath.dragMode(startX: 20, translation: verticalDrag, width: 320, zoom: 1) == .brightness)

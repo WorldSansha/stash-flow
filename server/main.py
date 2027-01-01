@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import gc
-import logging
 import os
 import re
 import shutil
@@ -18,8 +17,8 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from nvvfx_enhancer import EnhanceMode, is_nvvfx_available
-from nvvfx_framegen import InterpEngineMode, is_framegen_available
-from pipeline import ProbeError, TranscodeSession, probe_video, rewrite_to_local_stash
+from nvvfx_framegen import NV_BALANCED, InterpEngineMode, is_framegen_available
+from pipeline import ProbeError, TranscodeSession, WarmEngineBundle, probe_video, rewrite_to_local_stash
 from rife.lite422 import MotionEngine
 from wireless_debug import router as debug_router
 
@@ -27,46 +26,43 @@ SERVER_DIR = Path(__file__).resolve().parent
 HLS_ROOT = SERVER_DIR / "hls_cache"
 STASH_LOCAL_URL = os.environ.get("STASH_LOCAL_URL", "http://127.0.0.1:9999").rstrip("/")
 
-rife_model: MotionEngine | None = None
 session_lock = threading.Lock()
 active_session: TranscodeSession | None = None
 last_probe_error: dict | None = None
 
 
-def _stop_active_session_locked() -> None:
+def _stop_active_session_locked(*, keep_warm: bool = False) -> WarmEngineBundle | None:
     global active_session
     if active_session is not None:
         old = active_session
         active_session = None
+        if keep_warm:
+            bundle = old.stop_and_extract_warm(cleanup_dir=True)
+            del old
+            return bundle
         old.stop(cleanup_dir=True)
         del old
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.synchronize()
             torch.cuda.empty_cache()
+    return None
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global rife_model
     HLS_ROOT.mkdir(parents=True, exist_ok=True)
     # Clean leftover HLS directories from previous runs
     for child in HLS_ROOT.iterdir():
         if child.is_dir():
             shutil.rmtree(child, ignore_errors=True)
 
-    rife_model = MotionEngine()
-    try:
-        rife_model.load()
-    except (RuntimeError, ImportError, OSError, AttributeError) as exc:
-        # Keep independent RTX-only playback available without another RIFE model.
-        logging.getLogger(__name__).error("RIFE 4.22 Lite unavailable: %s", exc)
     yield
     with session_lock:
         _stop_active_session_locked()
 
 
-app = FastAPI(title="StashFlow RIFE Gateway", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="StashFlow Video Gateway", version="1.0.0", lifespan=lifespan)
 app.include_router(debug_router)
 app.add_middleware(
     CORSMiddleware,
@@ -85,7 +81,12 @@ class StartSessionRequest(BaseModel):
     bitrate_mbps: int = Field(default=16, ge=2, le=80)
     scale: float | None = Field(default=None)
     enhance: EnhanceMode = "off"
-    interp_engine: InterpEngineMode = "rife"
+    vsr_quality: int | None = Field(default=None)
+    # Old clients send a saved engine on every start and seek. Playback has a
+    # single engine, so accept those values without forwarding the preference.
+    interp_engine: InterpEngineMode = Field(
+        default=NV_BALANCED, description="兼容旧版客户端的引擎选项。2× 和 4× 固定使用 NV 均衡。"
+    )
     auto_dedup: bool = True
 
 
@@ -99,8 +100,9 @@ def health():
         # Older clients require both keys. Report only the backend, with memory undisclosed.
         "gpu": "CUDA" if cuda_available else "CPU",
         "vram_mb": 0,
-        "rife_loaded": rife_model is not None and rife_model.engine is not None,
-        "rife_version": rife_model.version if rife_model and rife_model.engine is not None else None,
+        "rife_loaded": False,
+        "rife_version": None,
+        "interp_engine": NV_BALANCED,
         "nvvfx_available": is_nvvfx_available(),
         "nvfg_available": is_framegen_available(),
         "last_probe_error": last_probe_error,
@@ -117,10 +119,8 @@ def start_session(req: StartSessionRequest, request: Request):
         raise HTTPException(status_code=422, detail="关闭补帧时请选择 RTX 画质增强，或直接播放原片")
     if req.enhance != "off" and not is_nvvfx_available():
         raise HTTPException(status_code=503, detail="RTX 画质增强不可用，请检查网关的 NVIDIA Video Effects SDK")
-    if req.multiplier > 1 and req.interp_engine != "rife" and not is_framegen_available():
-        raise HTTPException(status_code=503, detail="NVIDIA VideoFrameGeneration 不可用，请检查网关的 VFX SDK 1.3+")
-    if rife_model is None or (req.multiplier > 1 and req.interp_engine == "rife" and rife_model.engine is None):
-        raise HTTPException(status_code=503, detail="RIFE 4.22 Lite 未加载，请检查网关的 TensorRT 引擎")
+    if req.multiplier > 1 and not is_framegen_available():
+        raise HTTPException(status_code=503, detail="NV 均衡补帧不可用，请检查网关的 CUDA 和 VFX SDK 1.3+")
 
     raw_url = req.stream_url or f"{STASH_LOCAL_URL}/scene/{req.scene_id}/stream"
     local_url = rewrite_to_local_stash(raw_url, STASH_LOCAL_URL)
@@ -138,10 +138,11 @@ def start_session(req: StartSessionRequest, request: Request):
     clamped_start = min(req.start_sec, max(0.0, info.duration - 1.0)) if info.duration > 1.0 else 0.0
 
     with session_lock:
-        _stop_active_session_locked()
+        warm_bundle = _stop_active_session_locked(keep_warm=True)
         try:
             session = TranscodeSession(
-                model=rife_model,
+                # Only supplies the CUDA device and dtype. No TensorRT engine is loaded.
+                model=MotionEngine(),
                 stream_url=local_url,
                 hls_root=HLS_ROOT,
                 video_info=info,
@@ -149,19 +150,19 @@ def start_session(req: StartSessionRequest, request: Request):
                 multiplier=req.multiplier,
                 max_height=req.max_height,
                 bitrate_mbps=req.bitrate_mbps,
-                scale=req.scale if req.scale in (0.5, 1.0) else 1.0,
                 enhance=req.enhance,
                 auto_dedup=req.auto_dedup,
-                interp_engine=req.interp_engine,
+                warm_bundle=warm_bundle,
+                vsr_quality=req.vsr_quality if req.vsr_quality in (1, 2, 3, 4, 21, 23) else None,
             )
             session.start()
         except (RuntimeError, ValueError, OSError) as exc:
             # Only surface SDK identifiers and status codes, never the media URL.
-            detail = "RIFE 4.22 Lite 视频处理初始化失败" if req.multiplier > 1 else "RTX 视频处理初始化失败"
+            detail = "NV 均衡补帧初始化失败" if req.multiplier > 1 else "RTX 视频处理初始化失败"
             if isinstance(exc, torch.cuda.OutOfMemoryError):
                 detail = "可用显存不足，无法启动视频处理"
             elif re.fullmatch(r"Nv(?:VFX|CVImage)_\w+(?:\([\w=]+\))? failed: -?\d+", str(exc)):
-                detail = f"RTX 初始化失败（{info.width}×{info.height}） {exc}"
+                detail = f"{detail}（{info.width}×{info.height}） {exc}"
             elif isinstance(exc, OSError):
                 detail = "无法启动视频处理，请检查网关的 FFmpeg 和缓存目录"
             raise HTTPException(status_code=503, detail=detail) from exc
@@ -253,7 +254,7 @@ def test_player():
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>StashFlow RIFE 实时补帧测试台</title>
+  <title>StashFlow NV 均衡实时补帧测试台</title>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
   <style>
     body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0f1115; color: #f1f5f9; }
@@ -268,11 +269,11 @@ def test_player():
 </head>
 <body>
 <div class="wrap">
-  <h2>StashFlow RIFE CUDA FP16 实时补帧测试台</h2>
+  <h2>StashFlow NV 均衡实时补帧测试台</h2>
   <div class="bar">
     <label>Scene ID <input id="sceneId" required style="width:90px" /></label>
     <label>起播秒数 <input id="startSec" type="number" value="0" min="0" style="width:80px" /></label>
-    <label>RIFE 补帧
+    <label>NV 均衡补帧
       <select id="mult">
         <option value="1">关闭（仅 RTX）</option>
         <option value="2" selected>2x</option>
@@ -348,7 +349,8 @@ async function startStream() {
     const r = await fetch('/api/sessions/' + currentSessionId);
     if (!r.ok) return;
     const t = await r.json();
-    const fxTag = t.enhance_label ? ` | ${t.enhance_label}` : '';
+    const engine = t.interp_engine === 'nvfg_med' ? ` | NV 均衡 ${t.multiplier}×` : '';
+    const fxTag = engine + (t.enhance_label ? ` | ${t.enhance_label}` : '');
     const source = t.duplicate_cadence !== 'none'
       ? `标称 ${t.src_fps} → 有效 ${t.effective_src_fps} fps（${t.duplicate_cadence}）`
       : `片源 ${t.src_fps} fps`;

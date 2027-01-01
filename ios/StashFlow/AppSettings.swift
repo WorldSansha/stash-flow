@@ -48,7 +48,7 @@ final class AppSettings: ObservableObject {
     @AppStorage("rifeMaxHeight") var rifeMaxHeight: Int = 1080
     @AppStorage("rifeBitrateMbps") var rifeBitrateMbps: Int = 16
     @AppStorage("rifeEnhanceMode") var rifeEnhanceModeRaw: String = EnhanceMode.off.rawValue
-    @AppStorage("interpEngine") var interpEngineRaw: String = InterpEngine.rife.rawValue
+    @AppStorage("rtxVsrQuality") var rtxVsrQuality: Int = 0
     @AppStorage("defaultPlaybackMode") var defaultPlaybackModeRaw: String = PlaybackMode.original.rawValue
     @AppStorage("tapCardOpensDetail") var tapCardOpensDetail: Bool = true
     @AppStorage("accentPreset") var accentPresetRaw: String = AccentPreset.abyssWhite.rawValue
@@ -159,11 +159,6 @@ final class AppSettings: ObservableObject {
     var rifeEnhanceMode: EnhanceMode {
         get { EnhanceMode(rawValue: rifeEnhanceModeRaw) ?? .off }
         set { rifeEnhanceModeRaw = newValue.rawValue }
-    }
-
-    var interpEngine: InterpEngine {
-        get { InterpEngine(rawValue: interpEngineRaw) ?? .rife }
-        set { interpEngineRaw = newValue.rawValue }
     }
 
     nonisolated static func normalizeBaseURL(_ raw: String) -> String {

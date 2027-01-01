@@ -187,6 +187,36 @@ __device__ __forceinline__ int y_bt601_u8(int r, int g, int b) {
     return 16 + ((8414 * r + 16519 * g + 3208 * b + 16640) >> 15);
 }
 
+// Fast dedicated 2x2-block RGBA8 -> BT.601 limited-range NV12 using 64-bit uint2 loads.
+extern "C" __global__ void output_rgba_to_nv12_fast(
+        const uint2 *__restrict__ rgba2, unsigned short *__restrict__ nv12,
+        int width, int height) {
+    const int bx = blockIdx.x * blockDim.x + threadIdx.x;
+    const int by = blockIdx.y * blockDim.y + threadIdx.y;
+    const int pitch = width >> 1;
+    if (bx >= pitch || by >= (height >> 1)) return;
+
+    int R = 0, G = 0, B = 0;
+    #pragma unroll
+    for (int dy = 0; dy < 2; ++dy) {
+        const int py = (by << 1) + dy;
+        const uint2 pair = rgba2[py * pitch + bx];
+        const unsigned p0 = pair.x;
+        const unsigned p1 = pair.y;
+        const int r0 = p0 & 0xff, g0 = (p0 >> 8) & 0xff, b0 = (p0 >> 16) & 0xff;
+        const int r1 = p1 & 0xff, g1 = (p1 >> 8) & 0xff, b1 = (p1 >> 16) & 0xff;
+        const int y0 = y_bt601_u8(r0, g0, b0);
+        const int y1 = y_bt601_u8(r1, g1, b1);
+        nv12[py * pitch + bx] = (unsigned short)(y0 | (y1 << 8));
+        R += r0 + r1;
+        G += g0 + g1;
+        B += b0 + b1;
+    }
+    const int u = min(255, max(0, 128 + ((-4857 * R - 9535 * G + 14392 * B + 65536) >> 17)));
+    const int v = min(255, max(0, 128 + ((14392 * R - 12052 * G - 2340 * B + 65536) >> 17)));
+    nv12[(height + by) * pitch + bx] = (unsigned short)(u | (v << 8));
+}
+
 // Fused 2x2-block RGBA8 -> optional planar FP16 RGB + BT.601 limited-range NV12.
 // Avoids re-reading the 4K FP16 RGB frame in Pack420 (~50 MB saved per input frame).
 extern "C" __global__ void output_rgba_to_rgb_f16_and_nv12(
@@ -286,6 +316,7 @@ class SuperResConverter:
         self._output_vec4 = ct.c_void_p()
         self._output_rgba_f16 = ct.c_void_p()
         self._output_rgba_f16_nv12 = ct.c_void_p()
+        self._output_rgba_nv12_fast = ct.c_void_p()
         ptx = _compile(*torch.cuda.get_device_capability(device))
         _check(self._driver.cuModuleLoadData(ct.byref(self._module), ptx), "cuModuleLoadData")
         try:
@@ -300,6 +331,7 @@ class SuperResConverter:
                 (self._output_vec4, b"output_rgb_vec4"),
                 (self._output_rgba_f16, b"output_rgba_to_rgb_f16"),
                 (self._output_rgba_f16_nv12, b"output_rgba_to_rgb_f16_and_nv12"),
+                (self._output_rgba_nv12_fast, b"output_rgba_to_nv12_fast"),
             ):
                 _check(self._driver.cuModuleGetFunction(ct.byref(kernel), self._module, name),
                        "cuModuleGetFunction")
@@ -406,6 +438,19 @@ class SuperResConverter:
         pitch = self._out_w // 2
         half_h = self._out_h // 2
         grid = ((pitch + 31) // 32, (half_h + 7) // 8)
+        if dst_rgb is None and src.data_ptr() % 8 == 0:
+            args = [
+                ct.c_void_p(src.data_ptr()),
+                ct.c_void_p(dst_nv12.data_ptr()),
+                ct.c_int(self._out_w),
+                ct.c_int(self._out_h),
+            ]
+            argv = (ct.c_void_p * len(args))(*(ct.addressof(arg) for arg in args))
+            _check(self._driver.cuLaunchKernel(
+                self._output_rgba_nv12_fast, *grid, 1, 32, 8, 1, 0,
+                ct.c_void_p(stream.cuda_stream), argv, None,
+            ), "cuLaunchKernel")
+            return
         args = [
             ct.c_void_p(src.data_ptr()),
             ct.c_void_p(dst_rgb.data_ptr() if dst_rgb is not None else 0),

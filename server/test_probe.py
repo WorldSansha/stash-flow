@@ -25,7 +25,7 @@ class ProbeTests(unittest.TestCase):
                 pass
 
         with ThreadingHTTPServer(("127.0.0.1", 0), Missing) as server, \
-                patch.object(main, "rife_model", SimpleNamespace(engine=object())), \
+                patch.object(main, "is_framegen_available", return_value=True), \
                 patch.object(main, "active_session") as playing, patch.object(main, "last_probe_error", None):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()

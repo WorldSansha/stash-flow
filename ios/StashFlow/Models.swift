@@ -2,24 +2,26 @@ import Foundation
 
 enum PlaybackMode: String, CaseIterable, Identifiable {
     case original = "original"
-    case rife2x = "rife2x"
-    case rife4x = "rife4x"
+    // Keep the stored multiplier when upgrading from the RIFE selector.
+    case x2 = "rife2x"
+    case x4 = "rife4x"
 
     var id: String { rawValue }
+    var interpEngine: String? { self == .original ? nil : "nvfg_med" }
 
     var title: String {
         switch self {
         case .original: return "关闭"
-        case .rife2x: return "2×"
-        case .rife4x: return "4×"
+        case .x2: return "2×"
+        case .x4: return "4×"
         }
     }
 
     var multiplier: Int {
         switch self {
         case .original: return 1
-        case .rife2x: return 2
-        case .rife4x: return 4
+        case .x2: return 2
+        case .x4: return 4
         }
     }
 }
@@ -42,46 +44,18 @@ enum EnhanceMode: String, CaseIterable, Identifiable {
     }
 }
 
-enum InterpEngine: String, CaseIterable, Identifiable {
-    case rife = "rife"
-    case nvfgLow = "nvfg_low"
-    case nvfgMed = "nvfg_med"
-    case nvfgHigh = "nvfg_high"
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .rife: return "RIFE 4.22"
-        case .nvfgLow: return "NV 流畅"
-        case .nvfgMed: return "NV 均衡"
-        case .nvfgHigh: return "NV 极致"
-        }
-    }
-
-    var shortLabel: String {
-        switch self {
-        case .rife: return "RIFE"
-        case .nvfgLow: return "NV-Low"
-        case .nvfgMed: return "NV-Med"
-        case .nvfgHigh: return "NV-High"
-        }
-    }
-}
-
 struct PlaybackEffects: Equatable {
     var interpolation: PlaybackMode
     var enhancement: EnhanceMode
-    var engine: InterpEngine = .rife
 
-    static let direct = PlaybackEffects(interpolation: .original, enhancement: .off, engine: .rife)
+    static let direct = PlaybackEffects(interpolation: .original, enhancement: .off)
     var usesGateway: Bool { interpolation != .original || enhancement != .off }
 
     var title: String {
         if interpolation == .original {
             return enhancement == .off ? "原画直连" : "RTX \(enhancement.title)"
         }
-        return "\(engine.shortLabel) \(interpolation.title)" + (enhancement == .off ? "" : " · RTX")
+        return "NV 均衡 \(interpolation.title)" + (enhancement == .off ? "" : " · RTX")
     }
 }
 
@@ -612,6 +586,7 @@ struct GatewaySessionResponse: Codable {
     let outFps: Double
     let startSec: Double
     let multiplier: Int
+    let interpEngine: String?
     let enhance: String?
     let enhanceLabel: String?
 
@@ -627,6 +602,7 @@ struct GatewaySessionResponse: Codable {
         case outFps = "out_fps"
         case startSec = "start_sec"
         case multiplier
+        case interpEngine = "interp_engine"
         case enhance
         case enhanceLabel = "enhance_label"
     }
@@ -642,6 +618,7 @@ struct GatewaySessionTelemetry: Codable {
     let outWidth: Int
     let outHeight: Int
     let outFps: Double
+    let interpEngine: String?
     let enhance: String?
     let enhanceLabel: String?
 
@@ -655,6 +632,7 @@ struct GatewaySessionTelemetry: Codable {
         case outWidth = "out_width"
         case outHeight = "out_height"
         case outFps = "out_fps"
+        case interpEngine = "interp_engine"
         case enhance
         case enhanceLabel = "enhance_label"
     }
@@ -663,15 +641,13 @@ struct GatewaySessionTelemetry: Codable {
 struct GatewayHealthResponse: Codable {
     let ok: Bool
     let cudaAvailable: Bool
-    let rifeLoaded: Bool
-    let rifeVersion: Double?
+    let nvfgAvailable: Bool?
     let nvvfxAvailable: Bool?
 
     enum CodingKeys: String, CodingKey {
         case ok
         case cudaAvailable = "cuda_available"
-        case rifeLoaded = "rife_loaded"
-        case rifeVersion = "rife_version"
+        case nvfgAvailable = "nvfg_available"
         case nvvfxAvailable = "nvvfx_available"
     }
 }

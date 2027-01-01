@@ -44,7 +44,7 @@ class NativeLiteTests(unittest.TestCase):
                                (4096, 1728, (1280, 540)), (854, 480, (854, 480))):
             self.assertEqual(motion_size(w, h), expected)
 
-    def test_2x_and_4x_all_sizes_with_and_without_rtx(self):
+    def test_explicit_offline_lite_2x_and_4x_with_and_without_rtx(self):
         model = SimpleNamespace(device=torch.device("cuda"), engine=object(), fp16=True)
         with (tempfile.TemporaryDirectory() as folder, patch("pipeline.os") as system,
               patch("pipeline.Lite422") as lite, patch("pipeline.Nv12Input"),
@@ -69,7 +69,8 @@ class NativeLiteTests(unittest.TestCase):
                     (720, 1280, 0, "denoise_strong", (720, 1280), False),
                 ):
                     info = VideoInfo(60, w, h, 30, True, "h264", "aac", "bt709")
-                    session = TranscodeSession(model, "sample", Path(folder), info, 4.5, mult, cap, 16, enhance=mode)
+                    session = TranscodeSession(model, "sample", Path(folder), info, 4.5, mult, cap, 16,
+                                               enhance=mode, interp_engine="rife")
                     self.assertIs(worker.call_args.kwargs["model"], lite.return_value)
                     self.assertEqual((session.out_w, session.out_h), out)
                     self.assertEqual((session.rife_version, session.out_fps), (4.22, mult*30))
@@ -77,16 +78,3 @@ class NativeLiteTests(unittest.TestCase):
                     self.assertEqual(worker.call_args.kwargs["enhancer"] is not None, mode != "off")
                     self.assertIn("4.500", session._decoder_command())
                     session.stop()
-
-    def test_missing_engine_does_not_replace_an_active_session(self):
-        import main
-        from fastapi import HTTPException
-        with (patch.object(main, "rife_model", SimpleNamespace(engine=None)),
-              patch.object(main, "active_session") as playing, patch.object(main, "probe_video") as probe):
-            for mult in (2, 4):
-                with self.assertRaises(HTTPException) as error:
-                    main.start_session(main.StartSessionRequest(scene_id="test", multiplier=mult), Mock())
-                self.assertEqual(error.exception.status_code, 503)
-                self.assertIn("4.22", error.exception.detail)
-            probe.assert_not_called()
-            playing.stop.assert_not_called()

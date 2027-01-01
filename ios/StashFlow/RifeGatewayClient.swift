@@ -7,7 +7,7 @@ enum GatewayError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidURL:
-            return "RIFE 网关地址无效，请在设置中检查"
+            return "补帧网关地址无效，请在设置中检查"
         case let .serverError(msg):
             return msg
         }
@@ -22,7 +22,8 @@ private struct StartSessionPayload: Encodable {
     let maxHeight: Int
     let bitrateMbps: Int
     let enhance: String
-    let interpEngine: String
+    let interpEngine: String?
+    let vsrQuality: Int?
 
     enum CodingKeys: String, CodingKey {
         case sceneId = "scene_id"
@@ -33,6 +34,7 @@ private struct StartSessionPayload: Encodable {
         case bitrateMbps = "bitrate_mbps"
         case enhance
         case interpEngine = "interp_engine"
+        case vsrQuality = "vsr_quality"
     }
 }
 
@@ -60,11 +62,10 @@ final class RifeGatewayClient {
         sceneId: String,
         streamUrl: String?,
         startSec: Double,
-        multiplier: Int,
+        effects: PlaybackEffects,
         maxHeight: Int,
         bitrateMbps: Int,
-        enhance: String = "off",
-        interpEngine: String = "rife"
+        vsrQuality: Int = 0
     ) async throws -> GatewaySessionResponse {
         guard let url = StashAPI.endpointURL(baseURL: baseURL, path: "/api/sessions") else {
             throw GatewayError.invalidURL
@@ -78,11 +79,12 @@ final class RifeGatewayClient {
                 sceneId: sceneId,
                 streamUrl: streamUrl,
                 startSec: max(0, startSec),
-                multiplier: multiplier,
+                multiplier: effects.interpolation.multiplier,
                 maxHeight: maxHeight,
                 bitrateMbps: bitrateMbps,
-                enhance: enhance,
-                interpEngine: interpEngine
+                enhance: effects.enhancement.rawValue,
+                interpEngine: effects.interpolation.interpEngine,
+                vsrQuality: vsrQuality > 0 ? vsrQuality : nil
             )
         )
 

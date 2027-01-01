@@ -190,7 +190,7 @@ struct PlayerView: View {
                 // Gesture capture layer
                 gestureLayer(in: geo.size)
 
-                // Live Subtitle Overlay (works in BOTH Original & RIFE modes!)
+                // Live subtitles for direct and gateway playback.
                 if let subText = subtitleManager.activeText(at: vm.currentTime) {
                     VStack {
                         Spacer()
@@ -223,7 +223,7 @@ struct PlayerView: View {
                     .allowsHitTesting(false)
                 }
 
-                // Buffering / RIFE Startup Overlay
+                // Buffering / gateway startup overlay
                 if expanded && (vm.isBuffering || vm.isStartingGateway || !vm.hasStartedPlaying) && !vm.waitingForPlay && vm.errorMessage == nil {
                     VStack(spacing: 12) {
                         ProgressView()
@@ -548,8 +548,7 @@ struct PlayerView: View {
             } else {
                 let effects = PlaybackEffects(
                     interpolation: initialMode ?? settings.defaultPlaybackMode,
-                    enhancement: initialMode == .original ? .off : settings.rifeEnhanceMode,
-                    engine: settings.interpEngine
+                    enhancement: initialMode == .original ? .off : settings.rifeEnhanceMode
                 )
                 startScene(currentScene, startAt: initialStartTime, effects: effects)
             }
@@ -1543,36 +1542,13 @@ struct PlayerView: View {
             }
         )
         return drawerSection("播放画质") {
-            Text("补帧倍率").font(.subheadline.weight(.medium))
-            Picker("补帧倍率", selection: selection.interpolation) {
+            Text("NV 均衡补帧").font(.subheadline.weight(.medium))
+            Picker("NV 均衡补帧", selection: selection.interpolation) {
                 ForEach(PlaybackMode.allCases) { mode in
                     Text(mode.title).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
-
-            if vm.effects.interpolation != .original {
-                Text("补帧引擎").font(.subheadline.weight(.medium))
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                    ForEach(InterpEngine.allCases) { eng in
-                        let selected = vm.effects.engine == eng
-                        Button {
-                            selection.engine.wrappedValue = eng
-                        } label: {
-                            Text(eng.title)
-                                .font(.subheadline.weight(.medium))
-                                .lineLimit(1).minimumScaleFactor(0.8)
-                                .frame(maxWidth: .infinity, minHeight: 38)
-                                .foregroundColor(selected ? settings.accentInkColor : SFTheme.ink)
-                                .background(selected ? settings.accentColor : Color.white.opacity(0.09),
-                                            in: RoundedRectangle(cornerRadius: 9))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("player.engine.\(eng.id)")
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }
-            }
 
             Divider()
             Text("RTX 画质增强").font(.subheadline.weight(.medium))
@@ -1605,7 +1581,24 @@ struct PlayerView: View {
                     .foregroundColor(.secondary)
             }
             if vm.effects.enhancement == .superres {
-                Text("达到输出分辨率上限时只去噪。可在设置中调整上限。")
+                let qualityBinding = Binding<Int>(
+                    get: { settings.rtxVsrQuality },
+                    set: { next in
+                        guard next != settings.rtxVsrQuality else { return }
+                        settings.rtxVsrQuality = next
+                        playbackRate = 1
+                        vm.startPlaybackForSettingsChange(scene: currentScene, settings: settings)
+                    }
+                )
+                Text("超分档位").font(.subheadline.weight(.medium))
+                Picker("超分档位", selection: qualityBinding) {
+                    Text("自动").tag(0)
+                    Text("Q4").tag(4)
+                    Text("Q3").tag(3)
+                    Text("Q2").tag(2)
+                }
+                .pickerStyle(.segmented)
+                Text("自动：≤1440p 或 4K60 用 Q4，4K120 用 Q3。达到分辨率上限时只去噪。")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
@@ -2489,7 +2482,13 @@ final class PlayerViewModel: ObservableObject {
         effects = next
         settings.defaultPlaybackMode = next.interpolation
         settings.rifeEnhanceMode = next.enhancement
-        settings.interpEngine = next.engine
+        startPlayback(at: currentTime, scene: scene, settings: settings, keepLastFrame: true, showStartBanner: true)
+    }
+
+    func startPlaybackForSettingsChange(scene: StashScene, settings: AppSettings) {
+        guard effects.usesGateway, canInteract, localFile == nil else { return }
+        waitingForPlay = !intent.wantsPlayback
+        requestedRate = 1
         startPlayback(at: currentTime, scene: scene, settings: settings, keepLastFrame: true, showStartBanner: true)
     }
 
@@ -2620,8 +2619,7 @@ final class PlayerViewModel: ObservableObject {
         let rawStream = settings.resolveStashMediaURL(scene.paths.stream)?.absoluteString
         let height = settings.rifeMaxHeight
         let bitrate = settings.rifeBitrateMbps
-        let enhance = selection.enhancement.rawValue
-        let interpEngine = selection.engine.rawValue
+        let vsrQuality = settings.rtxVsrQuality
         activeTask = Task { [weak self] in
             await previousStart?.value
             guard !Task.isCancelled, self != nil else { return }
@@ -2632,9 +2630,9 @@ final class PlayerViewModel: ObservableObject {
                 let request = Task {
                     try await gateway.startSession(
                         baseURL: gatewayURL, sceneId: scene.id, streamUrl: rawStream,
-                        startSec: startSec, multiplier: selection.interpolation.multiplier,
-                        maxHeight: height, bitrateMbps: bitrate, enhance: enhance,
-                        interpEngine: interpEngine
+                        startSec: startSec, effects: selection,
+                        maxHeight: height, bitrateMbps: bitrate,
+                        vsrQuality: vsrQuality
                     )
                 }
                 let res = try await request.value
@@ -2648,7 +2646,8 @@ final class PlayerViewModel: ObservableObject {
                 self.activeSessionId = res.sessionId
                 self.streamStartOffset = res.startSec
                 self.currentTime = res.startSec
-                self.telemetryLine = self.outputSummary(height: res.outHeight, fps: res.outFps, label: res.enhanceLabel)
+                self.telemetryLine = self.outputSummary(height: res.outHeight, fps: res.outFps,
+                                                        engine: res.interpEngine, label: res.enhanceLabel)
 
                 guard let hlsURL = settings.resolveGatewayURL(res.hlsUrl) else {
                     throw GatewayError.invalidURL
@@ -2763,9 +2762,11 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    private func outputSummary(height: Int, fps: Double, label: String?) -> String {
+    private func outputSummary(height: Int, fps: Double, engine: String?, label: String?) -> String {
         var parts = ["\(height)p", String(format: "%.0f fps", fps)]
-        if effects.interpolation != .original { parts.append("\(effects.engine.shortLabel) \(effects.interpolation.title)") }
+        if let requested = effects.interpolation.interpEngine {
+            parts.append(engine == requested ? "NV 均衡 \(effects.interpolation.title)" : "网关未确认 NV 均衡")
+        }
         // A gateway can deliver interpolated frames without the requested RTX effect.
         if let label, !label.isEmpty { parts.append(label) }
         else if effects.enhancement != .off { parts.append(label == nil ? "网关未确认 RTX" : "RTX 未生效") }
@@ -2779,7 +2780,8 @@ final class PlayerViewModel: ObservableObject {
             while !Task.isCancelled {
                 if let t = try? await gateway.fetchTelemetry(baseURL: gatewayURL, sessionId: sessionId) {
                     guard let self, !Task.isCancelled else { break }
-                    let output = self.outputSummary(height: t.outHeight, fps: t.outFps, label: t.enhanceLabel)
+                    let output = self.outputSummary(height: t.outHeight, fps: t.outFps,
+                                                    engine: t.interpEngine, label: t.enhanceLabel)
                     self.telemetryLine = output + String(format: "（实时生成 %.1f fps）", t.avgOutFps)
                     if let err = t.error, !err.isEmpty {
                         self.errorMessage = err
