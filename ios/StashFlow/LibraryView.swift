@@ -236,7 +236,7 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func sceneItemView(for scene: StashScene) -> some View {
-        let card = SceneCardView(
+        SceneCardView(
             scene: scene,
             thumbnailURL: settings.resolveStashMediaURL(scene.paths.screenshot),
             apiKey: settings.stashAPIKey,
@@ -263,20 +263,6 @@ struct LibraryView: View {
                 screenshotURL: settings.resolveStashMediaURL(scene.paths.screenshot),
                 apiKey: settings.stashAPIKey
             )
-        }
-
-        if settings.tapCardOpensDetail {
-            NavigationLink {
-                SceneDetailView(scene: scene)
-            } label: {
-                card
-            }
-            .buttonStyle(.plain)
-        } else {
-            card
-                .onTapGesture {
-                    launchScene(scene, mode: nil)
-                }
         }
     }
 
@@ -675,32 +661,20 @@ struct SceneCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            BoundedAsyncImage(
-                url: thumbnailURL,
-                apiKey: apiKey,
-                aspectRatio: 16 / 9,
-                contentMode: .fill
-            ) {
-                Image(systemName: "film")
-                    .font(.title2)
-                    .foregroundColor(SFTheme.muted.opacity(0.6))
-            }
-            .overlay(alignment: .topLeading) {
-                // AbyssStash tiered rating banner
-                if let star = scene.starRating {
-                    let colors = SFTheme.ratingTierColors(for: star)
-                    HStack(spacing: 3) {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 10))
-                        Text(String(format: "%.1f", star))
-                            .font(.system(size: 12, weight: .bold).monospacedDigit())
+            // Thumbnail: tapping opens Detail (or Plays directly based on setting), while play icon always plays
+            Group {
+                if settings.tapCardOpensDetail {
+                    NavigationLink {
+                        SceneDetailView(scene: scene)
+                    } label: {
+                        thumbnailBody
                     }
-                    .foregroundColor(colors.fg)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(colors.bg)
-                    .clipShape(Capsule())
-                    .padding(9)
+                    .buttonStyle(.plain)
+                } else {
+                    thumbnailBody
+                        .onTapGesture {
+                            onQuickPlay()
+                        }
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -726,66 +700,39 @@ struct SceneCardView: View {
                 }
                 .padding(9)
             }
-            .overlay(alignment: .bottomLeading) {
-                // AbyssStash bottom-left spec & duration pills (lifted if progress bar present)
-                HStack(spacing: 5) {
-                    if let res = scene.resolutionLabel {
-                        Text(res.uppercased())
-                            .font(.system(size: 11, weight: .bold))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 4)
-                            .background(.black.opacity(0.72))
-                            .foregroundColor(SFTheme.ink)
-                            .clipShape(Capsule())
-                            .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 1))
-                    }
-                    if scene.durationSeconds > 0 {
-                        Text(scene.formattedDuration)
-                            .font(.system(size: 11, weight: .bold).monospacedDigit())
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 4)
-                            .background(.black.opacity(0.72))
-                            .foregroundColor(SFTheme.ink)
-                            .clipShape(Capsule())
-                            .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 1))
-                    }
-                }
-                .padding(.leading, 9)
-                .padding(.bottom, scene.resumeProgress != nil ? 22 : 9)
-            }
-            .overlay(alignment: .bottom) {
-                // AbyssStash floating 6px pill progress bar
-                if let progress = scene.resumeProgress {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(Color.black.opacity(0.66))
-                            Capsule()
-                                .fill(SFTheme.ink.opacity(0.92))
-                                .frame(width: max(6, geo.size.width * progress))
-                        }
-                    }
-                    .frame(height: 5)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 9)
-                }
-            }
 
-            // Card Body (AbyssStash .card-section)
+            // Card Body (Title, clickable Studio, clickable Performer avatars, clickable Tag chips!)
             VStack(alignment: .leading, spacing: 6) {
-                Text(scene.displayTitle)
-                    .font(.system(size: 15.5, weight: .bold))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .foregroundColor(SFTheme.ink)
+                NavigationLink {
+                    SceneDetailView(scene: scene)
+                } label: {
+                    Text(scene.displayTitle)
+                        .font(.system(size: 15.5, weight: .bold))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .foregroundColor(SFTheme.ink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
 
                 HStack(spacing: 8) {
-                    if let date = scene.date, !date.isEmpty {
+                    if let studio = scene.studio, !studio.name.isEmpty {
+                        NavigationLink {
+                            LibraryView(
+                                title: studio.name,
+                                initialFilter: SceneQueryFilter(studioId: studio.id, studioName: studio.name),
+                                isRootTab: false
+                            )
+                        } label: {
+                            Text(studio.name)
+                                .foregroundColor(SFTheme.gold)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                    } else if let date = scene.date, !date.isEmpty {
                         Text(date)
-                    } else if let studio = scene.studio?.name, !studio.isEmpty {
-                        Text(studio)
-                            .foregroundColor(SFTheme.gold)
                     }
+
                     Spacer(minLength: 4)
                     if let captions = scene.captions, !captions.isEmpty {
                         Image(systemName: "captions.bubble.fill")
@@ -802,7 +749,7 @@ struct SceneCardView: View {
                 .font(.caption2)
                 .foregroundColor(SFTheme.muted)
 
-                // AbyssStash Footer Strip: overlapping performer avatars + frosted tag chips
+                // AbyssStash Footer Strip: EVERY performer avatar & tag chip is a real NavigationLink!
                 let performers = scene.performers ?? []
                 let tags = scene.tags ?? []
                 if !performers.isEmpty || !tags.isEmpty {
@@ -812,23 +759,32 @@ struct SceneCardView: View {
 
                     HStack(spacing: 8) {
                         if !performers.isEmpty {
-                            HStack(spacing: -10) {
+                            HStack(spacing: -8) {
                                 ForEach(performers.prefix(3)) { perf in
-                                    SFTheme.surfaceElevated
-                                        .frame(width: 30, height: 30)
-                                        .overlay(alignment: .top) {
-                                            CachedAsyncImage(
-                                                url: settings.resolveStashMediaURL(perf.imagePath),
-                                                apiKey: apiKey,
-                                                contentMode: .fill
-                                            ) {
-                                                Image(systemName: "person.fill")
-                                                    .font(.caption2)
-                                                    .foregroundColor(SFTheme.muted)
+                                    NavigationLink {
+                                        LibraryView(
+                                            title: perf.name,
+                                            initialFilter: SceneQueryFilter(performerId: perf.id, performerName: perf.name),
+                                            isRootTab: false
+                                        )
+                                    } label: {
+                                        SFTheme.surfaceElevated
+                                            .frame(width: 30, height: 30)
+                                            .overlay(alignment: .top) {
+                                                CachedAsyncImage(
+                                                    url: settings.resolveStashMediaURL(perf.imagePath),
+                                                    apiKey: apiKey,
+                                                    contentMode: .fill
+                                                ) {
+                                                    Image(systemName: "person.fill")
+                                                        .font(.caption2)
+                                                        .foregroundColor(SFTheme.muted)
+                                                }
                                             }
-                                        }
-                                        .clipShape(Circle())
-                                        .overlay(Circle().stroke(SFTheme.surfaceElevated, lineWidth: 1.5))
+                                            .clipShape(Circle())
+                                            .overlay(Circle().stroke(SFTheme.surfaceElevated, lineWidth: 1.5))
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                         }
@@ -838,24 +794,38 @@ struct SceneCardView: View {
                         if !tags.isEmpty {
                             HStack(spacing: 4) {
                                 ForEach(tags.prefix(2)) { tag in
-                                    Text(tag.name)
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundColor(SFTheme.accent)
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3.5)
-                                        .background(SFTheme.accent.opacity(0.12))
-                                        .clipShape(Capsule())
-                                        .overlay(Capsule().stroke(SFTheme.accent.opacity(0.26), lineWidth: 0.8))
+                                    NavigationLink {
+                                        LibraryView(
+                                            title: "#\(tag.name)",
+                                            initialFilter: SceneQueryFilter(tagId: tag.id, tagName: tag.name),
+                                            isRootTab: false
+                                        )
+                                    } label: {
+                                        Text(tag.name)
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundColor(SFTheme.accent)
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 3.5)
+                                            .background(SFTheme.accent.opacity(0.12))
+                                            .clipShape(Capsule())
+                                            .overlay(Capsule().stroke(SFTheme.accent.opacity(0.26), lineWidth: 0.8))
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                                 if tags.count > 2 {
-                                    Text("+\(tags.count - 2)")
-                                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                                        .foregroundColor(SFTheme.inkSoft)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 3.5)
-                                        .background(SFTheme.surface.opacity(0.7))
-                                        .clipShape(Capsule())
+                                    NavigationLink {
+                                        SceneDetailView(scene: scene)
+                                    } label: {
+                                        Text("+\(tags.count - 2)")
+                                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                            .foregroundColor(SFTheme.inkSoft)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 3.5)
+                                            .background(SFTheme.surface.opacity(0.7))
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                         }
@@ -872,6 +842,77 @@ struct SceneCardView: View {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(SFTheme.border, lineWidth: 1)
         )
-        .contentShape(Rectangle())
+    }
+
+    private var thumbnailBody: some View {
+        BoundedAsyncImage(
+            url: thumbnailURL,
+            apiKey: apiKey,
+            aspectRatio: 16 / 9,
+            contentMode: .fill
+        ) {
+            Image(systemName: "film")
+                .font(.title2)
+                .foregroundColor(SFTheme.muted.opacity(0.6))
+        }
+        .overlay(alignment: .topLeading) {
+            if let star = scene.starRating {
+                let colors = SFTheme.ratingTierColors(for: star)
+                HStack(spacing: 3) {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 10))
+                    Text(String(format: "%.1f", star))
+                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                }
+                .foregroundColor(colors.fg)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(colors.bg)
+                .clipShape(Capsule())
+                .padding(9)
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            HStack(spacing: 5) {
+                if let res = scene.resolutionLabel {
+                    Text(res.uppercased())
+                        .font(.system(size: 11, weight: .bold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(.black.opacity(0.72))
+                        .foregroundColor(SFTheme.ink)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 1))
+                }
+                if scene.durationSeconds > 0 {
+                    Text(scene.formattedDuration)
+                        .font(.system(size: 11, weight: .bold).monospacedDigit())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(.black.opacity(0.72))
+                        .foregroundColor(SFTheme.ink)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 1))
+                }
+            }
+            .padding(.leading, 9)
+            .padding(.bottom, scene.resumeProgress != nil ? 22 : 9)
+        }
+        .overlay(alignment: .bottom) {
+            if let progress = scene.resumeProgress {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.black.opacity(0.66))
+                        Capsule()
+                            .fill(SFTheme.ink.opacity(0.92))
+                            .frame(width: max(6, geo.size.width * progress))
+                    }
+                }
+                .frame(height: 5)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 9)
+            }
+        }
     }
 }

@@ -70,6 +70,13 @@ private struct ReelFeed: View {
     @State private var paused = false
     @State private var dragOffsetY: CGFloat = 0
     @State private var launchRequest: PlaybackLaunchRequest?
+    @State private var drilldownFilter: ReelsDrilldown?
+
+    private struct ReelsDrilldown: Identifiable {
+        let id = UUID()
+        let title: String
+        let filter: SceneQueryFilter
+    }
 
     private let api = StashAPI()
 
@@ -77,7 +84,7 @@ private struct ReelFeed: View {
         ZStack {
             if entries.indices.contains(index) {
                 let entry = entries[index]
-                if phase == .active, launchRequest == nil {
+                if phase == .active, launchRequest == nil, drilldownFilter == nil {
                     ReelPlayback(entry: entry, isMuted: isMuted, paused: $paused)
                         .id(entry.id)
                         .ignoresSafeArea()
@@ -164,6 +171,21 @@ private struct ReelFeed: View {
             )
             .environmentObject(settings)
         }
+        .sheet(item: $drilldownFilter) { target in
+            NavigationStack {
+                LibraryView(
+                    title: target.title,
+                    initialFilter: target.filter,
+                    isRootTab: false
+                )
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { drilldownFilter = nil }
+                    }
+                }
+            }
+            .environmentObject(settings)
+        }
     }
 
     private func details(_ entry: ReelEntry) -> some View {
@@ -193,23 +215,39 @@ private struct ReelFeed: View {
                 if scene.durationSeconds > 0 {
                     Text(scene.formattedDuration).font(.caption2.monospacedDigit())
                 }
-                if let studio = scene.studio?.name, !studio.isEmpty {
-                    Text(studio)
-                        .font(.caption)
-                        .foregroundColor(SFTheme.lavender)
-                        .lineLimit(1)
+                if let studio = scene.studio, !studio.name.isEmpty {
+                    Button {
+                        drilldownFilter = ReelsDrilldown(
+                            title: studio.name,
+                            filter: SceneQueryFilter(studioId: studio.id, studioName: studio.name)
+                        )
+                    } label: {
+                        Text(studio.name)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SFTheme.gold)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             if !tags.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(tags.prefix(6)) { tag in
-                            Text("#\(tag.name)")
-                                .font(.caption2.weight(.medium))
-                                .foregroundColor(SFTheme.skyBlue)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(.black.opacity(0.48), in: Capsule())
+                            Button {
+                                drilldownFilter = ReelsDrilldown(
+                                    title: "#\(tag.name)",
+                                    filter: SceneQueryFilter(tagId: tag.id, tagName: tag.name)
+                                )
+                            } label: {
+                                Text("#\(tag.name)")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(SFTheme.skyBlue)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(SFTheme.skyBlue.opacity(0.18), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }

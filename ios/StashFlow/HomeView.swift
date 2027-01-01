@@ -216,25 +216,20 @@ struct HomeView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 14) {
                     ForEach(scenes) { scene in
-                        NavigationLink {
-                            SceneDetailView(scene: scene)
-                        } label: {
-                            SceneCardView(
-                                scene: scene,
-                                thumbnailURL: settings.resolveStashMediaURL(scene.paths.screenshot),
-                                apiKey: settings.stashAPIKey,
-                                onQuickPlay: {
-                                    launchRequest = PlaybackLaunchRequest(
-                                        scene: scene,
-                                        startAt: scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0,
-                                        preferredMode: nil,
-                                        playlist: scenes
-                                    )
-                                }
-                            )
-                            .frame(width: 270)
-                        }
-                        .buttonStyle(.plain)
+                        SceneCardView(
+                            scene: scene,
+                            thumbnailURL: settings.resolveStashMediaURL(scene.paths.screenshot),
+                            apiKey: settings.stashAPIKey,
+                            onQuickPlay: {
+                                launchRequest = PlaybackLaunchRequest(
+                                    scene: scene,
+                                    startAt: scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0,
+                                    preferredMode: nil,
+                                    playlist: scenes
+                                )
+                            }
+                        )
+                        .frame(width: 270)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -262,25 +257,20 @@ struct HomeView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 14) {
                     ForEach(randomPicks) { scene in
-                        NavigationLink {
-                            SceneDetailView(scene: scene)
-                        } label: {
-                            SceneCardView(
-                                scene: scene,
-                                thumbnailURL: settings.resolveStashMediaURL(scene.paths.screenshot),
-                                apiKey: settings.stashAPIKey,
-                                onQuickPlay: {
-                                    launchRequest = PlaybackLaunchRequest(
-                                        scene: scene,
-                                        startAt: 0,
-                                        preferredMode: nil,
-                                        playlist: randomPicks
-                                    )
-                                }
-                            )
-                            .frame(width: 270)
-                        }
-                        .buttonStyle(.plain)
+                        SceneCardView(
+                            scene: scene,
+                            thumbnailURL: settings.resolveStashMediaURL(scene.paths.screenshot),
+                            apiKey: settings.stashAPIKey,
+                            onQuickPlay: {
+                                launchRequest = PlaybackLaunchRequest(
+                                    scene: scene,
+                                    startAt: 0,
+                                    preferredMode: nil,
+                                    playlist: randomPicks
+                                )
+                            }
+                        )
+                        .frame(width: 270)
                     }
                 }
                 .padding(.horizontal, 20)

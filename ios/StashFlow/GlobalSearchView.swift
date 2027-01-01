@@ -164,24 +164,19 @@ struct GlobalSearchView: View {
 
                                 LazyVGrid(columns: columns, spacing: 16) {
                                     ForEach(scenes) { scene in
-                                        NavigationLink {
-                                            SceneDetailView(scene: scene)
-                                        } label: {
-                                            SceneCardView(
-                                                scene: scene,
-                                                thumbnailURL: settings.resolveStashMediaURL(scene.paths.screenshot),
-                                                apiKey: settings.stashAPIKey,
-                                                onQuickPlay: {
-                                                    launchRequest = PlaybackLaunchRequest(
-                                                        scene: scene,
-                                                        startAt: scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0,
-                                                        preferredMode: nil,
-                                                        playlist: scenes
-                                                    )
-                                                }
-                                            )
-                                        }
-                                        .buttonStyle(.plain)
+                                        SceneCardView(
+                                            scene: scene,
+                                            thumbnailURL: settings.resolveStashMediaURL(scene.paths.screenshot),
+                                            apiKey: settings.stashAPIKey,
+                                            onQuickPlay: {
+                                                launchRequest = PlaybackLaunchRequest(
+                                                    scene: scene,
+                                                    startAt: scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0,
+                                                    preferredMode: nil,
+                                                    playlist: scenes
+                                                )
+                                            }
+                                        )
                                     }
                                 }
                                 .padding(.horizontal, 20)
