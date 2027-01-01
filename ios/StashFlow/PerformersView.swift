@@ -146,6 +146,7 @@ struct PerformersView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
+                .accessibilityLabel("刷新演员")
             }
         }
         .task(id: destinationActive ? request : nil) {

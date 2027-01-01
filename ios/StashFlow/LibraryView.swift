@@ -216,6 +216,7 @@ struct LibraryView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
+                .accessibilityLabel("刷新视频")
             }
         }
         .sheet(isPresented: $showSettingsSheet, onDismiss: {

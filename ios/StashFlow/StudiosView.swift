@@ -146,6 +146,7 @@ struct StudiosView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
+                .accessibilityLabel("刷新工作室")
             }
         }
         .task(id: destinationActive ? request : nil) {

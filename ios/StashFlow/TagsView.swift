@@ -159,6 +159,7 @@ struct TagsView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
+                .accessibilityLabel("刷新标签")
             }
         }
         .task(id: destinationActive ? request : nil) {

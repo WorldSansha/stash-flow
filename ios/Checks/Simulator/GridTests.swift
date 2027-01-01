@@ -73,6 +73,64 @@ final class GridTests: XCTestCase {
         XCTAssertEqual(last.frame.midY, originalY, accuracy: 2)
     }
 
+    func testToolbarActionsBelongOnlyToVisiblePage() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires the regular-width sidebar")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--sidebar"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+
+        func open(_ id: String) {
+            let row = app.descendants(matching: .any).matching(identifier: "sidebar.\(id)").firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+            row.tap()
+        }
+
+        @discardableResult
+        func check(_ title: String, refresh: String, detail: Bool = false, capture: String? = nil) -> XCUIElement {
+            let bar = app.navigationBars.matching(
+                NSPredicate(format: "identifier BEGINSWITH %@ OR label BEGINSWITH %@", title, title)
+            ).firstMatch
+            XCTAssertTrue(bar.waitForExistence(timeout: 12), app.debugDescription)
+            if let capture {
+                let shot = XCTAttachment(screenshot: app.screenshot())
+                shot.name = capture
+                shot.lifetime = .keepAlways
+                add(shot)
+            }
+            // Count across all navigation bars. Looking up just the first matching
+            // button misses duplicated actions and ones left over from another page.
+            let actions = app.navigationBars.buttons.allElementsBoundByIndex.map(\.label)
+            XCTAssertEqual(actions.filter { $0.hasPrefix("刷新") }, [refresh], "\(title): \(actions)")
+            XCTAssertEqual(actions.filter { $0 == "排序" }.count, title == "首页" ? 0 : 1, "\(actions)")
+            XCTAssertEqual(actions.filter { $0 == "自定义首页" }.count, title == "首页" ? 1 : 0, "\(actions)")
+            if !detail {
+                XCTAssertEqual(actions.filter { $0 == "切换侧边栏" }.count, 1, "\(actions)")
+            }
+            return bar
+        }
+
+        check("首页", refresh: "刷新首页")
+        open("scenes")
+        check("全部视频", refresh: "刷新视频")
+        open("performers")
+        check("演员 (52)", refresh: "刷新演员")
+        let actor = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Actor 01")).firstMatch
+        XCTAssertTrue(actor.waitForExistence(timeout: 8), app.debugDescription)
+        actor.tap()
+        let detail = check("Actor 01", refresh: "刷新视频", detail: true)
+        detail.buttons.element(boundBy: 0).tap()
+        check("演员 (52)", refresh: "刷新演员", capture: "Toolbar after detail")
+        open("scenes")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        check("全部视频", refresh: "刷新视频", capture: "Toolbar after resume")
+        open("home")
+        check("首页", refresh: "刷新首页", capture: "Toolbar after switching")
+    }
+
     func testImageReuseAndPerformerPagination() {
         continueAfterFailure = false
         let app = XCUIApplication()
