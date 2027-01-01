@@ -88,6 +88,7 @@ private struct ReelFeed: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.stashMediaAllowed) private var mediaAllowed
     @Environment(\.stashDestinationActive) private var destinationActive
+    @Environment(\.stashToggleSidebar) private var toggleSidebar
 
     @State private var entries: [ReelEntry] = []
     @State private var index = 0
@@ -252,6 +253,7 @@ private struct ReelFeed: View {
                         DragGesture(minimumDistance: 14)
                             .onChanged { value in
                                 guard settlingTask == nil,
+                                      value.startLocation.x >= 32,
                                       abs(value.translation.height) > abs(value.translation.width) else { return }
                                 let delta = value.translation.height
                                 let blocked = (delta > 0 && neighborIndex(for: -1) == nil) ||
@@ -263,7 +265,16 @@ private struct ReelFeed: View {
                                 guard settlingTask == nil else { return }
                                 let delta = value.translation.height
                                 let predicted = value.predictedEndTranslation.height
-                                guard abs(delta) > abs(value.translation.width) else {
+                                if value.startLocation.x < 44,
+                                   value.translation.width > 40,
+                                   abs(value.translation.width) > abs(delta),
+                                   let toggleSidebar {
+                                    dragOffsetY = 0
+                                    toggleSidebar()
+                                    return
+                                }
+                                guard value.startLocation.x >= 32,
+                                      abs(delta) > abs(value.translation.width) else {
                                     withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.88)) {
                                         dragOffsetY = 0
                                     }

@@ -1049,19 +1049,14 @@ struct PlayerView: View {
         VStack {
             // Top bar
             HStack(spacing: width < 500 ? 6 : 12) {
-                if presentation != nil {
-                    Button {
-                        triggerHaptic(.light)
-                        expanded = false
-                    } label: {
-                        Image(systemName: "arrow.down.right.and.arrow.up.left")
-                            .font(.headline)
-                            .foregroundColor(SFTheme.ink)
-                            .sfGlassCircle(size: 40)
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .accessibilityLabel("缩回视频详情")
+                Button(action: dismissPlayer) {
+                    Image(systemName: "xmark")
+                        .font(.headline)
+                        .foregroundColor(SFTheme.ink)
+                        .sfGlassCircle(size: 40)
                 }
+                .buttonStyle(TactilePressStyle())
+                .accessibilityLabel("关闭播放")
 
                 playbackInfo
 
@@ -1139,14 +1134,19 @@ struct PlayerView: View {
                 .buttonStyle(TactilePressStyle())
                 .accessibilityLabel("播放器设置")
 
-                Button(action: dismissPlayer) {
-                    Image(systemName: "xmark")
-                        .font(.headline)
-                        .foregroundColor(SFTheme.ink)
-                        .sfGlassCircle(size: 40)
+                if presentation != nil {
+                    Button {
+                        triggerHaptic(.light)
+                        expanded = false
+                    } label: {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.headline)
+                            .foregroundColor(SFTheme.ink)
+                            .sfGlassCircle(size: 40)
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .accessibilityLabel("缩回视频详情")
                 }
-                .buttonStyle(TactilePressStyle())
-                .accessibilityLabel("关闭播放")
             }
             .padding(.horizontal, width < 500 ? 10 : 20)
             .padding(.top, 14)

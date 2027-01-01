@@ -5,6 +5,7 @@ struct ImageFeed: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.stashMediaAllowed) private var mediaAllowed
     @Environment(\.stashDestinationActive) private var destinationActive
+    @Environment(\.stashToggleSidebar) private var toggleSidebar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var library = ImageLibrary()
     @State private var query = ImageLibraryQuery(
@@ -98,13 +99,22 @@ struct ImageFeed: View {
                 DragGesture(minimumDistance: 20)
                     .updating($dragOffset) { value, offset, _ in
                         let delta = value.translation.height
-                        guard !reduceMotion, abs(delta) > abs(value.translation.width) else { return }
+                        guard !reduceMotion, value.startLocation.x >= 32,
+                              abs(delta) > abs(value.translation.width) else { return }
                         let atEdge = delta > 0 ? index == 0 : index + 1 == library.items.count
                         offset = min(height, max(-height, delta)) * (atEdge ? 0.2 : 1)
                     }
                     .onEnded { value in
                         let delta = value.translation.height
-                        guard abs(delta) > abs(value.translation.width),
+                        if value.startLocation.x < 44,
+                           value.translation.width > 40,
+                           abs(value.translation.width) > abs(delta),
+                           let toggleSidebar {
+                            toggleSidebar()
+                            return
+                        }
+                        guard value.startLocation.x >= 32,
+                              abs(delta) > abs(value.translation.width),
                               abs(delta) > 64 || abs(value.predictedEndTranslation.height) > 150 else { return }
                         if delta > 0 { previous() } else { next() }
                     }

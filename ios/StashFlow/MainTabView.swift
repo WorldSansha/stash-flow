@@ -67,23 +67,31 @@ enum SidebarDestination: String, Hashable, Identifiable, CaseIterable {
 
 // Each visited page keeps its navigation path and scroll position. End search
 // editing when leaving a page so an invisible text field cannot hold focus.
+// Hosting each page in a real UINavigationController ensures the navigation bar
+// stays visible and extends seamlessly behind the status bar on iPadOS 16+.
 private struct SidebarPage<Content: View>: UIViewControllerRepresentable {
     let active: Bool
     @ViewBuilder let content: () -> Content
 
-    func makeUIViewController(context: Context) -> UIHostingController<Content> {
-        let controller = UIHostingController(rootView: content())
-        controller.view.backgroundColor = .clear
-        return controller
+    func makeUIViewController(context: Context) -> UINavigationController {
+        let host = UIHostingController(rootView: content())
+        host.view.backgroundColor = .clear
+        let nav = UINavigationController(rootViewController: host)
+        nav.view.backgroundColor = .clear
+        nav.navigationBar.prefersLargeTitles = false
+        nav.isNavigationBarHidden = false
+        return nav
     }
 
-    func updateUIViewController(_ controller: UIHostingController<Content>, context: Context) {
-        if !active && controller.view.isUserInteractionEnabled {
-            controller.view.endEditing(true)
+    func updateUIViewController(_ nav: UINavigationController, context: Context) {
+        if !active && nav.view.isUserInteractionEnabled {
+            nav.view.endEditing(true)
         }
-        controller.view.isUserInteractionEnabled = active
-        controller.view.accessibilityElementsHidden = !active
-        controller.rootView = content()
+        nav.view.isUserInteractionEnabled = active
+        nav.view.accessibilityElementsHidden = !active
+        if let host = nav.viewControllers.first as? UIHostingController<Content> {
+            host.rootView = content()
+        }
     }
 }
 
@@ -174,30 +182,27 @@ struct MainTabView: View {
     private func sidebarDetail(_ dest: SidebarDestination) -> some View {
         let active = selection == dest
         return SidebarPage(active: active) {
-            NavigationStack {
-                detailContent(for: dest)
-                    .nativePageBars(isHome: dest == .home)
-                    .toolbar(.visible, for: .navigationBar)
-                    .toolbar {
-                        if needsDetailToggle {
-                            ToolbarItem(placement: .navigationBarLeading) {
-                                Button(action: toggleSidebar) {
-                                    Label("切换侧边栏", systemImage: "sidebar.left")
-                                }
+            detailContent(for: dest)
+                .nativePageBars(isHome: dest == .home)
+                .toolbar {
+                    if needsDetailToggle {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button(action: toggleSidebar) {
+                                Label("切换侧边栏", systemImage: "sidebar.left")
                             }
                         }
                     }
-            }
-            // Only app state crosses the hosting boundary.
-            .environmentObject(settings)
-            .environmentObject(downloads)
-            .environmentObject(watchlist)
-            .environmentObject(lock)
-            .environment(\.scenePhase, phase)
-            .environment(\.stashMediaAllowed, mediaAllowed)
-            .environment(\.stashDestinationActive, active)
-            .environment(\.stashToggleSidebar, toggleSidebar)
-            .tint(settings.accentColor)
+                }
+                // Only app state crosses the hosting boundary.
+                .environmentObject(settings)
+                .environmentObject(downloads)
+                .environmentObject(watchlist)
+                .environmentObject(lock)
+                .environment(\.scenePhase, phase)
+                .environment(\.stashMediaAllowed, mediaAllowed)
+                .environment(\.stashDestinationActive, active)
+                .environment(\.stashToggleSidebar, toggleSidebar)
+                .tint(settings.accentColor)
         }
         .ignoresSafeArea()
         // A restored page can predate the other cached hosts in the stack.

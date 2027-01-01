@@ -201,6 +201,13 @@ struct SceneDetailView: View {
             }
         }
         .statusBarHidden(expanded)
+        .overlay {
+            Color.black
+                .ignoresSafeArea()
+                .opacity(expanded ? 1 : 0)
+                .animation(.easeOut(duration: 0.2), value: expanded)
+                .allowsHitTesting(false)
+        }
         .background {
             ZStack(alignment: .top) {
                 SFTheme.canvas.ignoresSafeArea()

@@ -93,7 +93,7 @@ struct SpotlightHeroView: View {
     }
 
     private var previewFade: Animation? {
-        reduceMotion ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.28)
+        reduceMotion ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.42)
     }
 
     var body: some View {
@@ -147,7 +147,7 @@ struct SpotlightHeroView: View {
             }
             .task(id: targetID) {
                 guard let targetID else { return }
-                try? await Task.sleep(nanoseconds: 180_000_000)
+                try? await Task.sleep(nanoseconds: 280_000_000)
                 guard !Task.isCancelled, let nextIndex, scenes.indices.contains(nextIndex),
                       scenes[nextIndex].id == targetID else { return }
                 present(nextIndex)
@@ -396,7 +396,7 @@ struct SpotlightHeroView: View {
             }
             guard !Task.isCancelled else { return }
             let animate = !reduceMotion && !playing
-            withAnimation(animate ? .easeInOut(duration: 0.28) : nil) {
+            withAnimation(animate ? .easeInOut(duration: 0.55) : nil) {
                 if let image {
                     let cover = SpotlightCover(request: request, image: image)
                     covers = animate ? covers + [cover] : [cover]
@@ -409,7 +409,7 @@ struct SpotlightHeroView: View {
         }
         .task(id: covers.last?.id) {
             guard covers.count > 1 else { return }
-            try? await Task.sleep(nanoseconds: 320_000_000)
+            try? await Task.sleep(nanoseconds: 600_000_000)
             guard !Task.isCancelled, let last = covers.last else { return }
             covers = [last]
         }
@@ -568,18 +568,27 @@ private struct SpotlightPreview: UIViewRepresentable {
                 // The replacement poster is already opaque beneath the outgoing video.
                 guard fallback, let old = front else { return }
                 transitioning = true
-                UIView.animate(withDuration: 0.28, animations: { old.alpha = 0 }) { [weak self] _ in
+                CATransaction.begin()
+                CATransaction.setCompletionBlock { [weak self] in
                     guard let self, self.front === old, self.fallback else { return }
                     old.stop()
                     self.front = nil
                     self.finishTransition()
                 }
+                let fadeOut = CABasicAnimation(keyPath: "opacity")
+                fadeOut.fromValue = old.layer.presentation()?.opacity ?? old.layer.opacity
+                fadeOut.toValue = 0
+                fadeOut.duration = 0.55
+                fadeOut.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                old.layer.opacity = 0
+                old.layer.add(fadeOut, forKey: "spotlightFadeOut")
+                CATransaction.commit()
                 return
             }
 
             let next = Video(frame: bounds)
             next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            next.alpha = 0
+            next.layer.opacity = 0
             addSubview(next)
             incoming = next
             let item = input.settings.mediaItem(for: url)
@@ -603,15 +612,22 @@ private struct SpotlightPreview: UIViewRepresentable {
                     guard status != .failed else { input.onStage(target, .still); return }
                     self.transitioning = true
                     input.onStage(target, .playing)
-                    UIView.animate(withDuration: 0.28, delay: 0, options: .curveEaseInOut) {
-                        next.alpha = 1
-                    } completion: { [weak self, weak next] _ in
+                    CATransaction.begin()
+                    CATransaction.setCompletionBlock { [weak self, weak next] in
                         guard let self, let next, self.incoming === next else { return }
                         self.front?.stop()
                         self.front = next
                         self.incoming = nil
                         self.finishTransition()
                     }
+                    let fadeIn = CABasicAnimation(keyPath: "opacity")
+                    fadeIn.fromValue = 0
+                    fadeIn.toValue = 1
+                    fadeIn.duration = 0.60
+                    fadeIn.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    next.layer.opacity = 1
+                    next.layer.add(fadeIn, forKey: "spotlightFadeIn")
+                    CATransaction.commit()
                 }
                 .store(in: &next.observers)
 
@@ -689,7 +705,7 @@ private struct SpotlightLift: ViewModifier {
     @State private var appeared = false
 
     func body(content: Content) -> some View {
-        let exit = Animation.timingCurve(0.4, 0, 1, 1, duration: 0.14)
+        let exit = Animation.timingCurve(0.4, 0, 1, 1, duration: 0.20)
         content
             .opacity(reduceMotion || (appeared && !exiting) ? 1 : 0)
             .offset(y: reduceMotion ? 0 : (exiting ? -8 : (appeared ? 0 : 12)))
@@ -714,7 +730,7 @@ private struct SpotlightCopy: View {
 
     private func lift(_ intro: Double, _ enter: Double, _ exit: Double) -> SpotlightLift {
         SpotlightLift(delay: initial ? intro : enter, exitDelay: exit,
-                      exiting: exiting, enter: .timingCurve(0.2, 0.72, 0.25, 1, duration: initial ? 0.36 : 0.28))
+                      exiting: exiting, enter: .timingCurve(0.2, 0.72, 0.25, 1, duration: initial ? 0.48 : 0.42))
     }
 
     private var adaptiveTitleFontSize: CGFloat {
@@ -741,7 +757,7 @@ private struct SpotlightCopy: View {
                         .minimumScaleFactor(0.72)
                         .shadow(color: .black.opacity(0.55), radius: 6, x: 0, y: 3)
                         .frame(maxWidth: isWide ? 760 : .infinity)
-                        .modifier(lift(0.08, 0.02, 0.0))
+                        .modifier(lift(0.10, 0.04, 0.0))
 
                     if !details.isEmpty {
                         Text(details)
@@ -751,7 +767,7 @@ private struct SpotlightCopy: View {
                             .lineSpacing(4)
                             .lineLimit(isWide ? 3 : 2)
                             .frame(maxWidth: 620)
-                            .modifier(lift(0.14, 0.06, 0.03))
+                            .modifier(lift(0.18, 0.10, 0.04))
                     }
                 }
             }
@@ -765,7 +781,7 @@ private struct SpotlightCopy: View {
                     tagsPillsRow(tags)
                 }
             }
-            .modifier(details.isEmpty ? lift(0.14, 0.06, 0.03) : lift(0.20, 0.10, 0.06))
+            .modifier(details.isEmpty ? lift(0.18, 0.10, 0.04) : lift(0.26, 0.16, 0.08))
         }
         .padding(.horizontal, isWide ? 80 : 18)
         .allowsHitTesting(!exiting)
