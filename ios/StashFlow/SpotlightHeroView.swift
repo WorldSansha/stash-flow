@@ -64,6 +64,7 @@ struct SpotlightHeroView: View {
     @State private var cycle = 0
 
     private var shuffling: Bool { shuffleState == .loading }
+    @State private var rawVisible = false
     @State private var inViewport = false
     @State private var hasFocus = false
     @State private var covers: [SpotlightCover] = []
@@ -132,10 +133,21 @@ struct SpotlightHeroView: View {
                 GeometryReader { proxy in
                     let visible = proxy.frame(in: .global).intersection(UIScreen.main.bounds).height >= proxy.size.height * 0.5
                     Color.clear
-                        .onAppear { inViewport = visible }
-                        .onChange(of: visible) { inViewport = $0 }
-                        .onDisappear { inViewport = false }
+                        .onAppear {
+                            rawVisible = visible
+                            inViewport = visible
+                        }
+                        .onChange(of: visible) { rawVisible = $0 }
+                        .onDisappear {
+                            rawVisible = false
+                            inViewport = false
+                        }
                 }
+            }
+            .task(id: rawVisible) {
+                guard rawVisible != inViewport else { return }
+                try? await Task.sleep(nanoseconds: 220_000_000)
+                if !Task.isCancelled { inViewport = rawVisible }
             }
             .onAppear { if currentScene == nil { currentScene = scene } }
             .onChange(of: scenes.map(\.id)) { _ in select(0, replacingBatch: true) }
@@ -348,7 +360,7 @@ struct SpotlightHeroView: View {
             SFTheme.surface
             // Keep an opaque backing image until its replacement has faded all the way in.
             ForEach(covers) { cover in
-                SpotlightPoster(image: cover.image, id: cover.request.source.id, isWide: isWide, active: active)
+                SpotlightPoster(image: cover.image, id: cover.request.source.id, size: size, isWide: isWide, active: active)
                     .transition(.opacity)
             }
 
@@ -481,31 +493,29 @@ private struct SpotlightImageRequest: Equatable {
 private struct SpotlightPoster: View {
     let image: UIImage
     let id: String
+    let size: CGSize
     let isWide: Bool
     let active: Bool
     @State private var expanded = false
 
     var body: some View {
-        GeometryReader { proxy in
-            let size = proxy.size
-            let height = size.width * image.size.height / max(image.size.width, 1)
-            let degrees = id.utf16.reduce(0) { ($0 * 33 + Int($1)) % 360 }
-            let angle = CGFloat(degrees) * .pi / 180
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFill()
-                .frame(width: size.width, height: size.height, alignment: .top)
-                .offset(y: -max(0, height - size.height) * (isWide ? 0.24 : 0.18))
-                .clipped()
-                .offset(x: expanded ? cos(angle) * size.width * 0.015 : 0,
-                        y: expanded ? sin(angle) * size.height * 0.015 : 0)
-                .scaleEffect(expanded ? 1.09 : (active ? 1.01 : 1), anchor: UnitPoint(x: 0.52, y: 0.46))
-                .animation(expanded ? .linear(duration: 9) : nil, value: expanded)
-        }
-        .task(id: active) {
-            if active { await Task.yield() }
-            if !Task.isCancelled { expanded = active }
-        }
+        let height = size.width * image.size.height / max(image.size.width, 1)
+        let degrees = id.utf16.reduce(0) { ($0 * 33 + Int($1)) % 360 }
+        let angle = CGFloat(degrees) * .pi / 180
+        Image(uiImage: image)
+            .resizable()
+            .scaledToFill()
+            .frame(width: size.width, height: size.height, alignment: .top)
+            .offset(y: -max(0, height - size.height) * (isWide ? 0.24 : 0.18))
+            .clipped()
+            .offset(x: expanded ? cos(angle) * size.width * 0.015 : 0,
+                    y: expanded ? sin(angle) * size.height * 0.015 : 0)
+            .scaleEffect(expanded ? 1.09 : (active ? 1.01 : 1), anchor: UnitPoint(x: 0.52, y: 0.46))
+            .animation(expanded ? .linear(duration: 9) : nil, value: expanded)
+            .task(id: active) {
+                if active { await Task.yield() }
+                if !Task.isCancelled { expanded = active }
+            }
     }
 }
 

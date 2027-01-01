@@ -139,6 +139,7 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
             if animated, container.parent != nil, !view.bounds.isEmpty, !root.view.bounds.isEmpty {
                 attach(to: root)
                 guard let surface = container.view else { return }
+                surface.isUserInteractionEnabled = expanding
                 let small = view.convert(view.bounds, to: surface)
                 let full = surface.bounds
                 UIView.performWithoutAnimation {
@@ -158,11 +159,12 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
                     self.host.view.frame = expanding ? full : small
                     self.host.view.layer.cornerRadius = expanding ? 0 : 14
                 } completion: { [weak self] _ in
-                    guard let self, !self.disposed, self.animationGeneration == generation else { return }
-                    if !expanding {
+                    guard let self, !self.disposed else { return }
+                    if !self.expanded {
                         self.attach(to: self)
                         self.applyRestingLayout()
-                    } else {
+                    } else if self.animationGeneration == generation {
+                        self.container.view.isUserInteractionEnabled = true
                         self.host.view.frame = self.container.view.bounds
                     }
                 }
@@ -192,6 +194,7 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
         private func applyRestingLayout() {
             guard let surface = container.view else { return }
             UIView.performWithoutAnimation {
+                surface.isUserInteractionEnabled = true
                 surface.backgroundColor = expanded ? .black : .clear
                 host.view.frame = surface.bounds
                 host.view.layer.cornerRadius = expanded ? 0 : 14

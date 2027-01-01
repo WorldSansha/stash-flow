@@ -168,7 +168,7 @@ final class ImageCacheManager {
         if let running = pending[source] {
             batch = running
         } else {
-            batch = Batch(download: Task { await imageData(for: source) })
+            batch = Batch(download: Task(priority: .utility) { await imageData(for: source) })
             pending[source] = batch
         }
         let ticket = UUID()
@@ -180,7 +180,7 @@ final class ImageCacheManager {
             let worker = decoders[nextDecoder]
             nextDecoder = (nextDecoder + 1) % decoders.count
             let download = batch.download
-            render = Task {
+            render = Task(priority: .utility) {
                 guard let data = await download.value, !Task.isCancelled else { return nil }
                 return await worker.decode(data, for: target)
             }
@@ -308,6 +308,7 @@ struct CachedAsyncImage<Placeholder: View>: View {
     var original = false
     var animateGIF = false
     var prefetchURL: URL?
+    var fixedSize: CGSize? = nil
     @ViewBuilder let placeholder: () -> Placeholder
 
     @Environment(\.displayScale) private var scale
@@ -317,38 +318,46 @@ struct CachedAsyncImage<Placeholder: View>: View {
     @State private var loaded: (request: ImageRequest, asset: ImageAsset)?
 
     var body: some View {
-        GeometryReader { proxy in
-            let size = proxy.size
-            let target: ImageTarget = original ? .original : .card(size, scale: scale, mode: contentMode, animateGIF: animateGIF)
-            let request = url.map { ImageRequest(url: $0, apiKey: apiKey, target: target) }
-            let visible = active && mediaAllowed && phase == .active && size.width > 0 && size.height > 0
-            Group {
-                if let request, let asset = asset(for: request) {
-                    if visible, animateGIF, let data = asset.gifData {
-                        AnimatedGIF(poster: asset.poster, data: data, contentMode: contentMode)
-                            .id(ObjectIdentifier(asset.poster))
-                    } else {
-                        Image(uiImage: asset.poster).resizable().aspectRatio(contentMode: contentMode)
-                    }
+        if let fixedSize {
+            content(size: fixedSize)
+        } else {
+            GeometryReader { proxy in
+                content(size: proxy.size)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func content(size: CGSize) -> some View {
+        let target: ImageTarget = original ? .original : .card(size, scale: scale, mode: contentMode, animateGIF: animateGIF)
+        let request = url.map { ImageRequest(url: $0, apiKey: apiKey, target: target) }
+        let visible = active && mediaAllowed && phase == .active && size.width > 0 && size.height > 0
+        Group {
+            if let request, let asset = asset(for: request) {
+                if visible, animateGIF, let data = asset.gifData {
+                    AnimatedGIF(poster: asset.poster, data: data, contentMode: contentMode)
+                        .id(ObjectIdentifier(asset.poster))
                 } else {
-                    placeholder()
+                    Image(uiImage: asset.poster).resizable().aspectRatio(contentMode: contentMode)
                 }
+            } else {
+                placeholder()
             }
-            .frame(width: size.width, height: size.height, alignment: alignment)
-            .task(id: visible ? request : nil) {
-                guard visible, let request, loaded?.request != request else { return }
-                if ImageCacheManager.shared.cachedAsset(for: request.url, apiKey: apiKey, target: target) != nil { return }
-                let asset = await ImageCacheManager.shared.loadAsset(from: request.url, apiKey: apiKey, target: target)
-                if !Task.isCancelled { loaded = asset.map { (request, $0) } }
-            }
-            .background {
-                if visible, let next = prefetchURL, next != url {
-                    Color.clear.task(id: ImageRequest(url: next, apiKey: apiKey, target: target), priority: .utility) {
-                        // During fast flings, skip speculative work for short-lived cells.
-                        try? await Task.sleep(nanoseconds: 120_000_000)
-                        guard !Task.isCancelled else { return }
-                        _ = await ImageCacheManager.shared.loadImage(from: next, apiKey: apiKey, target: target)
-                    }
+        }
+        .frame(width: size.width, height: size.height, alignment: alignment)
+        .task(id: visible ? request : nil) {
+            guard visible, let request, loaded?.request != request else { return }
+            if ImageCacheManager.shared.cachedAsset(for: request.url, apiKey: apiKey, target: target) != nil { return }
+            let asset = await ImageCacheManager.shared.loadAsset(from: request.url, apiKey: apiKey, target: target)
+            if !Task.isCancelled { loaded = asset.map { (request, $0) } }
+        }
+        .background {
+            if visible, let next = prefetchURL, next != url {
+                Color.clear.task(id: ImageRequest(url: next, apiKey: apiKey, target: target), priority: .utility) {
+                    // During fast flings, skip speculative work for short-lived cells.
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    guard !Task.isCancelled else { return }
+                    _ = await ImageCacheManager.shared.loadImage(from: next, apiKey: apiKey, target: target)
                 }
             }
         }
@@ -375,14 +384,16 @@ struct BoundedAsyncImage<Placeholder: View>: View {
     var alignment: Alignment = .center
     var original = false
     var prefetchURL: URL?
+    var fixedWidth: CGFloat? = nil
     @ViewBuilder let placeholder: () -> Placeholder
 
     var body: some View {
+        let fixedSize = fixedWidth.map { CGSize(width: $0, height: $0 / aspectRatio) }
         SFTheme.surfaceElevated
             .aspectRatio(aspectRatio, contentMode: .fit)
             .overlay(alignment: alignment) {
                 CachedAsyncImage(url: url, apiKey: apiKey, contentMode: contentMode, alignment: alignment,
-                                 original: original, prefetchURL: prefetchURL, placeholder: placeholder)
+                                 original: original, prefetchURL: prefetchURL, fixedSize: fixedSize, placeholder: placeholder)
             }
             .clipped()
     }

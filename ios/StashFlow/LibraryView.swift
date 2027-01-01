@@ -863,9 +863,13 @@ struct SceneCardView: View {
     let thumbnailURL: URL?
     let apiKey: String
     var prefetchURL: URL? = nil
+    var fixedWidth: CGFloat? = nil
     let onQuickPlay: () -> Void
 
     @EnvironmentObject private var settings: AppSettings
+    @Environment(\.stashMediaAllowed) private var mediaAllowed
+    @State private var hovering = false
+    @State private var showHoverPreview = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -891,17 +895,46 @@ struct SceneCardView: View {
                         Image(systemName: "checkmark.seal.fill")
                             .font(.caption2)
                             .foregroundColor(SFTheme.success)
-                            .frame(width: 26, height: 26)
-                            .background(.black.opacity(0.62))
+                            .frame(width: 24, height: 24)
+                            .background(Color.black.opacity(0.62))
                             .clipShape(Circle())
                     }
-                    Button(action: onQuickPlay) {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(SFTheme.ink)
-                            .sfGlassCircle(size: 28)
+                    if let studio = scene.studio, !studio.name.isEmpty {
+                        NavigationLink {
+                            StudioDetailView(summary: studio)
+                        } label: {
+                            Group {
+                                if let logoURL = settings.resolveStashMediaURL(studio.imagePath) {
+                                    CachedAsyncImage(
+                                        url: logoURL,
+                                        apiKey: apiKey,
+                                        contentMode: .fit,
+                                        fixedSize: CGSize(width: 68, height: 22)
+                                    ) {
+                                        Text(studio.name)
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundColor(SFTheme.ink)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(maxWidth: 68, maxHeight: 22)
+                                } else {
+                                    Text(studio.name)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundColor(SFTheme.ink)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.62))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(Color.white.opacity(0.12), lineWidth: 0.8)
+                            )
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(SFPressScaleStyle(scale: 0.92))
                 }
                 .padding(8)
             }
@@ -971,7 +1004,8 @@ struct SceneCardView: View {
                                                 CachedAsyncImage(
                                                     url: settings.resolveStashMediaURL(perf.imagePath),
                                                     apiKey: apiKey,
-                                                    contentMode: .fill
+                                                    contentMode: .fill,
+                                                    fixedSize: CGSize(width: 28, height: 28)
                                                 ) {
                                                     Image(systemName: "person.fill")
                                                         .font(.caption2)
@@ -1038,11 +1072,34 @@ struct SceneCardView: View {
             apiKey: apiKey,
             aspectRatio: 16 / 9,
             contentMode: .fill,
-            prefetchURL: prefetchURL
+            prefetchURL: prefetchURL,
+            fixedWidth: fixedWidth
         ) {
             Image(systemName: "film")
                 .font(.title2)
                 .foregroundColor(SFTheme.muted.opacity(0.6))
+        }
+        .overlay {
+            if showHoverPreview, mediaAllowed,
+               let previewURL = settings.resolveStashMediaURL(scene.paths.preview) {
+                CardHoverPreview(url: previewURL)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onHover { hovering = $0 }
+        .task(id: hovering && mediaAllowed) {
+            if hovering && mediaAllowed {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                if !Task.isCancelled, hovering, mediaAllowed {
+                    showHoverPreview = true
+                }
+            } else {
+                showHoverPreview = false
+            }
+        }
+        .onDisappear {
+            hovering = false
+            showHoverPreview = false
         }
         .overlay(alignment: .topLeading) {
             if let star = scene.starRating {
@@ -1091,5 +1148,80 @@ struct SceneCardView: View {
                     }
             }
         }
+    }
+}
+
+private struct CardHoverPreview: UIViewRepresentable {
+    let url: URL
+    @EnvironmentObject private var settings: AppSettings
+
+    final class PreviewLayerView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+        private var readyObservation: NSKeyValueObservation?
+        private var endObserver: NSObjectProtocol?
+        private var currentURL: URL?
+
+        func start(url: URL, settings: AppSettings) {
+            guard currentURL != url else { return }
+            stop()
+            currentURL = url
+            alpha = 0
+            let item = settings.mediaItem(for: url)
+            let player = AVPlayer(playerItem: item)
+            player.isMuted = true
+            player.actionAtItemEnd = .none
+            playerLayer.videoGravity = .resizeAspectFill
+            playerLayer.player = player
+            readyObservation = playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+                guard layer.isReadyForDisplay else { return }
+                DispatchQueue.main.async {
+                    guard let self, self.currentURL == url else { return }
+                    UIView.animate(withDuration: 0.2) { self.alpha = 1 }
+                }
+            }
+            endObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { [weak player] _ in
+                player?.seek(to: .zero)
+                player?.play()
+            }
+            player.play()
+        }
+
+        func stop() {
+            currentURL = nil
+            readyObservation?.invalidate()
+            readyObservation = nil
+            if let endObserver {
+                NotificationCenter.default.removeObserver(endObserver)
+                self.endObserver = nil
+            }
+            let player = playerLayer.player
+            playerLayer.player = nil
+            if let player {
+                player.pause()
+                DispatchQueue.global(qos: .utility).async {
+                    player.replaceCurrentItem(with: nil)
+                }
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> PreviewLayerView {
+        let view = PreviewLayerView()
+        view.backgroundColor = .clear
+        view.clipsToBounds = true
+        return view
+    }
+
+    func updateUIView(_ uiView: PreviewLayerView, context: Context) {
+        uiView.start(url: url, settings: settings)
+    }
+
+    static func dismantleUIView(_ uiView: PreviewLayerView, coordinator: ()) {
+        uiView.stop()
     }
 }

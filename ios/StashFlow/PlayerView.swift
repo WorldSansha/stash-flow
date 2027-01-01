@@ -282,6 +282,7 @@ struct PlayerView: View {
                             .stroke(Color.white.opacity(0.16), lineWidth: 1)
                     )
                     .allowsHitTesting(false)
+                    .zIndex(10)
                 }
 
                 // Long-press 2x Speed Indicator
@@ -351,6 +352,7 @@ struct PlayerView: View {
                     .cornerRadius(16)
                     .overlay(RoundedRectangle(cornerRadius: 16).stroke(SFTheme.topLitBorder, lineWidth: 1))
                     .allowsHitTesting(false)
+                    .zIndex(10)
                 }
 
                 // Error Card

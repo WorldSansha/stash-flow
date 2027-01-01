@@ -253,7 +253,8 @@ struct HomeView: View {
             url: settings.resolveStashMediaURL(scene.paths.screenshot),
             apiKey: settings.stashAPIKey,
             aspectRatio: 16 / 9,
-            contentMode: .fill
+            contentMode: .fill,
+            fixedWidth: 320
         ) {
             Image(systemName: "film")
                 .font(.title2)
@@ -368,6 +369,7 @@ struct HomeView: View {
                             scene: scene,
                             thumbnailURL: settings.resolveStashMediaURL(scene.paths.screenshot),
                             apiKey: settings.stashAPIKey,
+                            fixedWidth: 270,
                             onQuickPlay: {
                                 launchRequest = PlaybackLaunchRequest(
                                     scene: scene,
@@ -419,7 +421,8 @@ struct HomeView: View {
                                     url: settings.resolveStashMediaURL(perf.imagePath),
                                     apiKey: settings.stashAPIKey,
                                     aspectRatio: 2 / 3,
-                                    alignment: .top
+                                    alignment: .top,
+                                    fixedWidth: 112
                                 ) {
                                     Image(systemName: "person.fill")
                                         .font(.title)
