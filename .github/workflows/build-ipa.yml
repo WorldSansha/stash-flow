@@ -1,0 +1,51 @@
+name: Build Unsigned StashFlow IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned Archive
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project StashFlow.xcodeproj \
+            -scheme StashFlow \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -archivePath build/StashFlow.xcarchive \
+            archive \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+      - name: Package TrollStore IPA
+        working-directory: ios
+        run: |
+          mkdir -p build/Payload
+          cp -r build/StashFlow.xcarchive/Products/Applications/StashFlow.app build/Payload/
+          cd build
+          zip -r -y StashFlow.ipa Payload
+
+      - name: Upload StashFlow.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StashFlow-ipa
+          path: ios/build/StashFlow.ipa
+          retention-days: 30

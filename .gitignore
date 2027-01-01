@@ -1,0 +1,36 @@
+# Python / Server
+server/venv/
+server/__pycache__/
+server/**/__pycache__/
+server/hls_cache/
+server/rife/train_log/*.pkl
+*.pyc
+
+# macOS / Xcode
+.DS_Store
+ios/*.xcodeproj/
+ios/build/
+ios/DerivedData/
+
+# Local configuration and private notes
+/HANDOFF.md
+.env
+.env.*
+!.env.example
+Servers.json
+*.db
+*.sqlite
+*.sqlite3
+*.sql
+*.sql.gz
+
+# Signing material and local builds
+*.p12
+*.pfx
+*.p8
+*.key
+*.pem
+*.mobileprovision
+*.ipa
+*.xcarchive/
+*.dSYM/
