@@ -11,6 +11,19 @@ extension EnvironmentValues {
     }
 }
 
+private extension View {
+    // Keep the system bars and their safe areas. Separate scrolling rows from
+    // the controls using the platform's scroll edge treatment.
+    @ViewBuilder func nativePageBars() -> some View {
+        if #available(iOS 26.0, *) {
+            scrollEdgeEffectStyle(.hard, for: [.top, .bottom])
+        } else {
+            toolbarBackground(.regularMaterial, for: .navigationBar, .tabBar)
+                .toolbarBackground(.visible, for: .navigationBar, .tabBar)
+        }
+    }
+}
+
 enum SidebarDestination: String, Hashable, Identifiable, CaseIterable {
     case home
     case search
@@ -148,6 +161,7 @@ struct MainTabView: View {
         return SidebarPage(active: active) {
             NavigationStack {
                 detailContent(for: dest)
+                    .nativePageBars()
                     .toolbar {
                         if needsDetailToggle {
                             ToolbarItem(placement: .navigationBarLeading) {
@@ -329,6 +343,7 @@ struct MainTabView: View {
         TabView(selection: $compactTab) {
             NavigationStack {
                 HomeView(onNavigate: navigate(to:))
+                    .nativePageBars()
             }
             .tabItem {
                 Label("首页", systemImage: "house.fill")
@@ -337,6 +352,7 @@ struct MainTabView: View {
 
             NavigationStack(path: $libraryPath) {
                 LibraryView(title: "视频", isRootTab: true)
+                    .nativePageBars()
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
                             Menu {
@@ -356,6 +372,7 @@ struct MainTabView: View {
                     }
                     .navigationDestination(for: SidebarDestination.self) { destination in
                         detailContent(for: destination)
+                            .nativePageBars()
                     }
             }
             .tabItem {
@@ -364,6 +381,7 @@ struct MainTabView: View {
             .tag(1)
 
             ReelsView()
+                .nativePageBars()
                 .tabItem {
                     Label("探索", systemImage: "sparkles.tv")
                 }
@@ -371,6 +389,7 @@ struct MainTabView: View {
 
             NavigationStack {
                 GlobalSearchView()
+                    .nativePageBars()
             }
             .tabItem {
                 Label("搜索", systemImage: "magnifyingglass")
@@ -379,6 +398,7 @@ struct MainTabView: View {
 
             NavigationStack {
                 SettingsView(isModal: false)
+                    .nativePageBars()
             }
             .tabItem {
                 Label("设置", systemImage: "gearshape")

@@ -2,6 +2,33 @@ import XCTest
 import UIKit
 
 final class GridTests: XCTestCase {
+    func testCompactSystemNavigationAndTabs() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Requires the compact tab layout")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--sidebar"]
+        app.launch()
+        let tabs = app.tabBars.firstMatch
+        XCTAssertTrue(tabs.waitForExistence(timeout: 12), app.debugDescription)
+        let home = app.navigationBars["首页"]
+        XCTAssertTrue(home.waitForExistence(timeout: 6), app.debugDescription)
+        for title in ["首页", "媒体库", "探索", "搜索", "设置"] {
+            XCTAssertTrue(tabs.buttons[title].exists, "\(title)\n\(app.debugDescription)")
+        }
+        tabs.buttons["设置"].tap()
+        let settings = app.navigationBars["设置"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 6), app.debugDescription)
+        app.swipeUp()
+        XCTAssertTrue(settings.exists && tabs.buttons["设置"].isSelected)
+        XCTAssertLessThan(settings.frame.maxY, tabs.frame.minY)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "System bars after scrolling"
+        shot.lifetime = .keepAlways
+        add(shot)
+        tabs.buttons["首页"].tap()
+        XCTAssertTrue(home.waitForExistence(timeout: 6) && tabs.buttons["首页"].isSelected)
+    }
+
     func testSidebarNavigationAndScrollRestoration() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires the regular-width sidebar")
         continueAfterFailure = false
