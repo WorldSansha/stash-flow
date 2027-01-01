@@ -51,7 +51,7 @@ struct ExpandablePlayerStage<Content: View>: UIViewControllerRepresentable {
         required init?(coder: NSCoder) { return nil }
 
         deinit {
-            stopAnimation()
+            displayLink?.invalidate()
         }
 
         override func loadView() {

@@ -326,12 +326,14 @@ do {
     try OfflineTransferPolicy.stageFile(from: temp1, to: staged)
     precondition(FileManager.default.fileExists(atPath: staged.path))
     precondition(!FileManager.default.fileExists(atPath: temp1.path))
-    precondition(try Data(contentsOf: staged) == Data([10, 20, 30]))
+    let stagedContents = try Data(contentsOf: staged)
+    precondition(stagedContents == Data([10, 20, 30]))
 
     try Data([40, 50, 60, 70]).write(to: temp2)
     try OfflineTransferPolicy.stageFile(from: temp2, to: staged)
     precondition(!FileManager.default.fileExists(atPath: temp2.path))
-    precondition(try Data(contentsOf: staged) == Data([40, 50, 60, 70]))
+    let replacementContents = try Data(contentsOf: staged)
+    precondition(replacementContents == Data([40, 50, 60, 70]))
 }
 print("Passed download staging, recovery with real files, truncated response, partial content and storage reservation checks.")
 
