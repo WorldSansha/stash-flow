@@ -84,6 +84,16 @@ def probe_video(stream_url: str) -> VideoInfo:
     )
 
 
+def read_playlist(path: Path) -> str:
+    # Windows can report sharing violations while FFmpeg replaces index.m3u8.
+    for _ in range(4):
+        try:
+            return path.read_text(encoding="utf-8")
+        except (FileNotFoundError, PermissionError):
+            time.sleep(0.01)
+    return path.read_text(encoding="utf-8")
+
+
 def compute_output_size(src_w: int, src_h: int, max_height: int) -> tuple[int, int]:
     if max_height > 0 and src_h > max_height:
         out_h = max(2, (max_height // 2) * 2)
@@ -270,8 +280,8 @@ class TranscodeSession:
             "hls",
             "-hls_time",
             "1.5",
-            "-hls_list_size",
-            "0",
+            "-hls_playlist_type",
+            "event",
             "-hls_flags",
             "independent_segments+temp_file",
             "-hls_segment_filename",
@@ -283,14 +293,14 @@ class TranscodeSession:
             decoder_cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            bufsize=self.dec_w * self.dec_h * 3 * 4,
+            bufsize=64 * 1024,
         )
         self._encoder_proc = subprocess.Popen(
             encoder_cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
-            bufsize=self.out_w * self.out_h * 3 * 4,
+            bufsize=64 * 1024,
         )
 
         for proc, label in ((self._decoder_proc, "decoder"), (self._encoder_proc, "encoder")):
@@ -317,7 +327,7 @@ class TranscodeSession:
         self._worker_thread = threading.Thread(target=run_pipeline, daemon=True, name=f"session-{self.session_id}")
         self._worker_thread.start()
 
-    def wait_until_ready(self, timeout_sec: float = 25.0) -> None:
+    def wait_until_ready(self, timeout_sec: float = 25.0, *, min_segments: int = 2) -> str:
         playlist = self.hls_dir / "index.m3u8"
         deadline = time.perf_counter() + timeout_sec
         while time.perf_counter() < deadline:
@@ -326,11 +336,12 @@ class TranscodeSession:
             if self.error:
                 raise RuntimeError(self.error)
             if playlist.exists():
-                content = playlist.read_text(encoding="utf-8", errors="ignore")
-                if ".ts" in content:
-                    return
+                content = read_playlist(playlist)
+                segments = content.count("#EXTINF:")
+                if segments >= min_segments or (segments and "#EXT-X-ENDLIST" in content):
+                    return content
             time.sleep(0.1)
-        raise TimeoutError(f"HLS playlist not ready within {timeout_sec}s")
+        raise TimeoutError(f"HLS playlist not ready within {timeout_sec:.1f}s")
 
     def telemetry(self) -> dict:
         s = self.interpolator.stats
@@ -348,6 +359,7 @@ class TranscodeSession:
             "out_width": self.out_w,
             "out_height": self.out_h,
             "out_fps": self.out_fps,
+            "flow_scale": self.scale,
             "enhance": self.enhance,
             "enhance_label": self.vfx_plan.label,
         }

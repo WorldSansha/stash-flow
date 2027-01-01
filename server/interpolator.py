@@ -5,7 +5,6 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -22,6 +21,15 @@ class InterpStats:
     started_at: float = field(default_factory=time.perf_counter)
     last_fps_check: float = field(default_factory=time.perf_counter)
     current_out_fps: float = 0.0
+
+
+@dataclass
+class DownloadedFrame:
+    data: memoryview
+    ready: torch.cuda.Event
+
+
+OutputFrame = bytearray | memoryview | DownloadedFrame
 
 
 class RifeInterpolator:
@@ -64,12 +72,12 @@ class RifeInterpolator:
         self.padding = (0, self.pad_w - width, 0, self.pad_h - height)
 
         self.stats = InterpStats()
+        self.download = torch.cuda.Stream(device=self.device) if self.device.type == "cuda" else None
         self._timesteps = [(i + 1) / multiplier for i in range(multiplier - 1)]
 
-    def _bytes_to_gpu(self, raw: bytes) -> tuple[torch.Tensor, bytes]:
-        arr = np.frombuffer(raw, dtype=np.uint8).reshape(self.in_height, self.in_width, 3)
-        # Transfer uint8 first (4x less PCIe traffic than float32), normalize on GPU
-        t_u8 = torch.from_numpy(arr.copy()).to(self.device, non_blocking=True)
+    def _bytes_to_gpu(self, raw: bytearray) -> tuple[torch.Tensor, OutputFrame]:
+        frame = torch.frombuffer(raw, dtype=torch.uint8).view(self.in_height, self.in_width, 3)
+        t_u8 = frame.to(self.device, non_blocking=True)
         if self.enhancer is not None:
             rgb_chw = t_u8.permute(2, 0, 1).to(dtype=torch.float32) * (1.0 / 255.0)
             t = self.enhancer.process_rgb_chw(rgb_chw, out_dtype=self.dtype)
@@ -81,11 +89,20 @@ class RifeInterpolator:
             t = F.pad(t, self.padding)
         return t, out_bytes
 
-    def _gpu_to_bytes(self, tensor: torch.Tensor) -> bytes:
+    def _gpu_to_bytes(self, tensor: torch.Tensor) -> memoryview | DownloadedFrame:
         cropped = tensor[0, :, : self.height, : self.width]
         u8 = (cropped.clamp(0.0, 1.0) * 255.0 + 0.5).to(torch.uint8)
         hwc = u8.permute(1, 2, 0).contiguous()
-        return hwc.cpu().numpy().tobytes()
+        if self.download is None:
+            return memoryview(hwc.numpy()).cast("B")
+        # Overlap the full-size RGB transfer with the next inference. Only the
+        # writer waits for completion; the view owns its pinned host storage.
+        cpu = torch.empty_like(hwc, device="cpu", pin_memory=True)
+        self.download.wait_stream(torch.cuda.current_stream(self.device))
+        with torch.cuda.stream(self.download):
+            cpu.copy_(hwc, non_blocking=True)
+            hwc.record_stream(self.download)
+            return DownloadedFrame(memoryview(cpu.numpy()).cast("B"), self.download.record_event())
 
     def _classify_pair(self, i0: torch.Tensor, i1: torch.Tensor) -> str:
         # Downsample cropped region to 32x32 on GPU for sub-0.1ms duplicate & cut detection
@@ -115,29 +132,29 @@ class RifeInterpolator:
         stop_event: threading.Event,
         on_error=None,
     ) -> None:
-        read_q: queue.Queue[bytes | None] = queue.Queue(maxsize=16)
-        write_q: queue.Queue[bytes | None] = queue.Queue(maxsize=32)
+        read_q: queue.Queue[bytearray | None] = queue.Queue(maxsize=16)
+        write_q: queue.Queue[OutputFrame | None] = queue.Queue(maxsize=6)
+
+        def put_read(frame: bytearray | None) -> None:
+            while not stop_event.is_set():
+                try:
+                    read_q.put(frame, timeout=0.1)
+                    return
+                except queue.Full:
+                    continue
 
         def reader_loop() -> None:
             try:
                 while not stop_event.is_set():
-                    buf = raw_stdout.read(self.in_frame_bytes)
-                    if not buf or len(buf) < self.in_frame_bytes:
+                    buf = bytearray(self.in_frame_bytes)
+                    if raw_stdout.readinto(buf) != self.in_frame_bytes:
                         break
-                    while not stop_event.is_set():
-                        try:
-                            read_q.put(buf, timeout=0.1)
-                            break
-                        except queue.Full:
-                            continue
+                    put_read(buf)
             except Exception as exc:
                 if on_error and not stop_event.is_set():
                     on_error(f"decoder reader error: {exc}")
             finally:
-                try:
-                    read_q.put(None, timeout=0.2)
-                except queue.Full:
-                    pass
+                put_read(None)
 
         def writer_loop() -> None:
             try:
@@ -148,6 +165,9 @@ class RifeInterpolator:
                         continue
                     if chunk is None:
                         break
+                    if isinstance(chunk, DownloadedFrame):
+                        chunk.ready.synchronize()
+                        chunk = chunk.data
                     raw_stdin.write(chunk)
                     self.stats.frames_out += 1
                     now = time.perf_counter()
@@ -165,8 +185,8 @@ class RifeInterpolator:
                 except Exception:
                     pass
 
-        def put_write(data: bytes | None) -> bool:
-            while not stop_event.is_set():
+        def put_write(data: OutputFrame | None) -> bool:
+            while not stop_event.is_set() and writer_t.is_alive():
                 try:
                     write_q.put(data, timeout=0.1)
                     return True
@@ -180,7 +200,11 @@ class RifeInterpolator:
         writer_t.start()
 
         try:
-            prev_bytes: bytes | None = None
+            # Warm up cuDNN with real pairs before capturing this session's
+            # fixed dimensions. The timestep stays dynamic for 4x playback.
+            graph = None
+            warmups = 0
+            prev_bytes: bytearray | None = None
             while not stop_event.is_set():
                 try:
                     prev_bytes = read_q.get(timeout=0.1)
@@ -209,22 +233,36 @@ class RifeInterpolator:
                     i1, cur_out_bytes = self._bytes_to_gpu(cur_bytes)
                     action = self._classify_pair(i0, i1)
 
-                    if action == "duplicate":
-                        self.stats.dups_skipped += 1
-                        for _ in self._timesteps:
-                            if not put_write(prev_out_bytes):
-                                break
-                    elif action == "cut":
-                        self.stats.cuts_skipped += 1
+                    if action != "interpolate":
+                        if action == "duplicate":
+                            self.stats.dups_skipped += 1
+                        else:
+                            self.stats.cuts_skipped += 1
                         for _ in self._timesteps:
                             if not put_write(prev_out_bytes):
                                 break
                     else:
+                        if self.device.type == "cuda" and warmups == 4:
+                            graph = torch.cuda.CUDAGraph()
+                            source, target = torch.empty_like(i0), torch.empty_like(i1)
+                            step = i0.new_empty(())
+                            # The writer may still wait on pre-capture downloads
+                            # from its own stream while this thread records RIFE.
+                            with torch.cuda.graph(graph, capture_error_mode="thread_local"):
+                                middle = self.model.inference(source, target, timestep=step, scale=self.scale)
+                        if graph is not None:
+                            source.copy_(i0)
+                            target.copy_(i1)
                         for t_val in self._timesteps:
-                            mid = self.model.inference(i0, i1, timestep=t_val, scale=self.scale)
-                            mid_bytes = self._gpu_to_bytes(mid)
-                            if not put_write(mid_bytes):
+                            if graph is None:
+                                mid = self.model.inference(i0, i1, timestep=t_val, scale=self.scale)
+                            else:
+                                step.fill_(t_val)
+                                graph.replay()
+                                mid = middle
+                            if not put_write(self._gpu_to_bytes(mid)):
                                 break
+                        warmups += 1
 
                     prev_out_bytes = cur_out_bytes
 
@@ -234,10 +272,7 @@ class RifeInterpolator:
             if on_error and not stop_event.is_set():
                 on_error(f"RIFE worker error: {exc}")
         finally:
-            try:
-                write_q.put(None, timeout=0.2)
-            except queue.Full:
-                pass
+            put_write(None)
             reader_t.join(timeout=2.0)
             writer_t.join(timeout=3.0)
             if self.enhancer is not None:

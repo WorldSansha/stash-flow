@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import shutil
 import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -10,7 +11,7 @@ from typing import Literal
 import torch
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from nvvfx_enhancer import EnhanceMode, is_nvvfx_available
@@ -90,6 +91,8 @@ def health():
 @app.post("/api/sessions")
 def start_session(req: StartSessionRequest, request: Request):
     global active_session
+    # The iOS start request times out after 30s, including probe and setup.
+    deadline = time.perf_counter() + 25.0
     if rife_model is None:
         raise HTTPException(status_code=503, detail="RIFE model not loaded")
 
@@ -105,7 +108,9 @@ def start_session(req: StartSessionRequest, request: Request):
 
     with session_lock:
         _stop_active_session_locked()
-        effective_scale = req.scale if req.scale in (0.5, 1.0) else (0.5 if (req.multiplier == 4 and (req.max_height == 0 or req.max_height >= 1000)) else 1.0)
+        # Preserve the original 4x preset. 2x always defaults to full-resolution
+        # flow, including when RTX increases the output dimensions.
+        default_scale = 0.5 if req.multiplier == 4 and (req.max_height == 0 or req.max_height >= 1000) else 1.0
         session = TranscodeSession(
             model=rife_model,
             stream_url=local_url,
@@ -115,14 +120,16 @@ def start_session(req: StartSessionRequest, request: Request):
             multiplier=req.multiplier,
             max_height=req.max_height,
             bitrate_mbps=req.bitrate_mbps,
-            scale=effective_scale,
+            scale=req.scale if req.scale in (0.5, 1.0) else default_scale,
             enhance=req.enhance,
         )
         active_session = session
         session.start()
 
     try:
-        session.wait_until_ready(timeout_sec=25.0)
+        # Return the session ID once the encoder works. The manifest request
+        # below waits for the rest of the buffer outside the iOS POST timeout.
+        session.wait_until_ready(timeout_sec=max(0.0, deadline - time.perf_counter()), min_segments=1)
     except Exception as exc:
         with session_lock:
             if active_session is session:
@@ -140,6 +147,7 @@ def start_session(req: StartSessionRequest, request: Request):
         "out_height": session.out_h,
         "src_fps": info.fps,
         "out_fps": session.out_fps,
+        "flow_scale": session.scale,
         "start_sec": clamped_start,
         "multiplier": req.multiplier,
         "enhance": session.enhance,
@@ -169,14 +177,25 @@ def serve_hls(session_id: str, filename: str):
     if "/" in filename or "\\" in filename or ".." in filename:
         raise HTTPException(status_code=400, detail="Invalid filename")
     target = HLS_ROOT / session_id / filename
-    if not target.exists():
-        raise HTTPException(status_code=404, detail="Segment not found")
-    if filename.endswith(".m3u8"):
-        return FileResponse(
-            target,
+    if filename == "index.m3u8":
+        session = active_session
+        if session is None or session.session_id != session_id:
+            raise HTTPException(status_code=404, detail="Session not found")
+        # Publish two 1.5s segments together (or a completed short tail),
+        # starting at the requested seek position rather than the live edge.
+        try:
+            manifest = session.wait_until_ready(timeout_sec=20.0, min_segments=2)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Playlist not found")
+        except (TimeoutError, RuntimeError) as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
+        return Response(
+            manifest.replace("#EXTM3U\n", "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0\n", 1),
             media_type="application/vnd.apple.mpegurl",
             headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
         )
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Segment not found")
     if filename.endswith(".ts"):
         return FileResponse(target, media_type="video/MP2T")
     return FileResponse(target)

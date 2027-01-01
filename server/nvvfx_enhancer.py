@@ -1,12 +1,20 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 import torch
+
+if __package__:
+    from .nvvfx_cuda import SuperResConverter
+else:
+    from nvvfx_cuda import SuperResConverter
+
+_log = logging.getLogger(__name__)
 
 EnhanceMode = Literal["off", "denoise", "denoise_strong", "superres"]
 
@@ -244,6 +252,8 @@ class NvVfxEnhancer:
 
         self.plan = plan
         self.device = device
+        self._converter: SuperResConverter | None = None
+        self._last_stream: torch.cuda.Stream | None = None
         self._cv, self._vfx, models_dir = _load_vfx_dlls()
         self._handle = ctypes.c_void_p()
 
@@ -309,28 +319,78 @@ class NvVfxEnhancer:
             self.close()
             raise
 
+        if (plan.effect_name, plan.effect_mode, plan.dec_w, plan.dec_h, plan.out_w, plan.out_h) == (
+            "SuperRes", 1, 1920, 1080, 3840, 2160,
+        ):
+            try:
+                self._converter = SuperResConverter(self._bgr_in.device)
+            except (OSError, AttributeError, RuntimeError) as exc:
+                _log.warning("RTX color conversion using PyTorch: %s", exc)
+
+    def _convert(
+        self, src: torch.Tensor, dst: torch.Tensor, stream: torch.cuda.Stream, *, to_bgr: bool
+    ) -> bool:
+        if self._converter is None:
+            return False
+        try:
+            self._converter.convert(src, dst, stream, to_bgr=to_bgr)
+            return True
+        except (OSError, RuntimeError) as exc:
+            _log.warning("RTX color conversion reverting to PyTorch: %s", exc)
+            self._converter.close()
+            self._converter = None
+            return False
+
     @torch.inference_mode()
     def process_rgb_chw(self, rgb_chw: torch.Tensor, out_dtype: torch.dtype) -> torch.Tensor:
         """
         Enhance a (3, dec_h, dec_w) RGB tensor in [0, 1] on CUDA.
         Returns a (1, 3, out_h, out_w) RGB tensor in [0, 1] with dtype=out_dtype.
         """
-        # Copy RGB -> BGR float32 into persistent CUDA buffer
-        self._bgr_in[0].copy_(rgb_chw[2])
-        self._bgr_in[1].copy_(rgb_chw[1])
-        self._bgr_in[2].copy_(rgb_chw[0])
+        stream = torch.cuda.current_stream(self.device)
+        if self._converter is not None:
+            if self._last_stream is not None and self._last_stream != stream:
+                stream.wait_stream(self._last_stream)
+            self._last_stream = stream
+        supported = (
+            self._converter is not None
+            and out_dtype == torch.float16
+            and rgb_chw.dtype == torch.float32
+            and rgb_chw.device == self._bgr_in.device
+            and rgb_chw.shape == (3, 1080, 1920)
+            and rgb_chw.stride() in ((1, 1920 * 3, 3), (1920 * 1080, 1920, 1))
+        )
+        fused = supported and self._convert(rgb_chw, self._bgr_in, stream, to_bgr=True)
+        if not fused:
+            self._bgr_in[0].copy_(rgb_chw[2])
+            self._bgr_in[1].copy_(rgb_chw[1])
+            self._bgr_in[2].copy_(rgb_chw[0])
 
         # Synchronize PyTorch stream before VFX runs on default CUDA stream
-        torch.cuda.current_stream(self.device).synchronize()
+        stream.synchronize()
         st = self._vfx.NvVFX_Run(self._handle, 0)
         if st != 0:
             raise RuntimeError(f"NvVFX_Run({self.plan.effect_name}) failed: {st}")
 
-        # Convert BGR -> RGB, clamp [0, 1], cast to out_dtype
+        if fused:
+            # RIFE retains the previous frame while enhancing the next one.
+            out = torch.empty((1, 3, 2160, 3840), dtype=out_dtype, device=self._bgr_out.device)
+            if self._convert(self._bgr_out, out, stream, to_bgr=False):
+                return out
+            del out
+
         rgb_out = self._bgr_out.flip(0).clamp_(0.0, 1.0).to(dtype=out_dtype)
         return rgb_out.unsqueeze(0)
 
     def close(self) -> None:
+        if self._converter is not None:
+            if self._last_stream is not None:
+                try:
+                    self._last_stream.synchronize()
+                except RuntimeError as exc:
+                    _log.warning("RTX stream error during cleanup: %s", exc)
+            self._converter.close()
+            self._converter = None
         if getattr(self, "_handle", None) and self._handle.value:
             try:
                 self._vfx.NvVFX_DestroyEffect(self._handle)
