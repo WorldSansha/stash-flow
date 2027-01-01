@@ -21,6 +21,8 @@ struct LifecycleProbe: App {
             PrivacyGate {
                 if CommandLine.arguments.contains("--image-grid") {
                     GridProbe()
+                } else if CommandLine.arguments.contains("--spotlight") {
+                    SpotlightProbe()
                 } else {
                     ProbeRoot()
                 }

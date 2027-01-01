@@ -68,7 +68,10 @@ struct SpotlightHeroView: View {
     private var isWide: Bool { sizeClass == .regular }
     private var heroHeight: CGFloat {
         let screenH = UIScreen.main.bounds.height
-        return isWide ? min(max(screenH * 0.86, 544), 832) : min(max(screenH * 0.82, 544), 768)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            return min(max(screenH * 0.68, 480), 656)
+        }
+        return min(max(screenH * 0.82, 544), 768)
     }
 
     private var canLoad: Bool {
@@ -86,90 +89,87 @@ struct SpotlightHeroView: View {
     var body: some View {
         if !scenes.isEmpty, let scene = currentScene ?? scenes.first {
             let details = scene.details?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let hasDetails = !details.isEmpty
             let targetID: String? = nextIndex.flatMap { scenes.indices.contains($0) ? scenes[$0].id : nil }
-            SpotlightCopy(scene: scene, details: details, isWide: isWide,
-                          initial: cycle == 0, exiting: nextIndex != nil)
-                .id(cycle)
-                .opacity(stage == .playing ? 0.30 : 1)
-                .animation(previewFade, value: stage == .playing)
-                .padding(.vertical, isWide ? 128 : 124)
-                .frame(maxWidth: .infinity, minHeight: heroHeight)
-                .background {
-                    GeometryReader { proxy in
-                        media(scene, size: proxy.size)
-                    }
+            GeometryReader { proxy in
+                ZStack {
+                    media(scene, size: proxy.size)
+
+                    // Only the copy gets a new identity. The frame and controls survive each change.
+                    SpotlightCopy(scene: scene, details: details, isWide: isWide,
+                                  initial: cycle == 0, exiting: nextIndex != nil)
+                        .id(cycle)
+                        .opacity(stage == .playing ? 0.30 : 1)
+                        .animation(previewFade, value: stage == .playing)
+                        .padding(.top, isWide ? 66 : 72)
+                        .padding(.bottom, isWide ? 130 : 124)
                 }
+                .frame(width: proxy.size.width, height: proxy.size.height)
                 .contentShape(Rectangle())
                 .simultaneousGesture(swipe)
-                .overlay { controls(scene, hasDetails: hasDetails) }
-                .background(SFTheme.surface)
-                .clipShape(RoundedRectangle(cornerRadius: isWide ? 18 : 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: isWide ? 18 : 14, style: .continuous)
-                        .stroke(SFTheme.topLitBorder, lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.32), radius: 18, x: 0, y: 10)
-                .padding(.horizontal, 20)
-                .background(PreviewWindowObserver(hasFocus: $hasFocus))
-                .background {
-                    GeometryReader { proxy in
-                        let visible = proxy.frame(in: .global).intersection(UIScreen.main.bounds).height >= proxy.size.height * 0.5
-                        Color.clear
-                            .onAppear { inViewport = visible }
-                            .onChange(of: visible) { inViewport = $0 }
-                            .onDisappear { inViewport = false }
-                    }
+                .overlay { controls(scene) }
+            }
+            .frame(height: heroHeight)
+            .background(SFTheme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: isWide ? 18 : 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: isWide ? 18 : 14, style: .continuous)
+                    .stroke(SFTheme.topLitBorder, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.32), radius: 18, x: 0, y: 10)
+            .padding(.horizontal, 20)
+            .background(PreviewWindowObserver(hasFocus: $hasFocus))
+            .background {
+                GeometryReader { proxy in
+                    let visible = proxy.frame(in: .global).intersection(UIScreen.main.bounds).height >= proxy.size.height * 0.5
+                    Color.clear
+                        .onAppear { inViewport = visible }
+                        .onChange(of: visible) { inViewport = $0 }
+                        .onDisappear { inViewport = false }
                 }
-                .onAppear { if currentScene == nil { currentScene = scene } }
-                .onChange(of: scenes.map(\.id)) { _ in select(0, replacingBatch: true) }
-                .onChange(of: scenes) { updated in
-                    // Playback notifications can update metadata in place without changing the batch.
-                    if updated.indices.contains(currentIndex), updated[currentIndex].id == currentScene?.id {
-                        currentScene = updated[currentIndex]
-                    }
+            }
+            .onAppear { if currentScene == nil { currentScene = scene } }
+            .onChange(of: scenes.map(\.id)) { _ in select(0, replacingBatch: true) }
+            .onChange(of: scenes) { updated in
+                // Playback notifications can update metadata in place without changing the batch.
+                if updated.indices.contains(currentIndex), updated[currentIndex].id == currentScene?.id {
+                    currentScene = updated[currentIndex]
                 }
-                .task(id: targetID) {
-                    guard let targetID else { return }
-                    try? await Task.sleep(nanoseconds: 460_000_000)
-                    guard !Task.isCancelled, let nextIndex, scenes.indices.contains(nextIndex),
-                          scenes[nextIndex].id == targetID else { return }
-                    present(nextIndex)
-                }
-                .onChange(of: reduceMotion) { reduced in
-                    if reduced, let nextIndex { present(nextIndex) }
-                }
+            }
+            .task(id: targetID) {
+                guard let targetID else { return }
+                try? await Task.sleep(nanoseconds: 460_000_000)
+                guard !Task.isCancelled, let nextIndex, scenes.indices.contains(nextIndex),
+                      scenes[nextIndex].id == targetID else { return }
+                present(nextIndex)
+            }
+            .onChange(of: reduceMotion) { reduced in
+                if reduced, let nextIndex { present(nextIndex) }
+            }
         }
     }
 
-    private func controls(_ scene: StashScene, hasDetails: Bool) -> some View {
+    private func controls(_ scene: StashScene) -> some View {
         ZStack {
             Text("随机推荐")
                 .font(.system(size: 13.5, weight: .bold))
                 .tracking(2.2)
                 .foregroundColor(SFTheme.inkSoft)
-                .modifier(SpotlightLift(delay: 0.04))
                 .padding(.top, isWide ? 32 : 20)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .allowsHitTesting(false)
 
             actions(scene)
-                .modifier(SpotlightLift(delay: hasDetails ? 0.44 : 0.34))
                 .padding(.bottom, isWide ? 74 : 68)
                 .frame(maxHeight: .infinity, alignment: .bottom)
 
             if scenes.count > 1 {
                 arrows
-                    .modifier(SpotlightLift(delay: 0.25, distance: 0,
-                                            enter: .timingCurve(0.16, 1, 0.3, 1, duration: 0.42)))
                     .opacity(0.74)
                     .padding(.horizontal, isWide ? 16 : 13)
                     .padding(.top, isWide ? 0 : 16)
                     .frame(maxHeight: .infinity, alignment: isWide ? .center : .top)
 
                 dots
-                    .modifier(SpotlightLift(delay: hasDetails ? 0.54 : 0.44, distance: 10,
-                                            enter: .timingCurve(0.16, 1, 0.3, 1, duration: 0.62)))
                     .padding(.bottom, isWide ? 24 : 13)
                     .frame(maxHeight: .infinity, alignment: .bottom)
             }
@@ -198,7 +198,7 @@ struct SpotlightHeroView: View {
     }
 
     private var swipe: some Gesture {
-        DragGesture(minimumDistance: 12)
+        DragGesture(minimumDistance: 24)
             .updating($dragging) { value, dragging, _ in
                 dragging = abs(value.translation.width) > abs(value.translation.height)
             }
@@ -240,7 +240,7 @@ struct SpotlightHeroView: View {
                     Capsule()
                         .fill(index == currentIndex ? SFTheme.accent : SFTheme.ink.opacity(0.61))
                         .frame(width: index == currentIndex ? 20 : 7, height: 7)
-                        .padding(7)
+                        .frame(width: 24, height: 23)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -248,9 +248,7 @@ struct SpotlightHeroView: View {
                 .accessibilityAddTraits(index == currentIndex ? .isSelected : [])
             }
         }
-        .animation(reduceMotion ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.35), value: currentIndex)
         .padding(.horizontal, 5)
-        .padding(.vertical, 1)
         .background(Color(white: 0.18).opacity(0.56))
         .background(.ultraThinMaterial)
         .clipShape(Capsule())
@@ -276,6 +274,7 @@ struct SpotlightHeroView: View {
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("播放")
 
             Button {
                 shuffling = true
@@ -301,6 +300,7 @@ struct SpotlightHeroView: View {
                 )
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(shuffling ? "更换中" : "更换")
             .disabled(shuffling)
         }
         .allowsHitTesting(nextIndex == nil)
@@ -310,26 +310,31 @@ struct SpotlightHeroView: View {
         let source = SpotlightSource(id: scene.id, url: settings.resolveStashMediaURL(scene.paths.screenshot))
         let request = SpotlightImageRequest(source: source, target: .card(size, scale: displayScale, mode: .fill))
         let visible = canLoad && size.width > 0 && size.height > 0
-        let ready = active && !shuffling && nextIndex == nil && cover?.request.source == source
+        let ready = active && !shuffling && nextIndex == nil
         let previewURL = settings.spotlightPreviewEnabled ? settings.resolveStashMediaURL(scene.paths.preview) : nil
         let preview = SpotlightSource(id: scene.id, url: previewURL)
         return ZStack {
-            if let cover, let image = cover.image {
-                SpotlightPoster(image: image, id: cover.request.source.id, isWide: isWide, active: active)
-                    .id(cover.request.source)
-                    .transition(.opacity)
-            }
-
+            // Keep the player in the render tree at full opacity while its first frame loads.
             if ready, stage == .waiting || stage == .playing, let url = previewURL {
                 SpotlightPreview(url: url) { next in
                     if stage == .waiting || stage == .playing { stage = next }
                 }
                 .id(preview)
-                .opacity(stage == .playing ? 1 : 0)
-                .animation(previewFade, value: stage == .playing)
+                .frame(width: size.width, height: size.height)
                 .transition(.opacity.animation(previewFade))
                 .allowsHitTesting(false)
             }
+
+            ZStack {
+                SFTheme.surface
+                if let cover, let image = cover.image {
+                    SpotlightPoster(image: image, id: cover.request.source.id, isWide: isWide, active: active)
+                        .id(cover.request.source)
+                        .transition(.opacity)
+                }
+            }
+            .opacity(stage == .playing ? 0 : 1)
+            .animation(previewFade, value: stage == .playing)
 
             Color.black.opacity(stage == .playing ? 0.48 : (cover?.image == nil ? 0 : 0.60))
                 .animation(previewFade, value: stage == .playing)
@@ -488,7 +493,6 @@ private struct SpotlightLift: ViewModifier {
     let delay: Double
     var exitDelay: Double = 0
     var exiting = false
-    var distance: CGFloat = 12
     var enter: Animation = .timingCurve(0.2, 0.72, 0.25, 1, duration: 0.52)
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -498,7 +502,7 @@ private struct SpotlightLift: ViewModifier {
         let exit = Animation.timingCurve(0.4, 0, 1, 1, duration: 0.20)
         content
             .opacity(reduceMotion || (appeared && !exiting) ? 1 : 0)
-            .offset(y: reduceMotion ? 0 : (exiting ? -8 : (appeared ? 0 : distance)))
+            .offset(y: reduceMotion ? 0 : (exiting ? -8 : (appeared ? 0 : 12)))
             .animation(reduceMotion ? nil : exit.delay(exitDelay), value: exiting)
             .task(id: exiting) {
                 guard !appeared, !exiting else { return }
@@ -543,6 +547,7 @@ private struct SpotlightCopy: View {
                         .foregroundColor(Color(white: 0.96))
                         .multilineTextAlignment(.center)
                         .lineLimit(3)
+                        .minimumScaleFactor(0.72)
                         .shadow(color: .black.opacity(0.58), radius: 14, x: 0, y: 6)
                         .frame(maxWidth: isWide ? 760 : .infinity)
                         .modifier(lift(0.14, 0.05, 0.02))

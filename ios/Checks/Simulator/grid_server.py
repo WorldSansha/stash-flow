@@ -1,6 +1,7 @@
 """Synthetic library on the simulator runner's loopback server."""
 from collections import Counter
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 import json
 import time
 
@@ -41,6 +42,27 @@ class GridFixture(BaseHTTPRequestHandler):
         self.send_bytes(json.dumps(result).encode(), "application/json")
 
     def do_GET(self):
+        if self.path == "/preview.mp4":
+            # AVPlayer probes byte ranges before requesting the clip.
+            data = Path("clip.mp4").read_bytes()
+            start, end = 0, len(data) - 1
+            requested = self.headers.get("Range")
+            if requested:
+                first, _, last = requested.removeprefix("bytes=").partition("-")
+                start = int(first) if first else max(0, len(data) - int(last))
+                if first and last:
+                    end = min(end, int(last))
+                if start > end:
+                    return self.send_error(416)
+            self.send_response(206 if requested else 200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end - start + 1))
+            if requested:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+            self.end_headers()
+            self.wfile.write(data[start:end + 1])
+            return
         if self.path == "/counts" or self.path.startswith("/counts/card-"):
             print("Image fixture requests", self.requests, flush=True)
             return self.send_bytes(json.dumps(self.requests).encode(), "application/json")
