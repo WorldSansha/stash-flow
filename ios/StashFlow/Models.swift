@@ -26,9 +26,13 @@ enum PlaybackMode: String, CaseIterable, Identifiable {
 
 enum SceneSortField: String, CaseIterable, Identifiable {
     case createdAt = "created_at"
+    case date = "date"
     case updatedAt = "updated_at"
-    case duration = "duration"
+    case playCount = "play_count"
     case rating = "rating"
+    case oCounter = "o_counter"
+    case duration = "duration"
+    case filesize = "filesize"
     case random = "random"
 
     var id: String { rawValue }
@@ -36,35 +40,138 @@ enum SceneSortField: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .createdAt: return "最新入库"
+        case .date: return "发布日期"
         case .updatedAt: return "最近更新"
-        case .duration: return "时长"
+        case .playCount: return "播放次数"
         case .rating: return "评分"
+        case .oCounter: return "O-Counter"
+        case .duration: return "时长"
+        case .filesize: return "文件大小"
         case .random: return "随机"
         }
     }
 }
 
+enum PerformerSortField: String, CaseIterable, Identifiable {
+    case scenesCount = "scenes_count"
+    case name = "name"
+    case rating = "rating"
+    case oCounter = "o_counter"
+    case createdAt = "created_at"
+    case random = "random"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .scenesCount: return "作品数"
+        case .name: return "名称"
+        case .rating: return "评分"
+        case .oCounter: return "O-Counter"
+        case .createdAt: return "最新添加"
+        case .random: return "随机"
+        }
+    }
+}
+
+enum StudioSortField: String, CaseIterable, Identifiable {
+    case scenesCount = "scenes_count"
+    case name = "name"
+    case rating = "rating"
+    case createdAt = "created_at"
+    case random = "random"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .scenesCount: return "作品数"
+        case .name: return "名称"
+        case .rating: return "评分"
+        case .createdAt: return "最新添加"
+        case .random: return "随机"
+        }
+    }
+}
+
+enum TagSortField: String, CaseIterable, Identifiable {
+    case scenesCount = "scenes_count"
+    case name = "name"
+    case createdAt = "created_at"
+    case random = "random"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .scenesCount: return "视频数"
+        case .name: return "名称"
+        case .createdAt: return "最新添加"
+        case .random: return "随机"
+        }
+    }
+}
+
+struct SceneQueryFilter: Hashable {
+    var performerId: String?
+    var performerName: String?
+    var studioId: String?
+    var studioName: String?
+    var tagId: String?
+    var tagName: String?
+    var organizedOnly: Bool = false
+    var favoritePerformersOnly: Bool = false
+    var minRating100: Int? = nil
+
+    var isEmpty: Bool {
+        performerId == nil &&
+        studioId == nil &&
+        tagId == nil &&
+        !organizedOnly &&
+        !favoritePerformersOnly &&
+        minRating100 == nil
+    }
+}
+
 struct StashFile: Codable, Hashable {
     let path: String?
+    let size: Int64?
     let duration: Double?
     let width: Int?
     let height: Int?
     let frameRate: Double?
     let videoCodec: String?
+    let bitRate: Int?
 
     enum CodingKeys: String, CodingKey {
         case path
+        case size
         case duration
         case width
         case height
         case frameRate = "frame_rate"
         case videoCodec = "video_codec"
+        case bitRate = "bit_rate"
+    }
+
+    var formattedSize: String? {
+        guard let size, size > 0 else { return nil }
+        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    }
+
+    var formattedBitrate: String? {
+        guard let bitRate, bitRate > 0 else { return nil }
+        let mbps = Double(bitRate) / 1_000_000.0
+        return String(format: "%.1f Mbps", mbps)
     }
 }
 
 struct StashPaths: Codable, Hashable {
     let screenshot: String?
     let stream: String?
+    let preview: String?
+    let vtt: String?
+    let sprite: String?
 }
 
 struct StashNamedEntity: Codable, Hashable, Identifiable {
@@ -72,25 +179,92 @@ struct StashNamedEntity: Codable, Hashable, Identifiable {
     let name: String
 }
 
-struct StashScene: Codable, Identifiable, Hashable {
+struct StashStudioSummary: Codable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let imagePath: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case imagePath = "image_path"
+    }
+}
+
+struct StashPerformerSummary: Codable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let imagePath: String?
+    let favorite: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case imagePath = "image_path"
+        case favorite
+    }
+}
+
+struct StashSceneMarker: Codable, Hashable, Identifiable {
     let id: String
     let title: String?
-    let rating100: Int?
-    let createdAt: String?
-    let files: [StashFile]
-    let paths: StashPaths
-    let studio: StashNamedEntity?
-    let tags: [StashNamedEntity]?
+    let seconds: Double
+    let primaryTag: StashNamedEntity?
+    let screenshot: String?
+    let stream: String?
 
     enum CodingKeys: String, CodingKey {
         case id
         case title
+        case seconds
+        case primaryTag = "primary_tag"
+        case screenshot
+        case stream
+    }
+
+    var displayTitle: String {
+        if let t = title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+            return t
+        }
+        return primaryTag?.name ?? "标记"
+    }
+}
+
+struct StashScene: Codable, Identifiable, Hashable {
+    let id: String
+    let title: String?
+    let date: String?
+    let details: String?
+    var rating100: Int?
+    var oCounter: Int?
+    var organized: Bool?
+    var playCount: Int?
+    var resumeTime: Double?
+    let createdAt: String?
+    let files: [StashFile]
+    let paths: StashPaths
+    let studio: StashStudioSummary?
+    let performers: [StashPerformerSummary]?
+    var tags: [StashNamedEntity]?
+    let sceneMarkers: [StashSceneMarker]?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case date
+        case details
         case rating100
+        case oCounter = "o_counter"
+        case organized
+        case playCount = "play_count"
+        case resumeTime = "resume_time"
         case createdAt = "created_at"
         case files
         case paths
         case studio
+        case performers
         case tags
+        case sceneMarkers = "scene_markers"
     }
 
     var primaryFile: StashFile? { files.first }
@@ -112,6 +286,18 @@ struct StashScene: Codable, Identifiable, Hashable {
 
     var formattedDuration: String {
         formatTime(durationSeconds)
+    }
+
+    var resumeProgress: Double? {
+        guard let r = resumeTime, r > 5, durationSeconds > 10 else { return nil }
+        let ratio = r / durationSeconds
+        if ratio > 0.96 { return nil }
+        return min(max(ratio, 0), 1)
+    }
+
+    var starRating: Double? {
+        guard let rating100, rating100 > 0 else { return nil }
+        return Double(rating100) / 20.0
     }
 
     var resolutionLabel: String? {
@@ -136,6 +322,71 @@ struct StashScene: Codable, Identifiable, Hashable {
         default: return nil
         }
     }
+}
+
+struct StashPerformer: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let imagePath: String?
+    var favorite: Bool
+    let rating100: Int?
+    let sceneCount: Int
+    let country: String?
+    let birthdate: String?
+    let details: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case imagePath = "image_path"
+        case favorite
+        case rating100
+        case sceneCount = "scene_count"
+        case country
+        case birthdate
+        case details
+    }
+}
+
+struct StashStudio: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let imagePath: String?
+    var favorite: Bool
+    let rating100: Int?
+    let sceneCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case imagePath = "image_path"
+        case favorite
+        case rating100
+        case sceneCount = "scene_count"
+    }
+}
+
+struct StashTag: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let imagePath: String?
+    let favorite: Bool
+    let sceneCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case imagePath = "image_path"
+        case favorite
+        case sceneCount = "scene_count"
+    }
+}
+
+struct PlaybackLaunchRequest: Identifiable {
+    let id = UUID()
+    let scene: StashScene
+    let startAt: Double
+    let preferredMode: PlaybackMode?
 }
 
 struct GatewaySessionResponse: Codable {

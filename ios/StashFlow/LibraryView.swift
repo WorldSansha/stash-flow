@@ -1,6 +1,11 @@
 import SwiftUI
 
 struct LibraryView: View {
+    let title: String
+    let initialFilter: SceneQueryFilter
+    let isRootTab: Bool
+    let header: AnyView?
+
     @EnvironmentObject private var settings: AppSettings
 
     @State private var scenes: [StashScene] = []
@@ -13,9 +18,10 @@ struct LibraryView: View {
     @State private var searchText: String = ""
     @State private var sortField: SceneSortField = .createdAt
     @State private var sortDescending: Bool = true
+    @State private var activeFilter: SceneQueryFilter
 
-    @State private var selectedScene: StashScene?
-    @State private var showSettings: Bool = false
+    @State private var launchRequest: PlaybackLaunchRequest?
+    @State private var showSettingsSheet: Bool = false
 
     private let api = StashAPI()
     private let perPage = 36
@@ -24,130 +30,154 @@ struct LibraryView: View {
         GridItem(.adaptive(minimum: 250, maximum: 340), spacing: 16)
     ]
 
+    init(
+        title: String = "视频",
+        initialFilter: SceneQueryFilter = SceneQueryFilter(),
+        isRootTab: Bool = true,
+        header: AnyView? = nil
+    ) {
+        self.title = title
+        self.initialFilter = initialFilter
+        self.isRootTab = isRootTab
+        self.header = header
+        _activeFilter = State(initialValue: initialFilter)
+    }
+
     var body: some View {
-        NavigationStack {
-            Group {
-                if isLoading && scenes.isEmpty {
-                    ProgressView("正在连接 Stash 媒体库...")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let errorMessage, scenes.isEmpty {
-                    VStack(spacing: 14) {
-                        Image(systemName: "wifi.exclamationmark")
-                            .font(.system(size: 44))
-                            .foregroundColor(.orange)
-                        Text("无法加载 Stash 媒体库")
-                            .font(.headline)
-                        Text(errorMessage)
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 32)
-                        HStack(spacing: 12) {
-                            Button("重试") {
-                                Task { await reload() }
-                            }
-                            .buttonStyle(.borderedProminent)
+        Group {
+            if isLoading && scenes.isEmpty {
+                ProgressView("正在连接 Stash 媒体库...")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let errorMessage, scenes.isEmpty {
+                VStack(spacing: 14) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.system(size: 44))
+                        .foregroundColor(.orange)
+                    Text("无法加载 Stash 媒体库")
+                        .font(.headline)
+                    Text(errorMessage)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 32)
+                    HStack(spacing: 12) {
+                        Button("重试") {
+                            Task { await reload() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        if isRootTab {
                             Button("打开设置") {
-                                showSettings = true
+                                showSettingsSheet = true
                             }
                             .buttonStyle(.bordered)
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if scenes.isEmpty {
-                    VStack(spacing: 10) {
-                        Image(systemName: "film.stack")
-                            .font(.system(size: 40))
-                            .foregroundColor(.secondary)
-                        Text("没有找到匹配的视频")
-                            .font(.headline)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView {
-                        LazyVGrid(columns: columns, spacing: 18) {
-                            ForEach(scenes) { scene in
-                                SceneCardView(
-                                    scene: scene,
-                                    thumbnailURL: settings.resolveStashMediaURL(scene.paths.screenshot)
-                                )
-                                .onTapGesture {
-                                    selectedScene = scene
-                                }
-                                .onAppear {
-                                    if scene.id == scenes.last?.id {
-                                        Task { await loadMoreIfNeeded() }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let header {
+                            header
+                        }
+
+                        if isRootTab {
+                            quickFilterBar
+                        }
+
+                        if scenes.isEmpty {
+                            VStack(spacing: 10) {
+                                Image(systemName: "film.stack")
+                                    .font(.system(size: 40))
+                                    .foregroundColor(.secondary)
+                                Text("没有找到匹配的视频")
+                                    .font(.headline)
+                                if !activeFilter.isEmpty {
+                                    Button("清除筛选条件") {
+                                        activeFilter = initialFilter
                                     }
+                                    .buttonStyle(.bordered)
                                 }
                             }
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 12)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 80)
+                        } else {
+                            LazyVGrid(columns: columns, spacing: 18) {
+                                ForEach(scenes) { scene in
+                                    sceneItemView(for: scene)
+                                        .onAppear {
+                                            if scene.id == scenes.last?.id {
+                                                Task { await loadMoreIfNeeded() }
+                                            }
+                                        }
+                                }
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 8)
 
-                        if isLoadingMore {
-                            ProgressView()
-                                .padding(.vertical, 20)
-                        }
-                    }
-                    .refreshable {
-                        await reload()
-                    }
-                }
-            }
-            .navigationTitle("StashFlow (\(totalCount))")
-            .searchable(text: $searchText, prompt: "搜索标题 / 文件名 / 标签")
-            .onSubmit(of: .search) {
-                Task { await reload() }
-            }
-            .onChange(of: searchText) { newValue in
-                if newValue.isEmpty {
-                    Task { await reload() }
-                }
-            }
-            .onChange(of: sortField) { _ in
-                Task { await reload() }
-            }
-            .onChange(of: sortDescending) { _ in
-                Task { await reload() }
-            }
-            .toolbar {
-                ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    Menu {
-                        ForEach(SceneSortField.allCases) { field in
-                            Button {
-                                sortField = field
-                            } label: {
-                                if sortField == field {
-                                    Label(field.label, systemImage: "checkmark")
-                                } else {
-                                    Text(field.label)
-                                }
+                            if isLoadingMore {
+                                ProgressView()
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 20)
                             }
                         }
-                        Divider()
+                    }
+                }
+                .refreshable {
+                    await reload()
+                }
+            }
+        }
+        .navigationTitle("\(title) (\(totalCount))")
+        .searchable(text: $searchText, prompt: "搜索标题 / 文件名 / 标签")
+        .onSubmit(of: .search) {
+            Task { await reload() }
+        }
+        .onChange(of: searchText) { newValue in
+            if newValue.isEmpty {
+                Task { await reload() }
+            }
+        }
+        .onChange(of: sortField) { _ in
+            Task { await reload() }
+        }
+        .onChange(of: sortDescending) { _ in
+            Task { await reload() }
+        }
+        .onChange(of: activeFilter) { _ in
+            Task { await reload() }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Menu {
+                    ForEach(SceneSortField.allCases) { field in
                         Button {
-                            sortDescending.toggle()
+                            sortField = field
                         } label: {
-                            Label(
-                                sortDescending ? "当前：降序" : "当前：升序",
-                                systemImage: sortDescending ? "arrow.down" : "arrow.up"
-                            )
+                            if sortField == field {
+                                Label(field.label, systemImage: "checkmark")
+                            } else {
+                                Text(field.label)
+                            }
                         }
-                    } label: {
-                        Label("排序", systemImage: "arrow.up.arrow.down")
                     }
-
+                    Divider()
                     Button {
-                        Task { await reload() }
+                        sortDescending.toggle()
                     } label: {
-                        Image(systemName: "arrow.clockwise")
+                        Label(
+                            sortDescending ? "当前：降序" : "当前：升序",
+                            systemImage: sortDescending ? "arrow.down" : "arrow.up"
+                        )
                     }
+                } label: {
+                    Label("排序", systemImage: "arrow.up.arrow.down")
+                }
 
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
+                Button {
+                    Task { await reload() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
                 }
             }
         }
@@ -156,15 +186,104 @@ struct LibraryView: View {
                 await reload()
             }
         }
-        .sheet(isPresented: $showSettings, onDismiss: {
+        .sheet(isPresented: $showSettingsSheet, onDismiss: {
             Task { await reload() }
         }) {
-            SettingsView()
+            SettingsView(isModal: true)
                 .environmentObject(settings)
         }
-        .fullScreenCover(item: $selectedScene) { scene in
-            PlayerView(scene: scene)
-                .environmentObject(settings)
+        .fullScreenCover(item: $launchRequest) { req in
+            PlayerView(
+                scene: req.scene,
+                initialStartTime: req.startAt,
+                initialMode: req.preferredMode
+            )
+            .environmentObject(settings)
+        }
+    }
+
+    @ViewBuilder
+    private func sceneItemView(for scene: StashScene) -> some View {
+        let card = SceneCardView(
+            scene: scene,
+            thumbnailURL: settings.resolveStashMediaURL(scene.paths.screenshot),
+            apiKey: settings.stashAPIKey,
+            onQuickPlay: {
+                launchRequest = PlaybackLaunchRequest(
+                    scene: scene,
+                    startAt: scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0,
+                    preferredMode: nil
+                )
+            }
+        )
+
+        if settings.tapCardOpensDetail {
+            NavigationLink {
+                SceneDetailView(scene: scene)
+            } label: {
+                card
+            }
+            .buttonStyle(.plain)
+        } else {
+            card
+                .onTapGesture {
+                    launchRequest = PlaybackLaunchRequest(
+                        scene: scene,
+                        startAt: scene.resumeProgress != nil ? (scene.resumeTime ?? 0) : 0,
+                        preferredMode: nil
+                    )
+                }
+        }
+    }
+
+    private var quickFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                FilterToggleChip(
+                    label: "已整理",
+                    systemImage: "checkmark.seal.fill",
+                    isActive: activeFilter.organizedOnly
+                ) {
+                    activeFilter.organizedOnly.toggle()
+                }
+
+                FilterToggleChip(
+                    label: "收藏演员",
+                    systemImage: "heart.fill",
+                    isActive: activeFilter.favoritePerformersOnly
+                ) {
+                    activeFilter.favoritePerformersOnly.toggle()
+                }
+
+                FilterToggleChip(
+                    label: "4★ 以上",
+                    systemImage: "star.fill",
+                    isActive: (activeFilter.minRating100 ?? 0) >= 79
+                ) {
+                    if (activeFilter.minRating100 ?? 0) >= 79 {
+                        activeFilter.minRating100 = nil
+                    } else {
+                        activeFilter.minRating100 = 79
+                    }
+                }
+
+                if !activeFilter.isEmpty {
+                    Button {
+                        activeFilter = initialFilter
+                    } label: {
+                        Label("重置", systemImage: "xmark.circle.fill")
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(.orange)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .background(Color.orange.opacity(0.14))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 4)
         }
     }
 
@@ -180,7 +299,8 @@ struct LibraryView: View {
                 perPage: perPage,
                 query: searchText,
                 sort: sortField,
-                descending: sortDescending
+                descending: sortDescending,
+                sceneFilter: activeFilter
             )
             scenes = result.scenes
             totalCount = result.count
@@ -202,7 +322,8 @@ struct LibraryView: View {
                 perPage: perPage,
                 query: searchText,
                 sort: sortField,
-                descending: sortDescending
+                descending: sortDescending,
+                sceneFilter: activeFilter
             )
             let existingIDs = Set(scenes.map(\.id))
             let newItems = result.scenes.filter { !existingIDs.contains($0.id) }
@@ -216,9 +337,35 @@ struct LibraryView: View {
     }
 }
 
-private struct SceneCardView: View {
+private struct FilterToggleChip: View {
+    let label: String
+    let systemImage: String
+    let isActive: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(label, systemImage: systemImage)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(isActive ? .black : .primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(isActive ? Color.cyan : Color(white: 0.16))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(Color.white.opacity(isActive ? 0 : 0.1), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct SceneCardView: View {
     let scene: StashScene
     let thumbnailURL: URL?
+    let apiKey: String
+    let onQuickPlay: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -226,31 +373,41 @@ private struct SceneCardView: View {
                 Rectangle()
                     .fill(Color(white: 0.14))
 
-                if let thumbnailURL {
-                    AsyncImage(url: thumbnailURL) { phase in
-                        switch phase {
-                        case let .success(image):
-                            image
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                        case .failure:
-                            Image(systemName: "film")
-                                .font(.title2)
-                                .foregroundColor(.secondary)
-                        case .empty:
-                            ProgressView()
-                        @unknown default:
-                            EmptyView()
-                        }
-                    }
-                } else {
+                CachedAsyncImage(url: thumbnailURL, apiKey: apiKey, contentMode: .fill) {
                     Image(systemName: "film")
                         .font(.title2)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.secondary.opacity(0.6))
                 }
             }
             .aspectRatio(16 / 9, contentMode: .fit)
             .clipped()
+            .overlay(alignment: .topLeading) {
+                HStack(spacing: 5) {
+                    if let star = scene.starRating {
+                        HStack(spacing: 2) {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 9))
+                                .foregroundColor(.yellow)
+                            Text(String(format: "%.1f", star))
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(.black.opacity(0.72))
+                        .foregroundColor(.white)
+                        .clipShape(Capsule())
+                    }
+                    if scene.organized == true {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.caption2)
+                            .foregroundColor(.cyan)
+                            .padding(4)
+                            .background(.black.opacity(0.72))
+                            .clipShape(Circle())
+                    }
+                }
+                .padding(8)
+            }
             .overlay(alignment: .topTrailing) {
                 if let badge = scene.specBadge {
                     Text(badge)
@@ -262,6 +419,21 @@ private struct SceneCardView: View {
                         .clipShape(Capsule())
                         .padding(8)
                 }
+            }
+            .overlay(alignment: .bottomLeading) {
+                Button(action: onQuickPlay) {
+                    Image(systemName: "play.fill")
+                        .font(.caption2)
+                        .foregroundColor(.white)
+                        .frame(width: 28, height: 28)
+                        .background(.black.opacity(0.72))
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle().stroke(Color.white.opacity(0.28), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .padding(8)
             }
             .overlay(alignment: .bottomTrailing) {
                 if scene.durationSeconds > 0 {
@@ -275,19 +447,53 @@ private struct SceneCardView: View {
                         .padding(8)
                 }
             }
-            .cornerRadius(10)
+            .overlay(alignment: .bottom) {
+                if let progress = scene.resumeProgress {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.25))
+                            Rectangle()
+                                .fill(Color.cyan)
+                                .frame(width: geo.size.width * progress)
+                        }
+                    }
+                    .frame(height: 3)
+                }
+            }
+            .cornerRadius(11)
+            .overlay(
+                RoundedRectangle(cornerRadius: 11)
+                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
+            )
 
             Text(scene.displayTitle)
                 .font(.subheadline.weight(.medium))
                 .lineLimit(2)
                 .foregroundColor(.primary)
 
-            if let studio = scene.studio?.name, !studio.isEmpty {
-                Text(studio)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
+            HStack(spacing: 8) {
+                if let studio = scene.studio?.name, !studio.isEmpty {
+                    Text(studio)
+                        .lineLimit(1)
+                } else if let firstPerf = scene.performers?.first?.name, !firstPerf.isEmpty {
+                    Text(firstPerf)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if let plays = scene.playCount, plays > 0 {
+                    Label("\(plays)", systemImage: "play.circle")
+                        .labelStyle(.titleAndIcon)
+                }
+                if let o = scene.oCounter, o > 0 {
+                    Label("\(o)", systemImage: "flame.fill")
+                        .foregroundColor(.orange.opacity(0.9))
+                }
             }
+            .font(.caption2)
+            .foregroundColor(.secondary)
         }
         .contentShape(Rectangle())
     }

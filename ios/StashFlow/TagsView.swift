@@ -1,0 +1,217 @@
+import SwiftUI
+
+struct TagsView: View {
+    @EnvironmentObject private var settings: AppSettings
+
+    @State private var tags: [StashTag] = []
+    @State private var totalCount: Int = 0
+    @State private var currentPage: Int = 1
+    @State private var isLoading: Bool = false
+    @State private var isLoadingMore: Bool = false
+    @State private var errorMessage: String?
+
+    @State private var searchText: String = ""
+    @State private var sortField: TagSortField = .scenesCount
+    @State private var sortDescending: Bool = true
+
+    private let api = StashAPI()
+    private let perPage = 80
+
+    private let columns = [
+        GridItem(.adaptive(minimum: 170, maximum: 240), spacing: 12)
+    ]
+
+    var body: some View {
+        Group {
+            if isLoading && tags.isEmpty {
+                ProgressView("正在加载标签...")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let errorMessage, tags.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "tag.slash")
+                        .font(.system(size: 40))
+                        .foregroundColor(.orange)
+                    Text(errorMessage)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 28)
+                    Button("重试") {
+                        Task { await reload() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if tags.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "tag")
+                        .font(.system(size: 40))
+                        .foregroundColor(.secondary)
+                    Text("没有找到匹配的标签")
+                        .font(.headline)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 12) {
+                        ForEach(tags) { tag in
+                            NavigationLink {
+                                LibraryView(
+                                    title: "#\(tag.name)",
+                                    initialFilter: SceneQueryFilter(
+                                        tagId: tag.id,
+                                        tagName: tag.name
+                                    ),
+                                    isRootTab: false
+                                )
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "tag.fill")
+                                        .font(.caption)
+                                        .foregroundColor(.cyan)
+                                    Text(tag.name)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Text("\(tag.sceneCount)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundColor(.secondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Color.white.opacity(0.08))
+                                        .clipShape(Capsule())
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .background(Color(white: 0.13))
+                                .cornerRadius(11)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 11)
+                                        .stroke(Color.white.opacity(0.07), lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .onAppear {
+                                if tag.id == tags.last?.id {
+                                    Task { await loadMoreIfNeeded() }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+
+                    if isLoadingMore {
+                        ProgressView()
+                            .padding(.vertical, 20)
+                    }
+                }
+                .refreshable {
+                    await reload()
+                }
+            }
+        }
+        .navigationTitle("标签 (\(totalCount))")
+        .searchable(text: $searchText, prompt: "搜索标签")
+        .onSubmit(of: .search) {
+            Task { await reload() }
+        }
+        .onChange(of: searchText) { newValue in
+            if newValue.isEmpty {
+                Task { await reload() }
+            }
+        }
+        .onChange(of: sortField) { _ in
+            Task { await reload() }
+        }
+        .onChange(of: sortDescending) { _ in
+            Task { await reload() }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Menu {
+                    ForEach(TagSortField.allCases) { field in
+                        Button {
+                            sortField = field
+                        } label: {
+                            if sortField == field {
+                                Label(field.label, systemImage: "checkmark")
+                            } else {
+                                Text(field.label)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button {
+                        sortDescending.toggle()
+                    } label: {
+                        Label(
+                            sortDescending ? "当前：降序" : "当前：升序",
+                            systemImage: sortDescending ? "arrow.down" : "arrow.up"
+                        )
+                    }
+                } label: {
+                    Label("排序", systemImage: "arrow.up.arrow.down")
+                }
+
+                Button {
+                    Task { await reload() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+            }
+        }
+        .task {
+            if tags.isEmpty {
+                await reload()
+            }
+        }
+    }
+
+    private func reload() async {
+        isLoading = true
+        errorMessage = nil
+        currentPage = 1
+        do {
+            let res = try await api.fetchTags(
+                baseURL: settings.normalizedStashURL,
+                apiKey: settings.stashAPIKey,
+                page: 1,
+                perPage: perPage,
+                query: searchText,
+                sort: sortField,
+                descending: sortDescending
+            )
+            tags = res.tags
+            totalCount = res.count
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func loadMoreIfNeeded() async {
+        guard !isLoading, !isLoadingMore, tags.count < totalCount else { return }
+        isLoadingMore = true
+        let nextPage = currentPage + 1
+        do {
+            let res = try await api.fetchTags(
+                baseURL: settings.normalizedStashURL,
+                apiKey: settings.stashAPIKey,
+                page: nextPage,
+                perPage: perPage,
+                query: searchText,
+                sort: sortField,
+                descending: sortDescending
+            )
+            let existingIDs = Set(tags.map(\.id))
+            tags.append(contentsOf: res.tags.filter { !existingIDs.contains($0.id) })
+            totalCount = res.count
+            currentPage = nextPage
+        } catch {
+            // ignore transient pagination error
+        }
+        isLoadingMore = false
+    }
+}

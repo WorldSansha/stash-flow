@@ -20,31 +20,6 @@ enum StashAPIError: LocalizedError {
     }
 }
 
-private struct GraphQLRequestBody: Encodable {
-    let query: String
-    let variables: Variables
-
-    struct Variables: Encodable {
-        let filter: FindFilter
-    }
-
-    struct FindFilter: Encodable {
-        let q: String
-        let page: Int
-        let perPage: Int
-        let sort: String
-        let direction: String
-
-        enum CodingKeys: String, CodingKey {
-            case q
-            case page
-            case perPage = "per_page"
-            case sort
-            case direction
-        }
-    }
-}
-
 private struct GraphQLResponse<T: Decodable>: Decodable {
     let data: T?
     let errors: [GraphQLErrorItem]?
@@ -63,83 +38,160 @@ struct FindScenesResult: Decodable {
     let scenes: [StashScene]
 }
 
+private struct FindScenePayload: Decodable {
+    let findScene: StashScene?
+}
+
+private struct FindPerformersPayload: Decodable {
+    let findPerformers: FindPerformersResult
+}
+
+struct FindPerformersResult: Decodable {
+    let count: Int
+    let performers: [StashPerformer]
+}
+
+private struct FindStudiosPayload: Decodable {
+    let findStudios: FindStudiosResult
+}
+
+struct FindStudiosResult: Decodable {
+    let count: Int
+    let studios: [StashStudio]
+}
+
+private struct FindTagsPayload: Decodable {
+    let findTags: FindTagsResult
+}
+
+struct FindTagsResult: Decodable {
+    let count: Int
+    let tags: [StashTag]
+}
+
+private struct SceneUpdatePayload: Decodable {
+    let sceneUpdate: StashScene?
+}
+
+private struct HistoryMutationResult: Decodable {
+    let count: Int
+}
+
+private struct SceneAddOPayload: Decodable {
+    let sceneAddO: HistoryMutationResult
+}
+
+private struct SceneAddPlayPayload: Decodable {
+    let sceneAddPlay: HistoryMutationResult
+}
+
+private struct SceneSaveActivityPayload: Decodable {
+    let sceneSaveActivity: Bool
+}
+
+private struct PerformerFavoriteResult: Decodable {
+    let id: String
+    let favorite: Bool
+}
+
+private struct PerformerUpdatePayload: Decodable {
+    let performerUpdate: PerformerFavoriteResult?
+}
+
+private struct StudioUpdatePayload: Decodable {
+    let studioUpdate: PerformerFavoriteResult?
+}
+
 final class StashAPI {
     private let session: URLSession
 
+    private static let sceneFields = """
+      id
+      title
+      date
+      details
+      rating100
+      o_counter
+      organized
+      play_count
+      resume_time
+      created_at
+      files {
+        path
+        size
+        duration
+        width
+        height
+        frame_rate
+        video_codec
+        bit_rate
+      }
+      paths {
+        screenshot
+        stream
+        preview
+        vtt
+        sprite
+      }
+      studio {
+        id
+        name
+        image_path
+      }
+      performers {
+        id
+        name
+        image_path
+        favorite
+      }
+      tags {
+        id
+        name
+      }
+      scene_markers {
+        id
+        title
+        seconds
+        primary_tag {
+          id
+          name
+        }
+        screenshot
+        stream
+      }
+    """
+
     init() {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
         self.session = URLSession(configuration: config)
     }
 
-    func fetchScenes(
+    private func execute<T: Decodable>(
         baseURL: String,
         apiKey: String,
-        page: Int,
-        perPage: Int = 36,
-        query: String = "",
-        sort: SceneSortField = .createdAt,
-        descending: Bool = true
-    ) async throws -> FindScenesResult {
+        query: String,
+        variables: [String: Any]
+    ) async throws -> T {
         guard !baseURL.isEmpty, let url = URL(string: "\(baseURL)/graphql") else {
             throw StashAPIError.invalidURL
         }
 
-        let gql = """
-        query FindScenes($filter: FindFilterType) {
-          findScenes(filter: $filter) {
-            count
-            scenes {
-              id
-              title
-              rating100
-              created_at
-              files {
-                path
-                duration
-                width
-                height
-                frame_rate
-                video_codec
-              }
-              paths {
-                screenshot
-                stream
-              }
-              studio {
-                id
-                name
-              }
-              tags {
-                id
-                name
-              }
-            }
-          }
-        }
-        """
-
-        let body = GraphQLRequestBody(
-            query: gql,
-            variables: .init(
-                filter: .init(
-                    q: query,
-                    page: page,
-                    perPage: perPage,
-                    sort: sort.rawValue,
-                    direction: descending ? "DESC" : "ASC"
-                )
-            )
-        )
+        let bodyObj: [String: Any] = [
+            "query": query,
+            "variables": variables
+        ]
+        let bodyData = try JSONSerialization.data(withJSONObject: bodyObj, options: [])
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            req.setValue(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "ApiKey")
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKey.isEmpty {
+            req.setValue(trimmedKey, forHTTPHeaderField: "ApiKey")
         }
-        req.httpBody = try JSONEncoder().encode(body)
+        req.httpBody = bodyData
 
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse else {
@@ -150,13 +202,395 @@ final class StashAPI {
             throw StashAPIError.httpError(http.statusCode, text)
         }
 
-        let decoded = try JSONDecoder().decode(GraphQLResponse<FindScenesPayload>.self, from: data)
+        let decoded = try JSONDecoder().decode(GraphQLResponse<T>.self, from: data)
         if let err = decoded.errors?.first {
             throw StashAPIError.graphQLError(err.message)
         }
         guard let payload = decoded.data else {
             throw StashAPIError.emptyData
         }
+        return payload
+    }
+
+    // MARK: - Scenes
+
+    func fetchScenes(
+        baseURL: String,
+        apiKey: String,
+        page: Int,
+        perPage: Int = 36,
+        query: String = "",
+        sort: SceneSortField = .createdAt,
+        descending: Bool = true,
+        sceneFilter: SceneQueryFilter = SceneQueryFilter()
+    ) async throws -> FindScenesResult {
+        let gql = """
+        query FindScenes($filter: FindFilterType, $scene_filter: SceneFilterType) {
+          findScenes(filter: $filter, scene_filter: $scene_filter) {
+            count
+            scenes {
+              \(Self.sceneFields)
+            }
+          }
+        }
+        """
+
+        var sf: [String: Any] = [:]
+        if let performerId = sceneFilter.performerId {
+            sf["performers"] = [
+                "value": [performerId],
+                "modifier": "INCLUDES"
+            ]
+        }
+        if let studioId = sceneFilter.studioId {
+            sf["studios"] = [
+                "value": [studioId],
+                "modifier": "INCLUDES",
+                "depth": -1
+            ]
+        }
+        if let tagId = sceneFilter.tagId {
+            sf["tags"] = [
+                "value": [tagId],
+                "modifier": "INCLUDES",
+                "depth": -1
+            ]
+        }
+        if sceneFilter.organizedOnly {
+            sf["organized"] = true
+        }
+        if sceneFilter.favoritePerformersOnly {
+            sf["performer_favorite"] = true
+        }
+        if let minRating = sceneFilter.minRating100, minRating > 0 {
+            sf["rating100"] = [
+                "value": minRating,
+                "modifier": "GREATER_THAN"
+            ]
+        }
+
+        var variables: [String: Any] = [
+            "filter": [
+                "q": query,
+                "page": page,
+                "per_page": perPage,
+                "sort": sort.rawValue,
+                "direction": descending ? "DESC" : "ASC"
+            ]
+        ]
+        if !sf.isEmpty {
+            variables["scene_filter"] = sf
+        }
+
+        let payload: FindScenesPayload = try await execute(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            query: gql,
+            variables: variables
+        )
         return payload.findScenes
+    }
+
+    func fetchScene(baseURL: String, apiKey: String, id: String) async throws -> StashScene {
+        let gql = """
+        query FindScene($id: ID!) {
+          findScene(id: $id) {
+            \(Self.sceneFields)
+          }
+        }
+        """
+        let payload: FindScenePayload = try await execute(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            query: gql,
+            variables: ["id": id]
+        )
+        guard let scene = payload.findScene else {
+            throw StashAPIError.emptyData
+        }
+        return scene
+    }
+
+    func updateScene(
+        baseURL: String,
+        apiKey: String,
+        id: String,
+        rating100: Int? = nil,
+        clearRating: Bool = false,
+        organized: Bool? = nil,
+        tagIds: [String]? = nil
+    ) async throws -> StashScene {
+        let gql = """
+        mutation SceneUpdate($input: SceneUpdateInput!) {
+          sceneUpdate(input: $input) {
+            \(Self.sceneFields)
+          }
+        }
+        """
+        var input: [String: Any] = ["id": id]
+        if clearRating {
+            input["rating100"] = NSNull()
+        } else if let rating100 {
+            input["rating100"] = rating100
+        }
+        if let organized {
+            input["organized"] = organized
+        }
+        if let tagIds {
+            input["tag_ids"] = tagIds
+        }
+
+        let payload: SceneUpdatePayload = try await execute(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            query: gql,
+            variables: ["input": input]
+        )
+        guard let updated = payload.sceneUpdate else {
+            throw StashAPIError.emptyData
+        }
+        return updated
+    }
+
+    func incrementSceneO(baseURL: String, apiKey: String, id: String) async throws -> Int {
+        let gql = """
+        mutation SceneAddO($id: ID!) {
+          sceneAddO(id: $id) {
+            count
+          }
+        }
+        """
+        let payload: SceneAddOPayload = try await execute(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            query: gql,
+            variables: ["id": id]
+        )
+        return payload.sceneAddO.count
+    }
+
+    func incrementScenePlay(baseURL: String, apiKey: String, id: String) async throws -> Int {
+        let gql = """
+        mutation SceneAddPlay($id: ID!) {
+          sceneAddPlay(id: $id) {
+            count
+          }
+        }
+        """
+        let payload: SceneAddPlayPayload = try await execute(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            query: gql,
+            variables: ["id": id]
+        )
+        return payload.sceneAddPlay.count
+    }
+
+    func saveSceneActivity(
+        baseURL: String,
+        apiKey: String,
+        id: String,
+        resumeTime: Double?,
+        playDuration: Double?
+    ) async throws -> Bool {
+        let gql = """
+        mutation SceneSaveActivity($id: ID!, $resume_time: Float, $playDuration: Float) {
+          sceneSaveActivity(id: $id, resume_time: $resume_time, playDuration: $playDuration)
+        }
+        """
+        var vars: [String: Any] = ["id": id]
+        if let resumeTime {
+            vars["resume_time"] = resumeTime
+        }
+        if let playDuration, playDuration > 0 {
+            vars["playDuration"] = playDuration
+        }
+        let payload: SceneSaveActivityPayload = try await execute(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            query: gql,
+            variables: vars
+        )
+        return payload.sceneSaveActivity
+    }
+
+    // MARK: - Performers
+
+    func fetchPerformers(
+        baseURL: String,
+        apiKey: String,
+        page: Int,
+        perPage: Int = 40,
+        query: String = "",
+        sort: PerformerSortField = .scenesCount,
+        descending: Bool = true,
+        favoritesOnly: Bool = false
+    ) async throws -> FindPerformersResult {
+        let gql = """
+        query FindPerformers($filter: FindFilterType, $performer_filter: PerformerFilterType) {
+          findPerformers(filter: $filter, performer_filter: $performer_filter) {
+            count
+            performers {
+              id
+              name
+              image_path
+              favorite
+              rating100
+              scene_count
+              country
+              birthdate
+              details
+            }
+          }
+        }
+        """
+        var vars: [String: Any] = [
+            "filter": [
+                "q": query,
+                "page": page,
+                "per_page": perPage,
+                "sort": sort.rawValue,
+                "direction": descending ? "DESC" : "ASC"
+            ]
+        ]
+        if favoritesOnly {
+            vars["performer_filter"] = ["filter_favorites": true]
+        }
+
+        let payload: FindPerformersPayload = try await execute(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            query: gql,
+            variables: vars
+        )
+        return payload.findPerformers
+    }
+
+    func updatePerformerFavorite(baseURL: String, apiKey: String, id: String, favorite: Bool) async throws -> Bool {
+        let gql = """
+        mutation PerformerUpdate($input: PerformerUpdateInput!) {
+          performerUpdate(input: $input) {
+            id
+            favorite
+          }
+        }
+        """
+        let payload: PerformerUpdatePayload = try await execute(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            query: gql,
+            variables: ["input": ["id": id, "favorite": favorite]]
+        )
+        return payload.performerUpdate?.favorite ?? favorite
+    }
+
+    // MARK: - Studios
+
+    func fetchStudios(
+        baseURL: String,
+        apiKey: String,
+        page: Int,
+        perPage: Int = 40,
+        query: String = "",
+        sort: StudioSortField = .scenesCount,
+        descending: Bool = true,
+        favoritesOnly: Bool = false
+    ) async throws -> FindStudiosResult {
+        let gql = """
+        query FindStudios($filter: FindFilterType, $studio_filter: StudioFilterType) {
+          findStudios(filter: $filter, studio_filter: $studio_filter) {
+            count
+            studios {
+              id
+              name
+              image_path
+              favorite
+              rating100
+              scene_count
+            }
+          }
+        }
+        """
+        var vars: [String: Any] = [
+            "filter": [
+                "q": query,
+                "page": page,
+                "per_page": perPage,
+                "sort": sort.rawValue,
+                "direction": descending ? "DESC" : "ASC"
+            ]
+        ]
+        if favoritesOnly {
+            vars["studio_filter"] = ["favorite": true]
+        }
+
+        let payload: FindStudiosPayload = try await execute(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            query: gql,
+            variables: vars
+        )
+        return payload.findStudios
+    }
+
+    func updateStudioFavorite(baseURL: String, apiKey: String, id: String, favorite: Bool) async throws -> Bool {
+        let gql = """
+        mutation StudioUpdate($input: StudioUpdateInput!) {
+          studioUpdate(input: $input) {
+            id
+            favorite
+          }
+        }
+        """
+        let payload: StudioUpdatePayload = try await execute(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            query: gql,
+            variables: ["input": ["id": id, "favorite": favorite]]
+        )
+        return payload.studioUpdate?.favorite ?? favorite
+    }
+
+    // MARK: - Tags
+
+    func fetchTags(
+        baseURL: String,
+        apiKey: String,
+        page: Int,
+        perPage: Int = 80,
+        query: String = "",
+        sort: TagSortField = .scenesCount,
+        descending: Bool = true
+    ) async throws -> FindTagsResult {
+        let gql = """
+        query FindTags($filter: FindFilterType) {
+          findTags(filter: $filter) {
+            count
+            tags {
+              id
+              name
+              image_path
+              favorite
+              scene_count
+            }
+          }
+        }
+        """
+        let vars: [String: Any] = [
+            "filter": [
+                "q": query,
+                "page": page,
+                "per_page": perPage,
+                "sort": sort.rawValue,
+                "direction": descending ? "DESC" : "ASC"
+            ]
+        ]
+        let payload: FindTagsPayload = try await execute(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            query: gql,
+            variables: vars
+        )
+        return payload.findTags
     }
 }

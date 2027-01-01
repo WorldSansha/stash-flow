@@ -6,7 +6,7 @@ struct StashFlowApp: App {
 
     var body: some Scene {
         WindowGroup {
-            LibraryView()
+            MainTabView()
                 .environmentObject(settings)
                 .preferredColorScheme(.dark)
         }

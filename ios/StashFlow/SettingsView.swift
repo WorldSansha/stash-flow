@@ -1,94 +1,133 @@
 import SwiftUI
 
 struct SettingsView: View {
+    var isModal: Bool = true
+
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var settings: AppSettings
 
     @State private var isTesting = false
     @State private var stashCheckResult: String?
     @State private var gatewayCheckResult: String?
+    @State private var cacheClearedNotice: Bool = false
 
     private let stashAPI = StashAPI()
     private let gatewayClient = RifeGatewayClient()
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Stash 服务器 (电脑 :9999)") {
-                    TextField("例如 http://192.168.1.50:9999", text: $settings.stashURL)
-                        .keyboardType(.URL)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-
-                    SecureField("API Key（无鉴权可留空）", text: $settings.stashAPIKey)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-
-                    if let stashCheckResult {
-                        Text(stashCheckResult)
-                            .font(.caption)
-                            .foregroundColor(stashCheckResult.hasPrefix("✓") ? .green : .orange)
-                    }
-                }
-
-                Section("RIFE 补帧网关 (电脑 :9905)") {
-                    TextField("例如 http://192.168.1.50:9905", text: $settings.gatewayURL)
-                        .keyboardType(.URL)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-
-                    if let gatewayCheckResult {
-                        Text(gatewayCheckResult)
-                            .font(.caption)
-                            .foregroundColor(gatewayCheckResult.hasPrefix("✓") ? .green : .orange)
-                    }
-                }
-
-                Section("补帧画质与默认模式") {
-                    Picker("默认播放模式", selection: $settings.defaultPlaybackModeRaw) {
-                        ForEach(PlaybackMode.allCases) { mode in
-                            Text(mode.title).tag(mode.rawValue)
-                        }
-                    }
-
-                    Picker("RIFE 分辨率上限", selection: $settings.rifeMaxHeight) {
-                        Text("720p (极速 4x 120fps)").tag(720)
-                        Text("1080p (推荐)").tag(1080)
-                        Text("原画分辨率 (4K 负载高)").tag(0)
-                    }
-
-                    Picker("NVENC 推流码率", selection: $settings.rifeBitrateMbps) {
-                        Text("10 Mbps").tag(10)
-                        Text("16 Mbps (推荐)").tag(16)
-                        Text("24 Mbps").tag(24)
-                        Text("35 Mbps").tag(35)
-                    }
-                }
-
-                Section {
-                    Button {
-                        Task { await testConnections() }
-                    } label: {
-                        HStack {
-                            Text(isTesting ? "正在检测..." : "测试 Stash 与 RIFE 网关连接")
-                            Spacer()
-                            if isTesting {
-                                ProgressView()
+        Group {
+            if isModal {
+                NavigationStack {
+                    settingsForm
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") {
+                                    dismiss()
+                                }
                             }
                         }
-                    }
-                    .disabled(isTesting)
+                }
+            } else {
+                settingsForm
+            }
+        }
+    }
+
+    private var settingsForm: some View {
+        Form {
+            Section("Stash 服务器 (电脑 :9999)") {
+                TextField("例如 http://192.168.1.50:9999", text: $settings.stashURL)
+                    .keyboardType(.URL)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+
+                SecureField("API Key（无鉴权可留空）", text: $settings.stashAPIKey)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+
+                if let stashCheckResult {
+                    Text(stashCheckResult)
+                        .font(.caption)
+                        .foregroundColor(stashCheckResult.hasPrefix("✓") ? .green : .orange)
                 }
             }
-            .navigationTitle("StashFlow 设置")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") {
-                        dismiss()
+
+            Section("RIFE 补帧网关 (电脑 :9905)") {
+                TextField("例如 http://192.168.1.50:9905", text: $settings.gatewayURL)
+                    .keyboardType(.URL)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+
+                if let gatewayCheckResult {
+                    Text(gatewayCheckResult)
+                        .font(.caption)
+                        .foregroundColor(gatewayCheckResult.hasPrefix("✓") ? .green : .orange)
+                }
+            }
+
+            Section("浏览与播放偏好") {
+                Toggle("点击视频卡片先进入详情页", isOn: $settings.tapCardOpensDetail)
+
+                Picker("默认播放模式", selection: $settings.defaultPlaybackModeRaw) {
+                    ForEach(PlaybackMode.allCases) { mode in
+                        Text(mode.title).tag(mode.rawValue)
                     }
+                }
+
+                Picker("RIFE 分辨率上限", selection: $settings.rifeMaxHeight) {
+                    Text("720p (极速 4x 120fps)").tag(720)
+                    Text("1080p (推荐)").tag(1080)
+                    Text("原画分辨率 (4K 负载高)").tag(0)
+                }
+
+                Picker("NVENC 推流码率", selection: $settings.rifeBitrateMbps) {
+                    Text("10 Mbps").tag(10)
+                    Text("16 Mbps (推荐)").tag(16)
+                    Text("24 Mbps").tag(24)
+                    Text("35 Mbps").tag(35)
+                }
+            }
+
+            Section("连接测试与缓存") {
+                Button {
+                    Task { await testConnections() }
+                } label: {
+                    HStack {
+                        Text(isTesting ? "正在检测..." : "测试 Stash 与 RIFE 网关连接")
+                        Spacer()
+                        if isTesting {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(isTesting)
+
+                Button(role: .destructive) {
+                    ImageCacheManager.shared.clearAll()
+                    cacheClearedNotice = true
+                } label: {
+                    HStack {
+                        Text("清除本地封面图片缓存")
+                        Spacer()
+                        if cacheClearedNotice {
+                            Text("已清除")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
+
+            Section("关于 StashFlow") {
+                HStack {
+                    Text("版本")
+                    Spacer()
+                    Text("1.1.0 (iPadOS 16+)")
+                        .foregroundColor(.secondary)
                 }
             }
         }
+        .navigationTitle("设置")
     }
 
     private func testConnections() async {

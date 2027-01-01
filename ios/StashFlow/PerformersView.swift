@@ -1,0 +1,373 @@
+import SwiftUI
+
+struct PerformersView: View {
+    @EnvironmentObject private var settings: AppSettings
+
+    @State private var performers: [StashPerformer] = []
+    @State private var totalCount: Int = 0
+    @State private var currentPage: Int = 1
+    @State private var isLoading: Bool = false
+    @State private var isLoadingMore: Bool = false
+    @State private var errorMessage: String?
+
+    @State private var searchText: String = ""
+    @State private var sortField: PerformerSortField = .scenesCount
+    @State private var sortDescending: Bool = true
+    @State private var favoritesOnly: Bool = false
+
+    private let api = StashAPI()
+    private let perPage = 40
+
+    private let columns = [
+        GridItem(.adaptive(minimum: 155, maximum: 210), spacing: 16)
+    ]
+
+    var body: some View {
+        Group {
+            if isLoading && performers.isEmpty {
+                ProgressView("正在加载演员...")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let errorMessage, performers.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "person.crop.circle.badge.exclamationmark")
+                        .font(.system(size: 40))
+                        .foregroundColor(.orange)
+                    Text(errorMessage)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 28)
+                    Button("重试") {
+                        Task { await reload() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if performers.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "person.2.slash")
+                        .font(.system(size: 40))
+                        .foregroundColor(.secondary)
+                    Text(favoritesOnly ? "暂无收藏的演员" : "没有找到匹配的演员")
+                        .font(.headline)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 18) {
+                        ForEach(performers) { performer in
+                            NavigationLink {
+                                PerformerDetailView(performer: performer)
+                            } label: {
+                                PerformerCardView(
+                                    performer: performer,
+                                    imageURL: settings.resolveStashMediaURL(performer.imagePath),
+                                    apiKey: settings.stashAPIKey
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .onAppear {
+                                if performer.id == performers.last?.id {
+                                    Task { await loadMoreIfNeeded() }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+
+                    if isLoadingMore {
+                        ProgressView()
+                            .padding(.vertical, 20)
+                    }
+                }
+                .refreshable {
+                    await reload()
+                }
+            }
+        }
+        .navigationTitle("演员 (\(totalCount))")
+        .searchable(text: $searchText, prompt: "搜索演员姓名")
+        .onSubmit(of: .search) {
+            Task { await reload() }
+        }
+        .onChange(of: searchText) { newValue in
+            if newValue.isEmpty {
+                Task { await reload() }
+            }
+        }
+        .onChange(of: sortField) { _ in
+            Task { await reload() }
+        }
+        .onChange(of: sortDescending) { _ in
+            Task { await reload() }
+        }
+        .onChange(of: favoritesOnly) { _ in
+            Task { await reload() }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button {
+                    favoritesOnly.toggle()
+                } label: {
+                    Image(systemName: favoritesOnly ? "heart.fill" : "heart")
+                        .foregroundColor(favoritesOnly ? .pink : .primary)
+                }
+
+                Menu {
+                    ForEach(PerformerSortField.allCases) { field in
+                        Button {
+                            sortField = field
+                        } label: {
+                            if sortField == field {
+                                Label(field.label, systemImage: "checkmark")
+                            } else {
+                                Text(field.label)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button {
+                        sortDescending.toggle()
+                    } label: {
+                        Label(
+                            sortDescending ? "当前：降序" : "当前：升序",
+                            systemImage: sortDescending ? "arrow.down" : "arrow.up"
+                        )
+                    }
+                } label: {
+                    Label("排序", systemImage: "arrow.up.arrow.down")
+                }
+
+                Button {
+                    Task { await reload() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+            }
+        }
+        .task {
+            if performers.isEmpty {
+                await reload()
+            }
+        }
+    }
+
+    private func reload() async {
+        isLoading = true
+        errorMessage = nil
+        currentPage = 1
+        do {
+            let res = try await api.fetchPerformers(
+                baseURL: settings.normalizedStashURL,
+                apiKey: settings.stashAPIKey,
+                page: 1,
+                perPage: perPage,
+                query: searchText,
+                sort: sortField,
+                descending: sortDescending,
+                favoritesOnly: favoritesOnly
+            )
+            performers = res.performers
+            totalCount = res.count
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func loadMoreIfNeeded() async {
+        guard !isLoading, !isLoadingMore, performers.count < totalCount else { return }
+        isLoadingMore = true
+        let nextPage = currentPage + 1
+        do {
+            let res = try await api.fetchPerformers(
+                baseURL: settings.normalizedStashURL,
+                apiKey: settings.stashAPIKey,
+                page: nextPage,
+                perPage: perPage,
+                query: searchText,
+                sort: sortField,
+                descending: sortDescending,
+                favoritesOnly: favoritesOnly
+            )
+            let existingIDs = Set(performers.map(\.id))
+            performers.append(contentsOf: res.performers.filter { !existingIDs.contains($0.id) })
+            totalCount = res.count
+            currentPage = nextPage
+        } catch {
+            // ignore transient pagination error
+        }
+        isLoadingMore = false
+    }
+}
+
+private struct PerformerCardView: View {
+    let performer: StashPerformer
+    let imageURL: URL?
+    let apiKey: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                Rectangle()
+                    .fill(Color(white: 0.14))
+
+                CachedAsyncImage(url: imageURL, apiKey: apiKey, contentMode: .fill) {
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 36))
+                        .foregroundColor(.secondary.opacity(0.6))
+                }
+            }
+            .aspectRatio(2 / 3, contentMode: .fit)
+            .clipped()
+            .overlay(alignment: .topTrailing) {
+                if performer.favorite {
+                    Image(systemName: "heart.fill")
+                        .font(.caption)
+                        .foregroundColor(.pink)
+                        .padding(6)
+                        .background(.black.opacity(0.65))
+                        .clipShape(Circle())
+                        .padding(8)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                Text("\(performer.sceneCount) 部")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.black.opacity(0.76))
+                    .foregroundColor(.white)
+                    .clipShape(Capsule())
+                    .padding(8)
+            }
+            .cornerRadius(12)
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
+            )
+
+            Text(performer.name)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .foregroundColor(.primary)
+
+            if let country = performer.country, !country.isEmpty {
+                Text(country)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+struct PerformerDetailView: View {
+    @EnvironmentObject private var settings: AppSettings
+
+    @State var performer: StashPerformer
+    @State private var isUpdatingFavorite: Bool = false
+    private let api = StashAPI()
+
+    var body: some View {
+        LibraryView(
+            title: performer.name,
+            initialFilter: SceneQueryFilter(
+                performerId: performer.id,
+                performerName: performer.name
+            ),
+            isRootTab: false,
+            header: AnyView(performerHeader)
+        )
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    Task { await toggleFavorite() }
+                } label: {
+                    Image(systemName: performer.favorite ? "heart.fill" : "heart")
+                        .foregroundColor(performer.favorite ? .pink : .primary)
+                }
+                .disabled(isUpdatingFavorite)
+            }
+        }
+    }
+
+    private var performerHeader: some View {
+        HStack(alignment: .top, spacing: 16) {
+            ZStack {
+                Rectangle()
+                    .fill(Color(white: 0.14))
+                CachedAsyncImage(
+                    url: settings.resolveStashMediaURL(performer.imagePath),
+                    apiKey: settings.stashAPIKey,
+                    contentMode: .fill
+                ) {
+                    Image(systemName: "person.fill")
+                        .font(.largeTitle)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .frame(width: 96, height: 136)
+            .clipped()
+            .cornerRadius(12)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(performer.name)
+                        .font(.title2.bold())
+                    if performer.favorite {
+                        Image(systemName: "heart.fill")
+                            .foregroundColor(.pink)
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    Label("\(performer.sceneCount) 部视频", systemImage: "film")
+                    if let country = performer.country, !country.isEmpty {
+                        Label(country, systemImage: "globe")
+                    }
+                    if let birth = performer.birthdate, !birth.isEmpty {
+                        Label(birth, systemImage: "calendar")
+                    }
+                }
+                .font(.caption)
+                .foregroundColor(.secondary)
+
+                if let details = performer.details?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !details.isEmpty {
+                    Text(details)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        .lineLimit(4)
+                        .padding(.top, 2)
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .background(Color(white: 0.11))
+        .cornerRadius(14)
+        .padding(.horizontal, 18)
+        .padding(.top, 8)
+    }
+
+    private func toggleFavorite() async {
+        isUpdatingFavorite = true
+        let target = !performer.favorite
+        do {
+            let updated = try await api.updatePerformerFavorite(
+                baseURL: settings.normalizedStashURL,
+                apiKey: settings.stashAPIKey,
+                id: performer.id,
+                favorite: target
+            )
+            performer.favorite = updated
+        } catch {
+            // Keep previous state on failure
+        }
+        isUpdatingFavorite = false
+    }
+}

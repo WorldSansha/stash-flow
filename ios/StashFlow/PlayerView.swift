@@ -5,6 +5,8 @@ import SwiftUI
 
 struct PlayerView: View {
     let scene: StashScene
+    var initialStartTime: Double = 0
+    var initialMode: PlaybackMode? = nil
 
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var settings: AppSettings
@@ -77,12 +79,22 @@ struct PlayerView: View {
         }
         .statusBarHidden(true)
         .task {
-            vm.startInitial(scene: scene, settings: settings)
+            vm.startInitial(
+                scene: scene,
+                settings: settings,
+                startAt: initialStartTime,
+                preferredMode: initialMode
+            )
             scheduleAutoHide()
         }
         .onDisappear {
             hideControlsTask?.cancel()
-            vm.cleanup(gatewayBaseURL: settings.normalizedGatewayURL)
+            vm.cleanup(
+                gatewayBaseURL: settings.normalizedGatewayURL,
+                stashBaseURL: settings.normalizedStashURL,
+                stashAPIKey: settings.stashAPIKey,
+                sceneId: scene.id
+            )
         }
     }
 
@@ -236,7 +248,12 @@ struct PlayerView: View {
 
     private func dismissPlayer() {
         hideControlsTask?.cancel()
-        vm.cleanup(gatewayBaseURL: settings.normalizedGatewayURL)
+        vm.cleanup(
+            gatewayBaseURL: settings.normalizedGatewayURL,
+            stashBaseURL: settings.normalizedStashURL,
+            stashAPIKey: settings.stashAPIKey,
+            sceneId: scene.id
+        )
         dismiss()
     }
 }
@@ -278,6 +295,7 @@ private final class PlayerViewModel: ObservableObject {
     @Published var isDraggingSlider: Bool = false
 
     private let gateway = RifeGatewayClient()
+    private let stashAPI = StashAPI()
     private var activeSessionId: String?
     private var streamStartOffset: Double = 0.0
     private var timeObserverToken: Any?
@@ -285,6 +303,9 @@ private final class PlayerViewModel: ObservableObject {
     private var rateCancellable: AnyCancellable?
     private var activeTask: Task<Void, Never>?
     private var telemetryTask: Task<Void, Never>?
+    private var sessionOpenedAt: Date = Date()
+    private var hasReportedPlay: Bool = false
+    private var hasCleanedUp: Bool = false
 
     init() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
@@ -308,11 +329,30 @@ private final class PlayerViewModel: ObservableObject {
             }
     }
 
-    func startInitial(scene: StashScene, settings: AppSettings) {
+    func startInitial(
+        scene: StashScene,
+        settings: AppSettings,
+        startAt: Double = 0.0,
+        preferredMode: PlaybackMode? = nil
+    ) {
+        hasCleanedUp = false
+        sessionOpenedAt = Date()
         totalDuration = max(1.0, scene.durationSeconds)
-        let initialMode = settings.defaultPlaybackMode
+        let clampedStart = max(0.0, min(startAt, max(0.0, totalDuration - 2.0)))
+        currentTime = clampedStart
+        let initialMode = preferredMode ?? settings.defaultPlaybackMode
         mode = initialMode
-        startPlayback(mode: initialMode, at: 0.0, scene: scene, settings: settings)
+        startPlayback(mode: initialMode, at: clampedStart, scene: scene, settings: settings)
+
+        if !hasReportedPlay {
+            hasReportedPlay = true
+            let base = settings.normalizedStashURL
+            let key = settings.stashAPIKey
+            let sceneId = scene.id
+            Task.detached { [stashAPI] in
+                _ = try? await stashAPI.incrementScenePlay(baseURL: base, apiKey: key, id: sceneId)
+            }
+        }
     }
 
     func switchMode(to newMode: PlaybackMode, scene: StashScene, settings: AppSettings) {
@@ -473,7 +513,15 @@ private final class PlayerViewModel: ObservableObject {
         }
     }
 
-    func cleanup(gatewayBaseURL: String) {
+    func cleanup(
+        gatewayBaseURL: String,
+        stashBaseURL: String,
+        stashAPIKey: String,
+        sceneId: String
+    ) {
+        guard !hasCleanedUp else { return }
+        hasCleanedUp = true
+
         activeTask?.cancel()
         telemetryTask?.cancel()
         statusCancellable?.cancel()
@@ -484,6 +532,26 @@ private final class PlayerViewModel: ObservableObject {
         }
         player.pause()
         player.replaceCurrentItem(with: nil)
+
+        let playedSeconds = Date().timeIntervalSince(sessionOpenedAt)
+        let savedPos: Double? = {
+            if currentTime >= max(0, totalDuration - 10) && totalDuration > 20 {
+                return 0
+            }
+            return currentTime > 3 ? currentTime : nil
+        }()
+
+        if savedPos != nil || playedSeconds > 3 {
+            Task.detached { [stashAPI] in
+                _ = try? await stashAPI.saveSceneActivity(
+                    baseURL: stashBaseURL,
+                    apiKey: stashAPIKey,
+                    id: sceneId,
+                    resumeTime: savedPos,
+                    playDuration: playedSeconds > 2 ? playedSeconds : nil
+                )
+            }
+        }
 
         if let sid = activeSessionId {
             activeSessionId = nil
