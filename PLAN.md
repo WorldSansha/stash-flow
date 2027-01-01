@@ -3,7 +3,7 @@
 ## 目标与设计原则
 * **100% 开源、零商业依赖**：彻底弃用 SVP，不依赖任何付费或闭源组件。
 * **算力统一在 Windows 电脑端**：利用支持 CUDA 和 NVENC 的 NVIDIA 显卡 跑开源 **RIFE (CUDA FP16)** 实时补帧 + **FFmpeg (`h264_nvenc`)** 硬编推流；手机继续直连 Stash 原画（走手机自带 MEMC），iPad 只负责低功耗硬解播放。
-* **极简原生 iPadOS 16+ SwiftUI App**：零第三方重依赖，严格兼容 iOS/iPadOS 16.0+，配合 **GitHub Actions** 在云端免费编译未签名 `.ipa`，直接用 **巨魔商店（TrollStore）** 永久安装。
+* **极简原生 iPadOS 16+ SwiftUI App**：零第三方重依赖，严格兼容 iOS/iPadOS 16.0+，可在 **GitHub Actions** 手动构建未签名 `.ipa`，直接用 **巨魔商店（TrollStore）** 永久安装。
 
 ---
 
@@ -51,7 +51,7 @@ stash-flow/
 │       └── Info.plist              # 允许局域网 HTTP (ATS) 与横竖屏
 └── .github/
     └── workflows/
-        └── build-ipa.yml           # 免费 GitHub Actions 自动编译未签名 StashFlow.ipa
+        └── build-ipa.yml           # 手动触发 GitHub Actions 构建未签名 StashFlow.ipa
 ```
 
 ---
@@ -83,8 +83,8 @@ stash-flow/
      * 顶部/底部极简浮层：返回、标题、模式切换胶囊（**原画直连 / RIFE 2x / RIFE 4x**）。
      * **自定义全局进度条**：显示视频真实总时长 `duration`；在原画模式下直接本地 `seek`，在 RIFE 模式下松手瞬间请求电脑网关从新时间戳重新起流，并自动衔接进度。
      * 退出播放页时自动发送 `DELETE` 请求释放电脑端 GPU。
-3. **巨魔商店（TrollStore）无 Mac 自动编译**
-   * 通过 `.github/workflows/build-ipa.yml` 在免费 `macos-latest` 环境下运行 `xcodegen` + `xcodebuild`（禁用签名），自动打包生成 `StashFlow.ipa` 作为 Artifact 下载，直接用巨魔商店安装。
+3. **巨魔商店（TrollStore）云端打包**
+   * 手动触发 `.github/workflows/build-ipa.yml` 后，工作流在 `macos-latest` 上运行 `xcodegen` + `xcodebuild`（禁用签名），生成可下载的 `StashFlow.ipa`，直接用巨魔商店安装。
 
 ---
 
@@ -94,5 +94,5 @@ stash-flow/
    * 在本机启动 `server/`，调用 Stash (`:9999`) 里的一条真实视频测试 RIFE 2x / 4x 实时推理帧率、起播耗时、Seek 重起流耗时和显存回收。
    * 先用 iPad 浏览器打开 `http://192.168.1.50:9905/test` 验证真实观感与流畅度。
 2. **iPad 客户端编译与真机验证**：
-   * 你将项目推送到自己的 GitHub 仓库触发 Actions，下载 `StashFlow.ipa` 装入巨魔商店；
+   * 需要安装包时，在 GitHub Actions 手动运行打包工作流，下载 `StashFlow.ipa` 装入巨魔商店；
    * 在 iPad 上验证 Stash 列表加载、原画/RIFE 一键切换、拖动进度条续播和退出释放 GPU。
