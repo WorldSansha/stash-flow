@@ -632,10 +632,6 @@ struct GatewayHealthResponse: Codable {
     }
 }
 
-extension Notification.Name {
-    static let stashPlaybackChanged = Notification.Name("stashPlaybackChanged")
-}
-
 func formatTime(_ seconds: Double) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0:00" }
     let total = Int(seconds.rounded(.down))
