@@ -201,7 +201,12 @@ private struct GroupDetailView: View {
         .background(SFTheme.canvas)
         .navigationTitle("合集详情")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await reload() }
+        .task(id: settings.mediaRevision) { await reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
+            if let scene = note.object as? StashScene, let index = contents?.scenes.firstIndex(where: { $0.id == scene.id }) {
+                contents?.scenes[index] = scene
+            }
+        }
         .refreshable { await reload() }
         .fullScreenCover(item: $playback) { request in
             PlayerView(
@@ -300,6 +305,7 @@ private struct GroupDetailView: View {
             }
             .accessibilityLabel("从此处连播")
         }
+        .contextMenu { WatchlistButton(scene: scene) }
         .buttonStyle(.plain)
         .padding(10)
         .background(SFTheme.surface, in: RoundedRectangle(cornerRadius: 13))

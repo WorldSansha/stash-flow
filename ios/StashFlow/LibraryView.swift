@@ -5,6 +5,7 @@ import UIKit
 struct LibraryView: View {
     let title: String
     let initialFilter: SceneQueryFilter
+    let initialSort: SceneSortField
     let isRootTab: Bool
     let header: AnyView?
 
@@ -16,9 +17,10 @@ struct LibraryView: View {
     @State private var isLoading: Bool = false
     @State private var isLoadingMore: Bool = false
     @State private var errorMessage: String?
+    @State private var pageError: String?
 
     @State private var searchText: String = ""
-    @State private var searchTask: Task<Void, Never>?
+    @State private var matchingTags: [StashTag] = []
     @State private var sortField: String
     @State private var requestID = UUID()
     @State private var pageSort: String
@@ -26,7 +28,6 @@ struct LibraryView: View {
     @State private var loadedRequest: LibraryRequest?
     @State private var sortDescending: Bool = true
     @State private var activeFilter: SceneQueryFilter
-    @State private var savedFilters: [StashSavedFilter] = []
 
     @State private var launchRequest: PlaybackLaunchRequest?
     @State private var showSettingsSheet: Bool = false
@@ -48,6 +49,7 @@ struct LibraryView: View {
     ) {
         self.title = title
         self.initialFilter = initialFilter
+        self.initialSort = initialSort
         self.isRootTab = isRootTab
         self.header = header
         _activeFilter = State(initialValue: initialFilter)
@@ -57,6 +59,16 @@ struct LibraryView: View {
 
     private var activeSortLabel: String {
         SceneSortField(rawValue: sortField)?.label ?? "自定义"
+    }
+
+    private var canReset: Bool {
+        activeFilter != initialFilter || !submittedQuery.isEmpty
+    }
+
+    private var errorAction: (() -> Void)? {
+        if canReset { return resetFilters }
+        if isRootTab { return { showSettingsSheet = true } }
+        return nil
     }
 
     var body: some View {
@@ -71,10 +83,10 @@ struct LibraryView: View {
                 .background(SFTheme.canvas)
             } else if let errorMessage, scenes.isEmpty {
                 SFErrorStateView(
-                    title: "无法加载 Stash 媒体库",
+                    title: activeFilter.saved == nil ? "无法加载 Stash 媒体库" : "无法应用已保存的筛选",
                     message: errorMessage,
-                    secondaryTitle: isRootTab ? "打开设置" : nil,
-                    secondaryAction: isRootTab ? { showSettingsSheet = true } : nil
+                    secondaryTitle: canReset ? "清除筛选条件" : "打开设置",
+                    secondaryAction: errorAction
                 ) {
                     Task { await reload() }
                 }
@@ -86,15 +98,16 @@ struct LibraryView: View {
                             header
                         }
 
+                        if !matchingTags.isEmpty { relatedTags }
                         quickFilterBar
 
                         if scenes.isEmpty {
                             SFEmptyStateView(
                                 icon: "film.stack",
                                 title: "没有找到匹配的视频",
-                                message: !activeFilter.isEmpty || !submittedQuery.isEmpty ? "试试调整或清除当前筛选条件" : nil,
-                                actionTitle: (!activeFilter.isEmpty || !submittedQuery.isEmpty) ? "清除筛选条件" : nil,
-                                action: (!activeFilter.isEmpty || !submittedQuery.isEmpty) ? { resetFilters() } : nil
+                                message: canReset ? "试试调整或清除当前筛选条件" : nil,
+                                actionTitle: canReset ? "清除筛选条件" : nil,
+                                action: canReset ? resetFilters : nil
                             )
                             .padding(.vertical, 48)
                         } else {
@@ -102,7 +115,7 @@ struct LibraryView: View {
                                 ForEach(scenes) { scene in
                                     sceneItemView(for: scene)
                                         .onAppear {
-                                            if scene.id == scenes.last?.id {
+                                            if scene.id == scenes.last?.id, pageError == nil {
                                                 Task { await loadMoreIfNeeded() }
                                             }
                                         }
@@ -111,11 +124,7 @@ struct LibraryView: View {
                             .padding(.horizontal, 18)
                             .padding(.vertical, 8)
 
-                            if isLoadingMore {
-                                ProgressView()
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 20)
-                            }
+                            paginationFooter
                         }
                     }
                 }
@@ -126,25 +135,38 @@ struct LibraryView: View {
             }
         }
         .navigationTitle("\(title) (\(totalCount))")
-        .searchable(text: $searchText, prompt: "搜索标题 / 文件名 / 标签")
+        .searchable(text: $searchText, prompt: "搜索标题或文件名")
         .onSubmit(of: .search) {
-            searchTask?.cancel()
-            submittedQuery = searchText
+            submittedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        .onChange(of: searchText) { newValue in
-            searchTask?.cancel()
-            if newValue.isEmpty {
-                submittedQuery = ""
-            } else {
-                searchTask = Task {
-                    try? await Task.sleep(nanoseconds: 300_000_000)
-                    guard !Task.isCancelled else { return }
-                    submittedQuery = newValue
-                }
+        .task(id: searchText) {
+            let text = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard submittedQuery != text else { return }
+            if !text.isEmpty { try? await Task.sleep(nanoseconds: 300_000_000) }
+            if !Task.isCancelled { submittedQuery = text }
+        }
+        .task(id: submittedQuery) {
+            matchingTags = []
+            let query = submittedQuery
+            guard isRootTab, !query.isEmpty else { return }
+            if let result = try? await api.fetchTags(
+                baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey,
+                page: 1, perPage: 8, query: query
+            ), !Task.isCancelled, submittedQuery == query {
+                matchingTags = result.tags
             }
         }
         .task(id: currentRequest) {
             if loadedRequest != currentRequest { await reload() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
+            guard let scene = note.object as? StashScene else { return }
+            if let index = scenes.firstIndex(where: { $0.id == scene.id }) { scenes[index] = scene }
+            if activeFilter.hasResumeOnly || activeFilter.unwatchedOnly ||
+                activeFilter.saved?.usesPlaybackHistory == true ||
+                ["play_count", "last_played_at", "resume_time", "play_duration", "o_counter"].contains(sortField) {
+                Task { await reload() }
+            }
         }
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
@@ -188,16 +210,6 @@ struct LibraryView: View {
                 }
             }
         }
-        .task {
-            if isRootTab && savedFilters.isEmpty {
-                if let filters = try? await api.fetchSavedFilters(
-                    baseURL: settings.normalizedStashURL,
-                    apiKey: settings.stashAPIKey
-                ) {
-                    savedFilters = filters
-                }
-            }
-        }
         .sheet(isPresented: $showSettingsSheet, onDismiss: {
             Task { await reload() }
         }) {
@@ -207,14 +219,12 @@ struct LibraryView: View {
         .sheet(isPresented: $showAdvancedFilter) {
             AdvancedFilterSheet(
                 filter: $activeFilter,
-                initialFilter: initialFilter,
-                savedFilters: savedFilters,
                 onReset: resetFilters,
                 onApplySavedFilter: { saved in
                     let ff = saved.findFilter
-                    searchText = ff?.q ?? ""
+                    searchText = ff?.q?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     submittedQuery = searchText
-                    sortField = ff?.sort ?? SceneSortField.createdAt.rawValue
+                    sortField = ff?.sort ?? initialSort.rawValue
                     sortDescending = ff?.direction?.uppercased() != "ASC"
                     activeFilter = initialFilter
                     activeFilter.saved = saved
@@ -348,6 +358,48 @@ struct LibraryView: View {
         }
     }
 
+    private var relatedTags: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Text("相关标签").font(.caption).foregroundColor(SFTheme.muted)
+                ForEach(matchingTags) { tag in
+                    NavigationLink {
+                        TagDetailView(tag: tag)
+                    } label: {
+                        Label(tag.name, systemImage: "tag")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(SFTheme.skyBlue)
+                            .padding(.horizontal, 11).padding(.vertical, 7)
+                            .background(SFTheme.skyBlue.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 18)
+        }
+    }
+
+    @ViewBuilder
+    private var paginationFooter: some View {
+        if !isLoading, scenes.count < totalCount {
+            VStack(spacing: 8) {
+                if isLoadingMore {
+                    ProgressView()
+                } else {
+                    if let pageError {
+                        Text(pageError).font(.caption).foregroundColor(SFTheme.muted)
+                    }
+                    Button(pageError == nil ? "加载更多" : "重试") {
+                        Task { await loadMoreIfNeeded() }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(16)
+        }
+    }
+
     private var quickFilterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -448,7 +500,7 @@ struct LibraryView: View {
                     }
                 }
 
-                if activeFilter != initialFilter {
+                if canReset {
                     Button {
                         resetFilters()
                     } label: {
@@ -486,7 +538,7 @@ struct LibraryView: View {
         searchText = ""
         submittedQuery = ""
         if activeFilter.saved != nil {
-            sortField = SceneSortField.createdAt.rawValue
+            sortField = initialSort.rawValue
             sortDescending = true
         }
         activeFilter = initialFilter
@@ -496,44 +548,45 @@ struct LibraryView: View {
         let request = currentRequest
         let ticket = UUID()
         requestID = ticket
-        pageSort = sortField == "random" ? "random_\(Int.random(in: 1...99_999_999))" : sortField
+        let sort = request.sort == "random" ? "random_\(Int.random(in: 1...99_999_999))" : request.sort
         isLoading = true
         isLoadingMore = false
         errorMessage = nil
+        pageError = nil
+        defer { if ticket == requestID { isLoading = false } }
         do {
             let result = try await api.fetchScenes(
                 baseURL: settings.normalizedStashURL,
                 apiKey: settings.stashAPIKey,
                 page: 1,
                 perPage: perPage,
-                query: submittedQuery,
-                sortOverride: pageSort,
-                descending: sortDescending,
-                sceneFilter: activeFilter
+                query: request.query,
+                sortOverride: sort,
+                descending: request.descending,
+                sceneFilter: request.filter
             )
-            guard ticket == requestID else { return }
+            guard !Task.isCancelled, ticket == requestID, request == currentRequest else { return }
+            pageSort = sort
             loadedRequest = request
             currentPage = 1
             scenes = result.scenes
             totalCount = result.count
         } catch {
-            guard ticket == requestID else { return }
-            if Task.isCancelled {
-                isLoading = false
-                return
-            }
+            guard !Task.isCancelled, ticket == requestID, request == currentRequest else { return }
             loadedRequest = nil
             scenes = []
             totalCount = 0
             errorMessage = error.localizedDescription
         }
-        isLoading = false
     }
 
     private func loadMoreIfNeeded() async {
-        guard loadedRequest == currentRequest, !isLoading, !isLoadingMore, scenes.count < totalCount else { return }
+        guard let request = loadedRequest, request == currentRequest, !isLoading,
+              !isLoadingMore, scenes.count < totalCount else { return }
         let ticket = requestID
         isLoadingMore = true
+        pageError = nil
+        defer { if ticket == requestID { isLoadingMore = false } }
         let nextPage = currentPage + 1
         do {
             let result = try await api.fetchScenes(
@@ -541,40 +594,47 @@ struct LibraryView: View {
                 apiKey: settings.stashAPIKey,
                 page: nextPage,
                 perPage: perPage,
-                query: submittedQuery,
+                query: request.query,
                 sortOverride: pageSort,
-                descending: sortDescending,
-                sceneFilter: activeFilter
+                descending: request.descending,
+                sceneFilter: request.filter
             )
-            guard ticket == requestID else { return }
+            guard !Task.isCancelled, ticket == requestID, request == currentRequest else { return }
             let existingIDs = Set(scenes.map(\.id))
             let newItems = result.scenes.filter { !existingIDs.contains($0.id) }
             scenes.append(contentsOf: newItems)
-            totalCount = result.count
+            totalCount = result.scenes.isEmpty ? scenes.count : result.count
             currentPage = nextPage
         } catch {
-            // Ignore transient pagination errors; user can pull-to-refresh
+            guard !Task.isCancelled, ticket == requestID, request == currentRequest else { return }
+            pageError = error.localizedDescription
         }
-        if ticket == requestID { isLoadingMore = false }
     }
 }
 
 // MARK: - Advanced Filter Sheet
 
 private struct AdvancedFilterSheet: View {
+    @EnvironmentObject private var settings: AppSettings
     @Environment(\.dismiss) private var dismiss
 
     @Binding var filter: SceneQueryFilter
-    let initialFilter: SceneQueryFilter
-    let savedFilters: [StashSavedFilter]
+    @State private var savedFilters: [StashSavedFilter]?
+    @State private var savedError: String?
     let onReset: () -> Void
     let onApplySavedFilter: (StashSavedFilter) -> Void
 
     var body: some View {
         NavigationStack {
             Form {
-                if !savedFilters.isEmpty {
-                    Section("Stash 已保存筛选器 (Saved Filters)") {
+                Section("Stash 已保存筛选器") {
+                    if let savedError {
+                        Text(savedError).font(.caption).foregroundColor(SFTheme.muted)
+                        Button("重试") { Task { await loadSavedFilters() } }
+                    } else if let savedFilters {
+                        if savedFilters.isEmpty {
+                            Text("暂无已保存的筛选").foregroundColor(SFTheme.muted)
+                        }
                         ForEach(savedFilters) { sf in
                             Button {
                                 onApplySavedFilter(sf)
@@ -592,6 +652,8 @@ private struct AdvancedFilterSheet: View {
                                 }
                             }
                         }
+                    } else {
+                        ProgressView()
                     }
                 }
 
@@ -640,11 +702,24 @@ private struct AdvancedFilterSheet: View {
             }
             .navigationTitle("高级筛选")
             .navigationBarTitleDisplayMode(.inline)
+            .task { if savedFilters == nil { await loadSavedFilters() } }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("应用") { dismiss() }
                 }
             }
+        }
+    }
+
+    private func loadSavedFilters() async {
+        savedError = nil
+        do {
+            let filters = try await StashAPI().fetchSavedFilters(
+                baseURL: settings.normalizedStashURL, apiKey: settings.stashAPIKey
+            )
+            if !Task.isCancelled { savedFilters = filters }
+        } catch {
+            if !Task.isCancelled { savedError = error.localizedDescription }
         }
     }
 }

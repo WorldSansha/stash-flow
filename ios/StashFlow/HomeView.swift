@@ -156,7 +156,12 @@ struct HomeView: View {
                 statPill(value: stats.formattedSize, label: "总容量", icon: "externaldrive", target: nil)
                 statPill(value: stats.formattedDurationHours, label: "总时长", icon: "clock", target: nil)
                 statPill(value: "\(stats.totalPlayCount)", label: "播放次", icon: "play", target: nil)
-                statPill(value: "\(stats.totalOCount)", label: "O-Counter", icon: "flame", target: .smartTopRated)
+                NavigationLink {
+                    LibraryView(title: "O-Counter", initialSort: .oCounter, isRootTab: false)
+                } label: {
+                    statPill(value: "\(stats.totalOCount)", label: "O-Counter", icon: "flame", target: nil)
+                }
+                .buttonStyle(SFPressScaleStyle(scale: 0.96))
             }
             .padding(.horizontal, 20)
         }
@@ -233,7 +238,12 @@ struct HomeView: View {
         let remainingSec = max(0, scene.durationSeconds - (scene.resumeTime ?? 0))
         let remainingMin = max(1, Int((remainingSec / 60.0).rounded()))
 
-        return BoundedAsyncImage(
+        let resume = {
+            launchRequest = PlaybackLaunchRequest(
+                scene: scene, startAt: scene.resumeTime ?? 0, preferredMode: nil, playlist: playlist
+            )
+        }
+        let cover = BoundedAsyncImage(
             url: settings.resolveStashMediaURL(scene.paths.screenshot),
             apiKey: settings.stashAPIKey,
             aspectRatio: 16 / 9,
@@ -250,6 +260,18 @@ struct HomeView: View {
                 endPoint: .bottom
             )
         }
+        .contentShape(Rectangle())
+
+        return Group {
+            if settings.tapCardOpensDetail {
+                NavigationLink { SceneDetailView(scene: scene) } label: { cover }
+                    .accessibilityLabel("查看《\(scene.displayTitle)》详情")
+            } else {
+                Button(action: resume) { cover }
+                    .accessibilityLabel("继续播放《\(scene.displayTitle)》")
+            }
+        }
+        .buttonStyle(.plain)
         .overlay(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .bottom, spacing: 10) {
@@ -269,22 +291,18 @@ struct HomeView: View {
                     }
                     .buttonStyle(.plain)
 
-                    Button {
-                        launchRequest = PlaybackLaunchRequest(
-                            scene: scene,
-                            startAt: scene.resumeTime ?? 0,
-                            preferredMode: nil,
-                            playlist: playlist
-                        )
-                    } label: {
+                    Button(action: resume) {
                         Image(systemName: "play.fill")
                             .font(.caption.weight(.bold))
                             .foregroundColor(SFTheme.accentInk)
                             .frame(width: 34, height: 34)
                             .background(SFTheme.accent, in: Circle())
                             .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(SFPressScaleStyle(scale: 0.92))
+                    .accessibilityLabel("继续播放")
                 }
 
                 GeometryReader { geo in

@@ -11,7 +11,22 @@ struct TagsView: View {
     @State private var errorMessage: String?
 
     @State private var searchText: String = ""
-    @State private var searchTask: Task<Void, Never>?
+    @State private var requestID = UUID()
+    @State private var loaded: Request?
+    @State private var failedPage: Int?
+
+    private struct Request: Equatable {
+        let library: UUID
+        let revision: Int
+        let search: String
+        let sort: TagSortField
+        let descending: Bool
+    }
+
+    private var request: Request {
+        Request(library: settings.libraryID, revision: settings.mediaRevision, search: searchText,
+                sort: sortField, descending: sortDescending)
+    }
     @State private var sortField: TagSortField = .scenesCount
     @State private var sortDescending: Bool = true
 
@@ -75,7 +90,8 @@ struct TagsView: View {
                             .buttonStyle(.plain)
                             .onAppear {
                                 if tag.id == tags.last?.id {
-                                    Task { await loadMoreIfNeeded() }
+                                    let page = currentPage + 1
+                                    Task { await reload(page: page) }
                                 }
                             }
                         }
@@ -86,6 +102,11 @@ struct TagsView: View {
                     if isLoadingMore {
                         ProgressView()
                             .padding(.vertical, 20)
+                    } else if let failedPage {
+                        Button(errorMessage == nil ? "继续加载" : "加载失败，点此重试") {
+                            Task { await reload(page: failedPage) }
+                        }
+                        .padding(.vertical, 20)
                     }
                 }
                 .background(SFTheme.canvas)
@@ -96,28 +117,7 @@ struct TagsView: View {
         }
         .navigationTitle("标签 (\(totalCount))")
         .searchable(text: $searchText, prompt: "搜索标签")
-        .onSubmit(of: .search) {
-            searchTask?.cancel()
-            Task { await reload() }
-        }
-        .onChange(of: searchText) { newValue in
-            searchTask?.cancel()
-            if newValue.isEmpty {
-                Task { await reload() }
-            } else {
-                searchTask = Task {
-                    try? await Task.sleep(nanoseconds: 300_000_000)
-                    guard !Task.isCancelled else { return }
-                    await reload()
-                }
-            }
-        }
-        .onChange(of: sortField) { _ in
-            Task { await reload() }
-        }
-        .onChange(of: sortDescending) { _ in
-            Task { await reload() }
-        }
+        .onSubmit(of: .search) { Task { await reload() } }
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Menu {
@@ -152,57 +152,64 @@ struct TagsView: View {
                 }
             }
         }
-        .task {
-            if tags.isEmpty {
-                await reload()
+        .task(id: request) {
+            guard loaded != request else { return }
+            await reload(debounce: !searchText.isEmpty && loaded?.search != searchText)
+        }
+    }
+
+    private func reload(page: Int = 1, debounce: Bool = false) async {
+        let snapshot = request
+        if page > 1 {
+            guard loaded == snapshot, !isLoading, !isLoadingMore,
+                  page == currentPage + 1, tags.count < totalCount else { return }
+        }
+        let id = UUID()
+        requestID = id
+        isLoading = page == 1
+        isLoadingMore = page > 1
+        failedPage = nil
+        errorMessage = nil
+        defer {
+            if requestID == id {
+                isLoading = false
+                isLoadingMore = false
             }
         }
-    }
-
-    private func reload() async {
-        isLoading = true
-        errorMessage = nil
-        currentPage = 1
         do {
+            if debounce { try await Task.sleep(nanoseconds: 300_000_000) }
+            guard !Task.isCancelled, requestID == id, request == snapshot else { return }
             let res = try await api.fetchTags(
                 baseURL: settings.normalizedStashURL,
                 apiKey: settings.stashAPIKey,
-                page: 1,
+                page: page,
                 perPage: perPage,
-                query: searchText,
-                sort: sortField,
-                descending: sortDescending
+                query: snapshot.search,
+                sort: snapshot.sort,
+                descending: snapshot.descending
             )
-            tags = res.tags
+            guard !Task.isCancelled, requestID == id, request == snapshot else { return }
+            if page == 1 {
+                tags = res.tags
+            } else {
+                let existingIDs = Set(tags.map(\.id))
+                let next = res.tags.filter { !existingIDs.contains($0.id) }
+                tags.append(contentsOf: next)
+                if next.isEmpty && tags.count < res.count { failedPage = page + 1 }
+            }
+            loaded = snapshot
             totalCount = res.count
+            currentPage = page
         } catch {
+            guard !Task.isCancelled, requestID == id, request == snapshot else { return }
+            if page == 1, loaded != snapshot {
+                tags = []
+                totalCount = 0
+                loaded = nil
+            }
+            failedPage = page
             errorMessage = error.localizedDescription
         }
-        isLoading = false
-    }
-
-    private func loadMoreIfNeeded() async {
-        guard !isLoading, !isLoadingMore, tags.count < totalCount else { return }
-        isLoadingMore = true
-        let nextPage = currentPage + 1
-        do {
-            let res = try await api.fetchTags(
-                baseURL: settings.normalizedStashURL,
-                apiKey: settings.stashAPIKey,
-                page: nextPage,
-                perPage: perPage,
-                query: searchText,
-                sort: sortField,
-                descending: sortDescending
-            )
-            let existingIDs = Set(tags.map(\.id))
-            tags.append(contentsOf: res.tags.filter { !existingIDs.contains($0.id) })
-            totalCount = res.count
-            currentPage = nextPage
-        } catch {
-            // ignore transient pagination error
-        }
-        isLoadingMore = false
     }
 }
 
@@ -210,6 +217,7 @@ struct TagDetailView: View {
     @EnvironmentObject private var settings: AppSettings
     @State var tag: StashTag
     private let needsHydration: Bool
+    @State private var detailRevision: Int?
     var onUpdate: ((StashTag) -> Void)? = nil
     @State private var editing = false
     private let api = StashAPI()
@@ -241,16 +249,20 @@ struct TagDetailView: View {
             isRootTab: false,
             header: AnyView(header)
         )
-        .task {
-            if needsHydration {
-                if let full = try? await api.fetchTag(
+        .task(id: settings.mediaRevision) {
+            let revision = settings.mediaRevision
+            if !needsHydration && detailRevision == nil {
+                detailRevision = revision
+                return
+            }
+            guard detailRevision != revision,
+                  let full = try? await api.fetchTag(
                     baseURL: settings.normalizedStashURL,
                     apiKey: settings.stashAPIKey,
                     id: tag.id
-                ) {
-                    tag = full
-                }
-            }
+                  ), !Task.isCancelled, revision == settings.mediaRevision else { return }
+            tag = full
+            detailRevision = revision
         }
         .sheet(isPresented: $editing) {
             TagEditor(tag: tag) { updated in

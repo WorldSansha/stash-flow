@@ -19,12 +19,15 @@ jobs:
         working-directory: ios
         run: xcodegen generate
 
-      - name: Check Stash Web saved filters
+      - name: Check filters, playback, editing and library data
         working-directory: ios
         run: |
           swiftc -swift-version 5 StashFlow/Models.swift StashFlow/StashAPI.swift \
-            StashFlow/SavedSceneFilters.swift Checks/main.swift -o "$RUNNER_TEMP/filter-checks"
-          "$RUNNER_TEMP/filter-checks"
+            StashFlow/SavedSceneFilters.swift StashFlow/SpriteTimeline.swift \
+            StashFlow/MarkerLibrary.swift StashFlow/GroupLibraryAPI.swift StashFlow/MetadataChanges.swift \
+            StashFlow/PlaybackProgress.swift StashFlow/WatchlistQuery.swift \
+            Checks/main.swift -o "$RUNNER_TEMP/stash-checks"
+          "$RUNNER_TEMP/stash-checks"
 
       - name: Build unsigned Archive
         working-directory: ios

@@ -338,7 +338,7 @@ struct SceneDetailView: View {
                 if wide { Spacer(minLength: 8) }
 
                 // AbyssStash Frosted Pill Toolbars
-                HStack(spacing: 8) {
+                FlowLayout(spacing: 8, lineSpacing: 8) {
                     // 5-Star Rating Pill
                     HStack(spacing: 3) {
                         let currentStars = Int(((Double(scene.rating100 ?? 0)) / 20.0).rounded())

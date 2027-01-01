@@ -593,7 +593,8 @@ final class StashAPI {
             query: gql,
             variables: ["input": ["id": id, "favorite": favorite]]
         )
-        return payload.performerUpdate?.favorite ?? favorite
+        guard let updated = payload.performerUpdate else { throw StashAPIError.emptyData }
+        return updated.favorite
     }
 
     // MARK: - Studios
@@ -674,7 +675,8 @@ final class StashAPI {
             query: gql,
             variables: ["input": ["id": id, "favorite": favorite]]
         )
-        return payload.studioUpdate?.favorite ?? favorite
+        guard let updated = payload.studioUpdate else { throw StashAPIError.emptyData }
+        return updated.favorite
     }
 
     // MARK: - Tags

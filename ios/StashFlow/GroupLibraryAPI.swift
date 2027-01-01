@@ -21,7 +21,7 @@ struct GroupContents: Decodable {
     let director: String?
     let synopsis: String?
     let subGroups: [StashGroup]
-    let scenes: [StashScene]
+    var scenes: [StashScene]
 
     init(from decoder: Decoder) throws {
         struct Child: Decodable {

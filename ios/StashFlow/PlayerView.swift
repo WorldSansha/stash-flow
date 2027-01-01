@@ -60,6 +60,7 @@ struct PlayerView: View {
     @State private var showControls: Bool = true
     @State private var showSettingsDrawer: Bool = false
     @State private var showQueueDrawer: Bool = false
+    @State private var isMuted = false
     @State private var isLocked: Bool = false
     @State private var aspectMode: VideoAspectMode = .fit
     @State private var isMirrored: Bool = false
@@ -451,6 +452,7 @@ struct PlayerView: View {
             if let localFileURL {
                 vm.startLocalFile(url: localFileURL, startAt: initialStartTime)
             } else if continuingPlayback {
+                isMuted = vm.player.isMuted
                 configureOverlays(for: currentScene)
             } else {
                 startScene(currentScene, startAt: initialStartTime, preferredMode: initialMode)
@@ -1322,6 +1324,8 @@ struct PlayerView: View {
                     // 4. Playback & Timer Section
                     drawerSection("播放与定时") {
                         if !isOfflineMode { WatchlistButton(scene: currentScene) }
+                        Toggle("静音", isOn: $isMuted)
+                            .onChange(of: isMuted) { vm.player.isMuted = $0 }
                         HStack {
                             Text("快进/快退步长")
                                 .font(.subheadline)

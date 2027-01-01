@@ -11,7 +11,23 @@ struct StudiosView: View {
     @State private var errorMessage: String?
 
     @State private var searchText: String = ""
-    @State private var searchTask: Task<Void, Never>?
+    @State private var requestID = UUID()
+    @State private var loaded: Request?
+    @State private var failedPage: Int?
+
+    private struct Request: Equatable {
+        let library: UUID
+        let revision: Int
+        let search: String
+        let sort: StudioSortField
+        let descending: Bool
+        let favorites: Bool
+    }
+
+    private var request: Request {
+        Request(library: settings.libraryID, revision: settings.mediaRevision, search: searchText,
+                sort: sortField, descending: sortDescending, favorites: favoritesOnly)
+    }
     @State private var sortField: StudioSortField = .scenesCount
     @State private var sortDescending: Bool = true
     @State private var favoritesOnly: Bool = false
@@ -59,7 +75,8 @@ struct StudiosView: View {
                             .buttonStyle(.plain)
                             .onAppear {
                                 if studio.id == studios.last?.id {
-                                    Task { await loadMoreIfNeeded() }
+                                    let page = currentPage + 1
+                                    Task { await reload(page: page) }
                                 }
                             }
                         }
@@ -70,6 +87,11 @@ struct StudiosView: View {
                     if isLoadingMore {
                         ProgressView()
                             .padding(.vertical, 20)
+                    } else if let failedPage {
+                        Button(errorMessage == nil ? "继续加载" : "加载失败，点此重试") {
+                            Task { await reload(page: failedPage) }
+                        }
+                        .padding(.vertical, 20)
                     }
                 }
                 .background(SFTheme.canvas)
@@ -80,31 +102,7 @@ struct StudiosView: View {
         }
         .navigationTitle("工作室 (\(totalCount))")
         .searchable(text: $searchText, prompt: "搜索工作室名称")
-        .onSubmit(of: .search) {
-            searchTask?.cancel()
-            Task { await reload() }
-        }
-        .onChange(of: searchText) { newValue in
-            searchTask?.cancel()
-            if newValue.isEmpty {
-                Task { await reload() }
-            } else {
-                searchTask = Task {
-                    try? await Task.sleep(nanoseconds: 300_000_000)
-                    guard !Task.isCancelled else { return }
-                    await reload()
-                }
-            }
-        }
-        .onChange(of: sortField) { _ in
-            Task { await reload() }
-        }
-        .onChange(of: sortDescending) { _ in
-            Task { await reload() }
-        }
-        .onChange(of: favoritesOnly) { _ in
-            Task { await reload() }
-        }
+        .onSubmit(of: .search) { Task { await reload() } }
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Button {
@@ -146,59 +144,65 @@ struct StudiosView: View {
                 }
             }
         }
-        .task {
-            if studios.isEmpty {
-                await reload()
+        .task(id: request) {
+            guard loaded != request else { return }
+            await reload(debounce: !searchText.isEmpty && loaded?.search != searchText)
+        }
+    }
+
+    private func reload(page: Int = 1, debounce: Bool = false) async {
+        let snapshot = request
+        if page > 1 {
+            guard loaded == snapshot, !isLoading, !isLoadingMore,
+                  page == currentPage + 1, studios.count < totalCount else { return }
+        }
+        let id = UUID()
+        requestID = id
+        isLoading = page == 1
+        isLoadingMore = page > 1
+        failedPage = nil
+        errorMessage = nil
+        defer {
+            if requestID == id {
+                isLoading = false
+                isLoadingMore = false
             }
         }
-    }
-
-    private func reload() async {
-        isLoading = true
-        errorMessage = nil
-        currentPage = 1
         do {
+            if debounce { try await Task.sleep(nanoseconds: 300_000_000) }
+            guard !Task.isCancelled, requestID == id, request == snapshot else { return }
             let res = try await api.fetchStudios(
                 baseURL: settings.normalizedStashURL,
                 apiKey: settings.stashAPIKey,
-                page: 1,
+                page: page,
                 perPage: perPage,
-                query: searchText,
-                sort: sortField,
-                descending: sortDescending,
-                favoritesOnly: favoritesOnly
+                query: snapshot.search,
+                sort: snapshot.sort,
+                descending: snapshot.descending,
+                favoritesOnly: snapshot.favorites
             )
-            studios = res.studios
+            guard !Task.isCancelled, requestID == id, request == snapshot else { return }
+            if page == 1 {
+                studios = res.studios
+            } else {
+                let existingIDs = Set(studios.map(\.id))
+                let next = res.studios.filter { !existingIDs.contains($0.id) }
+                studios.append(contentsOf: next)
+                if next.isEmpty && studios.count < res.count { failedPage = page + 1 }
+            }
+            loaded = snapshot
             totalCount = res.count
+            currentPage = page
         } catch {
+            guard !Task.isCancelled, requestID == id, request == snapshot else { return }
+            if page == 1, loaded != snapshot {
+                studios = []
+                totalCount = 0
+                loaded = nil
+            }
+            failedPage = page
             errorMessage = error.localizedDescription
         }
-        isLoading = false
-    }
-
-    private func loadMoreIfNeeded() async {
-        guard !isLoading, !isLoadingMore, studios.count < totalCount else { return }
-        isLoadingMore = true
-        let nextPage = currentPage + 1
-        do {
-            let res = try await api.fetchStudios(
-                baseURL: settings.normalizedStashURL,
-                apiKey: settings.stashAPIKey,
-                page: nextPage,
-                perPage: perPage,
-                query: searchText,
-                sort: sortField,
-                descending: sortDescending,
-                favoritesOnly: favoritesOnly
-            )
-            let existingIDs = Set(studios.map(\.id))
-            studios.append(contentsOf: res.studios.filter { !existingIDs.contains($0.id) })
-            totalCount = res.count
-            currentPage = nextPage
-        } catch {
-            // ignore transient pagination error
-        }
-        isLoadingMore = false
     }
 }
 
@@ -259,6 +263,7 @@ struct StudioDetailView: View {
 
     @State var studio: StashStudio
     private let needsHydration: Bool
+    @State private var detailRevision: Int?
     var onUpdate: ((StashStudio) -> Void)? = nil
     @State private var isUpdatingFavorite = false
     @State private var updateError: String?
@@ -301,16 +306,20 @@ struct StudioDetailView: View {
                 .disabled(isUpdatingFavorite)
             }
         }
-        .task {
-            if needsHydration {
-                if let full = try? await api.fetchStudio(
+        .task(id: settings.mediaRevision) {
+            let revision = settings.mediaRevision
+            if !needsHydration && detailRevision == nil {
+                detailRevision = revision
+                return
+            }
+            guard detailRevision != revision,
+                  let full = try? await api.fetchStudio(
                     baseURL: settings.normalizedStashURL,
                     apiKey: settings.stashAPIKey,
                     id: studio.id
-                ) {
-                    studio = full
-                }
-            }
+                  ), !Task.isCancelled, revision == settings.mediaRevision else { return }
+            studio = full
+            detailRevision = revision
         }
         .alert("收藏更新失败", isPresented: Binding(
             get: { updateError != nil }, set: { if !$0 { updateError = nil } }
@@ -387,7 +396,10 @@ struct StudioDetailView: View {
     }
 
     private func toggleFavorite() async {
+        guard !isUpdatingFavorite else { return }
+        let library = settings.libraryID
         isUpdatingFavorite = true
+        defer { isUpdatingFavorite = false }
         let target = !studio.favorite
         do {
             let updated = try await api.updateStudioFavorite(
@@ -396,11 +408,12 @@ struct StudioDetailView: View {
                 id: studio.id,
                 favorite: target
             )
+            guard library == settings.libraryID else { return }
             studio.favorite = updated
             onUpdate?(studio)
+            settings.mediaRevision += 1
         } catch {
-            updateError = error.localizedDescription
+            if library == settings.libraryID { updateError = error.localizedDescription }
         }
-        isUpdatingFavorite = false
     }
 }

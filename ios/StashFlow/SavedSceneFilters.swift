@@ -29,9 +29,37 @@ enum SavedValue: Decodable, Hashable {
 }
 
 extension StashSavedFilter {
+    var usesPlaybackHistory: Bool {
+        func matches(_ entries: [String: SavedValue]) -> Bool {
+            for (key, value) in entries {
+                switch key {
+                case "resume_time", "play_count", "play_duration", "last_played_at", "o_counter":
+                    return true
+                case "AND", "OR", "NOT":
+                    if case .object(let child) = value, matches(child) { return true }
+                default: continue
+                }
+            }
+            return false
+        }
+        return matches(objectFilter ?? [:])
+    }
+
     func sceneInput() throws -> [String: Any] {
+        try Self.sceneInput(objectFilter ?? [:])
+    }
+
+    private static func sceneInput(_ entries: [String: SavedValue]) throws -> [String: Any] {
         var output: [String: Any] = [:]
-        for (key, entry) in objectFilter ?? [:] {
+        for (key, entry) in entries {
+            if key == "AND" || key == "OR" || key == "NOT" {
+                if case .null = entry { continue }
+                guard case .object(let child) = entry else {
+                    throw StashAPIError.graphQLError("无法读取 \(key) 中的子筛选条件")
+                }
+                output[key] = try sceneInput(child)
+                continue
+            }
             guard var condition = entry.json as? [String: Any], let value = condition["value"] else {
                 output[key] = entry.json
                 continue

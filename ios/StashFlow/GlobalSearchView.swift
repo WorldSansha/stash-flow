@@ -6,7 +6,7 @@ struct GlobalSearchView: View {
     @State private var query: String = ""
     @State private var searchTask: Task<Void, Never>?
     @State private var isSearching: Bool = false
-    @State private var hasSearched: Bool = false
+    @State private var failedSources: [String] = []
 
     @State private var performers: [StashPerformer] = []
     @State private var studios: [StashStudio] = []
@@ -22,7 +22,7 @@ struct GlobalSearchView: View {
 
     var body: some View {
         Group {
-            if !hasSearched && query.isEmpty {
+            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 SFEmptyStateView(
                     icon: "magnifyingglass",
                     title: "全局搜索",
@@ -33,7 +33,7 @@ struct GlobalSearchView: View {
                 ProgressView("正在全库搜索 \"\(query)\"...")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(SFTheme.canvas)
-            } else if performers.isEmpty && studios.isEmpty && tags.isEmpty && scenes.isEmpty {
+            } else if failedSources.isEmpty && performers.isEmpty && studios.isEmpty && tags.isEmpty && scenes.isEmpty {
                 SFEmptyStateView(
                     icon: "doc.text.magnifyingglass",
                     title: "没有找到相关结果",
@@ -43,6 +43,16 @@ struct GlobalSearchView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
+                        if !failedSources.isEmpty {
+                            HStack {
+                                Text("未能搜索\(failedSources.joined(separator: "、"))")
+                                    .foregroundColor(SFTheme.muted)
+                                Spacer()
+                                Button("重试") { search() }
+                                    .buttonStyle(.bordered)
+                            }
+                            .padding(.horizontal, 20)
+                        }
                         if !performers.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("演员 (\(performers.count))")
@@ -162,6 +172,7 @@ struct GlobalSearchView: View {
                                                 )
                                             }
                                         )
+                                        .contextMenu { WatchlistButton(scene: scene) }
                                     }
                                 }
                                 .padding(.horizontal, 20)
@@ -174,31 +185,15 @@ struct GlobalSearchView: View {
             }
         }
         .navigationTitle("全局搜索")
-        .onChange(of: settings.mediaRevision) { _ in
-            if hasSearched { Task { await performSearch() } }
-        }
-        .searchable(text: $query, prompt: "搜索演员、工作室、标签、视频标题...")
-        .onSubmit(of: .search) {
-            searchTask?.cancel()
-            Task { await performSearch() }
-        }
-        .onChange(of: query) { newVal in
-            searchTask?.cancel()
-            let trimmed = newVal.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-                hasSearched = false
-                performers = []
-                studios = []
-                tags = []
-                scenes = []
-            } else {
-                searchTask = Task {
-                    try? await Task.sleep(nanoseconds: 350_000_000)
-                    guard !Task.isCancelled else { return }
-                    await performSearch()
-                }
+        .onChange(of: settings.mediaRevision) { _ in search() }
+        .onReceive(NotificationCenter.default.publisher(for: .stashPlaybackChanged)) { note in
+            if let scene = note.object as? StashScene, let index = scenes.firstIndex(where: { $0.id == scene.id }) {
+                scenes[index] = scene
             }
         }
+        .searchable(text: $query, prompt: "搜索演员、工作室、标签、视频标题…")
+        .onSubmit(of: .search) { search() }
+        .onChange(of: query) { _ in search(debounce: true) }
         .fullScreenCover(item: $launchRequest) { req in
             PlayerView(
                 scene: req.scene,
@@ -210,12 +205,26 @@ struct GlobalSearchView: View {
         }
     }
 
-    private func performSearch() async {
+    private func search(debounce: Bool = false) {
+        searchTask?.cancel()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        isSearching = true
-        hasSearched = true
+        isSearching = !trimmed.isEmpty
+        failedSources = []
+        guard isSearching else {
+            performers = []
+            studios = []
+            tags = []
+            scenes = []
+            return
+        }
+        searchTask = Task {
+            if debounce { try? await Task.sleep(nanoseconds: 350_000_000) }
+            guard !Task.isCancelled else { return }
+            await performSearch(trimmed)
+        }
+    }
 
+    private func performSearch(_ trimmed: String) async {
         let base = settings.normalizedStashURL
         let key = settings.stashAPIKey
 
@@ -224,10 +233,16 @@ struct GlobalSearchView: View {
         async let tTask = try? api.fetchTags(baseURL: base, apiKey: key, page: 1, perPage: 20, query: trimmed)
         async let scTask = try? api.fetchScenes(baseURL: base, apiKey: key, page: 1, perPage: 36, query: trimmed)
 
-        performers = (await pTask)?.performers ?? []
-        studios = (await stTask)?.studios ?? []
-        tags = (await tTask)?.tags ?? []
-        scenes = (await scTask)?.scenes ?? []
+        let (people, companies, labels, videos) = await (pTask, stTask, tTask, scTask)
+        guard !Task.isCancelled, trimmed == query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        performers = people?.performers ?? []
+        studios = companies?.studios ?? []
+        tags = labels?.tags ?? []
+        scenes = videos?.scenes ?? []
+        if people == nil { failedSources.append("演员") }
+        if companies == nil { failedSources.append("工作室") }
+        if labels == nil { failedSources.append("标签") }
+        if videos == nil { failedSources.append("视频") }
         isSearching = false
     }
 }
