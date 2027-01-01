@@ -1,6 +1,11 @@
 name: iOS lifecycle checks
 on:
   workflow_dispatch:
+    inputs:
+      ipad_only:
+        description: Run only the iPad simulator checks
+        type: boolean
+        default: false
   push:
     branches: [master]
     paths: ['ios/Checks/Simulator/**', '.github/workflows/ios-lifecycle.yml']
@@ -11,7 +16,8 @@ permissions:
 jobs:
   simulator:
     runs-on: macos-latest
-    timeout-minutes: 18
+    # The default run checks iPhone and iPad in sequence.
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: ios/Checks/Simulator
@@ -23,6 +29,7 @@ jobs:
           swift movie.swift
           xcodegen generate
       - name: Boot iPhone
+        if: ${{ !inputs.ipad_only }}
         run: |
           device=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
@@ -32,6 +39,8 @@ jobs:
           echo "DEVICE=$device" >> "$GITHUB_ENV"
           xcrun simctl boot "$device"
       - name: Test image grids, AVPlayer, privacy cover and background URLSession
+        env:
+          IPAD_ONLY: ${{ inputs.ipad_only }}
         run: |
           python3 -u - <<'PY' &
           from http.server import ThreadingHTTPServer
@@ -57,10 +66,15 @@ jobs:
           server=$!
           trap 'kill "$server" || true' EXIT
           phone_status=0
-          xcodebuild test -quiet -project LifecycleProbe.xcodeproj -scheme LifecycleProbe \
-            -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO \
-            -skip-testing:LifecycleTests/SpotlightTests \
-            -resultBundlePath "$RUNNER_TEMP/Lifecycle.xcresult" || phone_status=$?
+          tablet_action=test
+          if [[ "$IPAD_ONLY" != "true" ]]; then
+            xcodebuild test -quiet -project LifecycleProbe.xcodeproj -scheme LifecycleProbe \
+              -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO \
+              -skip-testing:LifecycleTests/SpotlightTests \
+              -resultBundlePath "$RUNNER_TEMP/Lifecycle.xcresult" || phone_status=$?
+            xcrun simctl shutdown "$DEVICE"
+            tablet_action=test-without-building
+          fi
           tablet=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
           tablets = [d for runtime, devices in json.load(sys.stdin)["devices"].items()
@@ -69,8 +83,7 @@ jobs:
           tablet = next((d for d in tablets if "Pro" in d["name"]), tablets[0])
           print(tablet["name"], file=sys.stderr)
           print(tablet["udid"])')
-          xcrun simctl shutdown "$DEVICE"
-          xcodebuild test-without-building -quiet -project LifecycleProbe.xcodeproj -scheme LifecycleProbe \
+          xcodebuild "$tablet_action" -quiet -project LifecycleProbe.xcodeproj -scheme LifecycleProbe \
             -destination "platform=iOS Simulator,id=$tablet" -parallel-testing-enabled NO \
             -only-testing:LifecycleTests/GridTests -only-testing:LifecycleTests/SpotlightTests \
             -resultBundlePath "$RUNNER_TEMP/GridTablet.xcresult"
