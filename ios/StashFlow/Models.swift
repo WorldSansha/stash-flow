@@ -60,15 +60,32 @@ enum DeinterlaceMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum TemporalDenoiseMode: String, CaseIterable, Identifiable {
+    case off = "off"
+    case light = "light"
+    case strong = "strong"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: return "关闭"
+        case .light: return "柔和"
+        case .strong: return "强力"
+        }
+    }
+}
+
 struct PlaybackEffects: Equatable {
     var interpolation: PlaybackMode
     var enhancement: EnhanceMode
     var hdr: Bool = false
     var deinterlace: DeinterlaceMode = .off
+    var temporalDenoise: TemporalDenoiseMode = .off
 
     static let direct = PlaybackEffects(interpolation: .original, enhancement: .off)
     var usesGateway: Bool {
-        interpolation != .original || enhancement != .off || hdr || deinterlace != .off
+        interpolation != .original || enhancement != .off || hdr || deinterlace != .off || temporalDenoise != .off
     }
 
     var title: String {
@@ -78,6 +95,9 @@ struct PlaybackEffects: Equatable {
         }
         if enhancement != .off {
             parts.append(interpolation == .original ? "RTX \(enhancement.title)" : "RTX")
+        }
+        if temporalDenoise != .off {
+            parts.append("时序去噪")
         }
         if hdr {
             parts.append("TrueHDR")

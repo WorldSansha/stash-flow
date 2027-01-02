@@ -17,11 +17,13 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from nvvfx_deinterlace import DeinterlaceMode, is_deinterlace_available
+from nvvfx_denoise import TemporalDenoiseMode, is_temporal_denoise_available
 from nvvfx_enhancer import EnhanceMode, is_nvvfx_available
 from nvvfx_framegen import NV_BALANCED, InterpEngineMode, is_framegen_available
 from nvvfx_hdr import is_truehdr_available
 from pipeline import ProbeError, TranscodeSession, WarmEngineBundle, probe_video, rewrite_to_local_stash
 from rife.lite422 import MotionEngine
+from stash_proxy import StashProxyRuntime
 from wireless_debug import router as debug_router
 
 SERVER_DIR = Path(__file__).resolve().parent
@@ -58,8 +60,10 @@ async def lifespan(_app: FastAPI):
     for child in HLS_ROOT.iterdir():
         if child.is_dir():
             shutil.rmtree(child, ignore_errors=True)
+    stash_proxy.start_reaper()
 
     yield
+    stash_proxy.stop_reaper()
     with session_lock:
         _stop_active_session_locked()
 
@@ -85,7 +89,12 @@ class StartSessionRequest(BaseModel):
     enhance: EnhanceMode = "off"
     vsr_quality: int | None = Field(default=None)
     hdr: bool = False
+    hdr_luminance: int = Field(default=1000, ge=400, le=2000)
+    hdr_contrast: int = Field(default=100, ge=0, le=200)
+    hdr_saturation: int = Field(default=100, ge=0, le=200)
+    hdr_debanding: bool = True
     deinterlace: DeinterlaceMode = "off"
+    temporal_denoise: TemporalDenoiseMode = "off"
     # Old clients send a saved engine on every start and seek. Playback has a
     # single engine, so accept those values without forwarding the preference.
     interp_engine: InterpEngineMode = Field(
@@ -111,6 +120,7 @@ def health():
         "nvfg_available": is_framegen_available(),
         "truehdr_available": is_truehdr_available(),
         "deinterlace_available": is_deinterlace_available(),
+        "temporal_denoise_available": is_temporal_denoise_available(),
         "last_probe_error": last_probe_error,
         "active_session": session.telemetry() if session else None,
     }
@@ -121,14 +131,22 @@ def start_session(req: StartSessionRequest, request: Request):
     global active_session, last_probe_error
     # The iOS start request times out after 30s, including probe and setup.
     deadline = time.perf_counter() + 25.0
-    if req.multiplier == 1 and req.enhance == "off" and not req.hdr and req.deinterlace == "off":
-        raise HTTPException(status_code=422, detail="关闭补帧时请选择 RTX 画质增强、TrueHDR 或反交错，或直接播放原片")
+    if (
+        req.multiplier == 1
+        and req.enhance == "off"
+        and not req.hdr
+        and req.deinterlace == "off"
+        and req.temporal_denoise == "off"
+    ):
+        raise HTTPException(status_code=422, detail="关闭补帧时请选择 RTX 画质增强、TrueHDR、时序去噪或反交错，或直接播放原片")
     if req.enhance != "off" and not is_nvvfx_available():
         raise HTTPException(status_code=503, detail="RTX 画质增强不可用，请检查网关的 NVIDIA Video Effects SDK")
     if req.hdr and not is_truehdr_available():
         raise HTTPException(status_code=503, detail="RTX TrueHDR 不可用，请检查网关的 VFX SDK 1.3+")
     if req.deinterlace == "on" and not is_deinterlace_available():
         raise HTTPException(status_code=503, detail="AI 反交错不可用，请检查网关的 VFX SDK 1.3+")
+    if req.temporal_denoise != "off" and not is_temporal_denoise_available():
+        raise HTTPException(status_code=503, detail="时序 AI 去噪不可用，请检查网关的 VFX SDK 1.3+")
     if req.multiplier > 1 and not is_framegen_available():
         raise HTTPException(status_code=503, detail="NV 均衡补帧不可用，请检查网关的 CUDA 和 VFX SDK 1.3+")
 
@@ -165,7 +183,12 @@ def start_session(req: StartSessionRequest, request: Request):
                 warm_bundle=warm_bundle,
                 vsr_quality=req.vsr_quality if req.vsr_quality in (1, 2, 3, 4, 21, 23) else None,
                 hdr=req.hdr,
+                hdr_luminance=req.hdr_luminance,
+                hdr_contrast=req.hdr_contrast,
+                hdr_saturation=req.hdr_saturation,
+                hdr_debanding=req.hdr_debanding,
                 deinterlace=req.deinterlace,
+                temporal_denoise=req.temporal_denoise,
             )
             session.start()
         except (RuntimeError, ValueError, OSError) as exc:
@@ -212,6 +235,7 @@ def start_session(req: StartSessionRequest, request: Request):
         "enhance_label": session.enhance_label,
         "hdr10": session.hdr10,
         "deinterlaced": session.deinterlaced,
+        "temporal_denoised": session.temporal_denoised,
     }
 
 
@@ -389,3 +413,24 @@ async function stopStream() {
 </script>
 </body>
 </html>"""
+
+
+def _get_active_session() -> TranscodeSession | None:
+    return active_session
+
+
+def _set_active_session(session: TranscodeSession | None) -> None:
+    global active_session
+    active_session = session
+
+
+stash_proxy = StashProxyRuntime(
+    stash_local_url=STASH_LOCAL_URL,
+    hls_root=HLS_ROOT,
+    session_lock=session_lock,
+    get_active_session=_get_active_session,
+    set_active_session=_set_active_session,
+    stop_active_session_locked=_stop_active_session_locked,
+)
+# Mount after all gateway endpoints so /health, /api/*, /hls/*, and /test take precedence.
+app.include_router(stash_proxy.build_router())

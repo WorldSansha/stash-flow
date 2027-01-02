@@ -25,6 +25,12 @@ from nvvfx_deinterlace import (
     is_deinterlace_available,
     supports_deinterlace_size,
 )
+from nvvfx_denoise import (
+    NvVfxTemporalDenoiser,
+    TemporalDenoiseMode,
+    is_temporal_denoise_available,
+    supports_temporal_denoise_size,
+)
 from nvvfx_enhancer import EnhanceMode, NvVfxEnhancer, plan_vfx_geometry
 from nvvfx_framegen import NV_BALANCED, InterpEngineMode, NvVfxFrameGen, is_framegen_available
 from nvvfx_hdr import NvVfxTrueHDR, is_truehdr_available
@@ -51,6 +57,7 @@ class WarmEngineBundle:
     rtx_graph: bool
     truehdr: NvVfxTrueHDR | None = None
     deinterlacer: NvVfxDeinterlacer | None = None
+    temporal_denoiser: NvVfxTemporalDenoiser | None = None
 
     def close(self) -> None:
         if self.lite is not None:
@@ -65,6 +72,8 @@ class WarmEngineBundle:
             self.truehdr.close()
         if self.deinterlacer is not None:
             self.deinterlacer.close()
+        if self.temporal_denoiser is not None:
+            self.temporal_denoiser.close()
 
 
 @dataclass
@@ -261,7 +270,13 @@ class TranscodeSession:
         warm_bundle: WarmEngineBundle | None = None,
         vsr_quality: int | None = None,
         hdr: bool = False,
+        hdr_luminance: int = 1000,
+        hdr_contrast: int = 100,
+        hdr_saturation: int = 100,
+        hdr_debanding: bool = True,
         deinterlace: DeinterlaceMode = "off",
+        temporal_denoise: TemporalDenoiseMode = "off",
+        output_ts_offset: float = 0.0,
     ) -> None:
         self.session_id = uuid.uuid4().hex[:12]
         self.stream_url = stream_url
@@ -269,13 +284,19 @@ class TranscodeSession:
 
         self.video_info = video_info
         self.start_sec = max(0.0, start_sec)
+        self.output_ts_offset = max(0.0, output_ts_offset)
         self.multiplier = multiplier
         self.max_height = max_height
         self.bitrate_mbps = bitrate_mbps
         self.scale = 1.0 if multiplier == 1 else scale
         self.enhance = enhance
         self.hdr_requested = hdr
+        self.hdr_luminance = max(400, min(2000, int(hdr_luminance)))
+        self.hdr_contrast = max(0, min(200, int(hdr_contrast)))
+        self.hdr_saturation = max(0, min(200, int(hdr_saturation)))
+        self.hdr_debanding = bool(hdr_debanding)
         self.deinterlace_mode: DeinterlaceMode = deinterlace
+        self.temporal_denoise_mode: TemporalDenoiseMode = temporal_denoise
         self.interp_engine = interp_engine if multiplier > 1 else None
 
         self.cadence = Cadence()
@@ -325,6 +346,12 @@ class TranscodeSession:
             and is_deinterlace_available()
             and supports_deinterlace_size(self.dec_w, self.dec_h)
         )
+        use_temporal_denoise = bool(
+            temporal_denoise in ("light", "strong")
+            and is_temporal_denoise_available()
+            and supports_temporal_denoise_size(self.dec_w, self.dec_h)
+        )
+        needs_rgb_preprocess = use_deinterlace or use_temporal_denoise
         if use_nvfg and not is_framegen_available():
             raise RuntimeError("NVIDIA VideoFrameGeneration is not available")
         if use_lite and model.engine is None:
@@ -343,11 +370,13 @@ class TranscodeSession:
         )
         stream = (
             torch.cuda.Stream(device=model.device)
-            if model.device.type == "cuda" and (use_lite or use_nvfg or capture_rtx or direct_pack or use_hdr or use_deinterlace)
+            if model.device.type == "cuda" and (
+                use_lite or use_nvfg or capture_rtx or direct_pack or use_hdr or needs_rgb_preprocess
+            )
             else None
         )
         self.rtx_graph = False
-        enhancer = encoder = lite = nvfg = nv12_input = truehdr = deinterlacer = None
+        enhancer = encoder = lite = nvfg = nv12_input = truehdr = deinterlacer = temporal_denoiser = None
         self.stop_event = threading.Event()
         self.status = "starting"
         self.error: str | None = None
@@ -355,7 +384,7 @@ class TranscodeSession:
         rtx_nv12_matrix = (
             video_info.nv12_matrix
             if (
-                not use_deinterlace
+                not needs_rgb_preprocess
                 and capture_rtx
                 and effect in ("SuperRes", "VideoSuperRes")
                 and video_info.nv12_matrix
@@ -365,12 +394,18 @@ class TranscodeSession:
             )
             else None
         )
+        hdr_cfg = (
+            (self.hdr_luminance, self.hdr_contrast, self.hdr_saturation, self.hdr_debanding)
+            if use_hdr
+            else None
+        )
         self.warm_key = (
             self.dec_w, self.dec_h, self.out_w, self.out_h,
             effect, self.vfx_plan.effect_mode, rtx_nv12_matrix,
-            video_info.nv12_matrix if (effect is None and not use_deinterlace) else None,
-            self.interp_engine, self.multiplier, direct_pack, use_hdr, use_deinterlace,
+            video_info.nv12_matrix if (effect is None and not needs_rgb_preprocess) else None,
+            self.interp_engine, self.multiplier, direct_pack, hdr_cfg, use_deinterlace,
             video_info.is_bff if use_deinterlace else False,
+            temporal_denoise if use_temporal_denoise else "off",
         )
         reused_warm = warm_bundle is not None and warm_bundle.key == self.warm_key
         if warm_bundle is not None and not reused_warm:
@@ -386,6 +421,7 @@ class TranscodeSession:
                 nv12_input = warm_bundle.nv12_input
                 truehdr = warm_bundle.truehdr
                 deinterlacer = warm_bundle.deinterlacer
+                temporal_denoiser = warm_bundle.temporal_denoiser
                 self.rtx_graph = warm_bundle.rtx_graph
                 if nvfg is not None:
                     nvfg.reset_pair_cache()
@@ -393,6 +429,8 @@ class TranscodeSession:
                     enhancer._slot = 0
                 if deinterlacer is not None:
                     deinterlacer.reset()
+                if temporal_denoiser is not None:
+                    temporal_denoiser.reset()
                 if stream is not None and direct_pack:
                     with torch.cuda.stream(stream):
                         try:
@@ -430,7 +468,7 @@ class TranscodeSession:
                         if enhancer is not None:
                             enhancer.close()
                             enhancer = None
-                        if not use_lite and not use_nvfg and not direct_pack and not use_hdr and not use_deinterlace:
+                        if not use_lite and not use_nvfg and not direct_pack and not use_hdr and not needs_rgb_preprocess:
                             stream = None
                 if effect is not None and enhancer is None:
                     enhancer = NvVfxEnhancer(self.vfx_plan, device=model.device)
@@ -440,6 +478,11 @@ class TranscodeSession:
                             deinterlacer = NvVfxDeinterlacer(
                                 model.device, self.dec_w, self.dec_h, bff=video_info.is_bff
                             )
+                        if use_temporal_denoise:
+                            temporal_denoiser = NvVfxTemporalDenoiser(
+                                model.device, self.dec_w, self.dec_h,
+                                strong=(temporal_denoise == "strong"),
+                            )
                         if use_lite:
                             lite = Lite422(model, self.out_w, self.out_h, self.scale)
                         elif use_nvfg:
@@ -448,7 +491,7 @@ class TranscodeSession:
                                 engine_mode=self.interp_engine, multiplier=multiplier,
                             )
                         if (use_lite or use_nvfg or use_hdr) and (
-                            not use_deinterlace and effect is None and standard and video_info.nv12_matrix
+                            not needs_rgb_preprocess and effect is None and standard and video_info.nv12_matrix
                             and size == (video_info.width, video_info.height)
                         ):
                             try:
@@ -457,7 +500,13 @@ class TranscodeSession:
                             except (OSError, RuntimeError) as exc:
                                 _log.warning("Using FFmpeg RGB conversion: %s", exc)
                         if use_hdr:
-                            truehdr = NvVfxTrueHDR(model.device, self.out_w, self.out_h)
+                            truehdr = NvVfxTrueHDR(
+                                model.device, self.out_w, self.out_h,
+                                luminance=self.hdr_luminance,
+                                contrast=self.hdr_contrast,
+                                saturation=self.hdr_saturation,
+                                debanding=self.hdr_debanding,
+                            )
                         if direct_pack:
                             try:
                                 encoder = DirectEncoder(
@@ -466,10 +515,11 @@ class TranscodeSession:
                                 )
                             except Exception as exc:
                                 _log.warning("Using FFmpeg NVENC with RGB input: %s", exc)
-            self._warm_refs = (stream, enhancer, nvfg, lite, nv12_input, truehdr, deinterlacer)
+            self._warm_refs = (stream, enhancer, nvfg, lite, nv12_input, truehdr, deinterlacer, temporal_denoiser)
             self.direct = encoder is not None
             self.hdr10 = bool(self.direct and encoder.hdr10 and truehdr is not None)
             self.deinterlaced = deinterlacer is not None
+            self.temporal_denoised = temporal_denoiser is not None
             self.nv12_decode = nv12_input is not None or (
                 self.rtx_graph
                 and enhancer is not None
@@ -481,6 +531,8 @@ class TranscodeSession:
             label_parts = []
             if self.deinterlaced:
                 label_parts.append("AI 反交错")
+            if self.temporal_denoised:
+                label_parts.append("时序去噪(强)" if temporal_denoise == "strong" else "时序去噪")
             if self.vfx_plan.label:
                 label_parts.append(self.vfx_plan.label)
             if self.hdr10:
@@ -501,6 +553,7 @@ class TranscodeSession:
                 cadence=self.cadence,
                 truehdr=truehdr,
                 deinterlacer=deinterlacer,
+                temporal_denoiser=temporal_denoiser,
             )
             self.hls_dir.mkdir(parents=True, exist_ok=True)
         except Exception:
@@ -518,6 +571,8 @@ class TranscodeSession:
                 truehdr.close()
             if deinterlacer is not None:
                 deinterlacer.close()
+            if temporal_denoiser is not None:
+                temporal_denoiser.close()
             raise
         self._decoder_proc: subprocess.Popen | None = None
         self._timestamp_proc: subprocess.Popen | None = None
@@ -647,6 +702,10 @@ class TranscodeSession:
             encoder_cmd += ["-af", f"apad=whole_dur={remaining:.6f}" if remaining > 0 else "apad"]
             encoder_cmd += ["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-shortest"]
 
+        output_ts_offset = float(getattr(self, "output_ts_offset", 0.0) or 0.0)
+        if output_ts_offset > 0:
+            encoder_cmd += ["-output_ts_offset", f"{output_ts_offset:.3f}"]
+
         encoder_cmd += [
             "-f",
             "hls",
@@ -767,6 +826,7 @@ class TranscodeSession:
             "enhance_label": self.enhance_label,
             "hdr10": self.hdr10,
             "deinterlaced": self.deinterlaced,
+            "temporal_denoised": self.temporal_denoised,
             "direct_nvenc": self.direct,
             "rtx_cuda_graph": self.rtx_graph,
         }
@@ -777,10 +837,10 @@ class TranscodeSession:
         self.stop(cleanup_dir=cleanup_dir)
         if self._worker_thread is not None and self._worker_thread.is_alive():
             return None
-        stream, enhancer, nvfg, lite, nv12_input, truehdr, deinterlacer = self._warm_refs
-        self._warm_refs = (None, None, None, None, None, None, None)
+        stream, enhancer, nvfg, lite, nv12_input, truehdr, deinterlacer, temporal_denoiser = self._warm_refs
+        self._warm_refs = (None, None, None, None, None, None, None, None)
         if (enhancer is None and nvfg is None and lite is None
-                and nv12_input is None and truehdr is None and deinterlacer is None):
+                and nv12_input is None and truehdr is None and deinterlacer is None and temporal_denoiser is None):
             return None
         return WarmEngineBundle(
             key=self.warm_key,
@@ -792,6 +852,7 @@ class TranscodeSession:
             rtx_graph=self.rtx_graph,
             truehdr=truehdr,
             deinterlacer=deinterlacer,
+            temporal_denoiser=temporal_denoiser,
         )
 
     def stop(self, cleanup_dir: bool = True) -> None:

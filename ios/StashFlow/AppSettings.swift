@@ -50,7 +50,12 @@ final class AppSettings: ObservableObject {
     @AppStorage("rifeEnhanceMode") var rifeEnhanceModeRaw: String = EnhanceMode.off.rawValue
     @AppStorage("rtxVsrQuality") var rtxVsrQuality: Int = 0
     @AppStorage("rtxTrueHDR") var rtxTrueHDR: Bool = false
+    @AppStorage("rtxTrueHDRLuminance") var rtxTrueHDRLuminance: Int = 1000
+    @AppStorage("rtxTrueHDRContrast") var rtxTrueHDRContrast: Int = 100
+    @AppStorage("rtxTrueHDRSaturation") var rtxTrueHDRSaturation: Int = 100
+    @AppStorage("rtxTrueHDRDebanding") var rtxTrueHDRDebanding: Bool = true
     @AppStorage("rtxDeinterlaceMode") var rtxDeinterlaceModeRaw: String = DeinterlaceMode.off.rawValue
+    @AppStorage("rtxTemporalDenoiseMode") var rtxTemporalDenoiseModeRaw: String = TemporalDenoiseMode.off.rawValue
     @AppStorage("defaultPlaybackMode") var defaultPlaybackModeRaw: String = PlaybackMode.original.rawValue
     @AppStorage("tapCardOpensDetail") var tapCardOpensDetail: Bool = true
     @AppStorage("accentPreset") var accentPresetRaw: String = AccentPreset.abyssWhite.rawValue
@@ -166,6 +171,11 @@ final class AppSettings: ObservableObject {
     var rtxDeinterlaceMode: DeinterlaceMode {
         get { DeinterlaceMode(rawValue: rtxDeinterlaceModeRaw) ?? .off }
         set { rtxDeinterlaceModeRaw = newValue.rawValue }
+    }
+
+    var rtxTemporalDenoiseMode: TemporalDenoiseMode {
+        get { TemporalDenoiseMode(rawValue: rtxTemporalDenoiseModeRaw) ?? .off }
+        set { rtxTemporalDenoiseModeRaw = newValue.rawValue }
     }
 
     nonisolated static func normalizeBaseURL(_ raw: String) -> String {

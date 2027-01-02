@@ -13,6 +13,7 @@ import torch.nn.functional as F
 from frame_cadence import Cadence, FrameSelector
 
 from nvvfx_deinterlace import NvVfxDeinterlacer
+from nvvfx_denoise import NvVfxTemporalDenoiser
 from nvvfx_enhancer import NvVfxEnhancer
 from nvvfx_framegen import NvVfxFrameGen
 from nvvfx_hdr import NvVfxTrueHDR
@@ -64,10 +65,17 @@ class RifeInterpolator:
         cadence: Cadence = Cadence(),
         truehdr: NvVfxTrueHDR | None = None,
         deinterlacer: NvVfxDeinterlacer | None = None,
+        temporal_denoiser: NvVfxTemporalDenoiser | None = None,
     ) -> None:
         if multiplier not in (1, 2, 4):
             raise ValueError(f"Unsupported multiplier={multiplier}; expected 1, 2 or 4")
-        if multiplier == 1 and enhancer is None and truehdr is None and deinterlacer is None:
+        if (
+            multiplier == 1
+            and enhancer is None
+            and truehdr is None
+            and deinterlacer is None
+            and temporal_denoiser is None
+        ):
             raise ValueError("RTX-only playback requires a video effect")
 
         self.model = model
@@ -94,6 +102,7 @@ class RifeInterpolator:
         self.enhancer = enhancer
         self.truehdr = truehdr
         self.deinterlacer = deinterlacer
+        self.temporal_denoiser = temporal_denoiser
         self.encoder = encoder
         self.stream = stream
         self.rtx_graph = rtx_graph
@@ -115,6 +124,8 @@ class RifeInterpolator:
     def _bytes_to_gpu(self, raw: bytearray | torch.Tensor) -> tuple[torch.Tensor, OutputFrame, torch.Tensor | None]:
         if self.deinterlacer is not None and isinstance(raw, torch.Tensor):
             raw = self.deinterlacer.process_frame(raw)
+        if self.temporal_denoiser is not None and isinstance(raw, torch.Tensor):
+            raw = self.temporal_denoiser.process_frame(raw)
         if self.stream is not None:
             motion: torch.Tensor | None = None
             fused_nv12: torch.Tensor | None = None
@@ -253,6 +264,9 @@ class RifeInterpolator:
             if self.deinterlacer is not None:
                 self.deinterlacer.close()
                 self.deinterlacer = None
+            if self.temporal_denoiser is not None:
+                self.temporal_denoiser.close()
+                self.temporal_denoiser = None
         else:
             if self.stream is not None:
                 try:

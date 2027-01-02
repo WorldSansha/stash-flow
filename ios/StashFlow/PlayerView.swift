@@ -550,7 +550,8 @@ struct PlayerView: View {
                     interpolation: initialMode ?? settings.defaultPlaybackMode,
                     enhancement: initialMode == .original ? .off : settings.rifeEnhanceMode,
                     hdr: initialMode == .original ? false : settings.rtxTrueHDR,
-                    deinterlace: initialMode == .original ? .off : settings.rtxDeinterlaceMode
+                    deinterlace: initialMode == .original ? .off : settings.rtxDeinterlaceMode,
+                    temporalDenoise: initialMode == .original ? .off : settings.rtxTemporalDenoiseMode
                 )
                 startScene(currentScene, startAt: initialStartTime, effects: effects)
             }
@@ -1606,6 +1607,19 @@ struct PlayerView: View {
             }
 
             Divider()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("时序 AI 去噪").font(.subheadline.weight(.medium))
+                Text("利用帧间状态去除暗光/胶片噪点（≤1080p）").font(.caption2).foregroundColor(.secondary)
+            }
+            Picker("时序 AI 去噪", selection: selection.temporalDenoise) {
+                ForEach(TemporalDenoiseMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("player.rtx.temporalDenoise")
+
+            Divider()
             Toggle(isOn: selection.hdr) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("RTX TrueHDR").font(.subheadline.weight(.medium))
@@ -1615,6 +1629,73 @@ struct PlayerView: View {
             .tint(settings.accentColor)
             .accessibilityIdentifier("player.rtx.hdr")
 
+            if vm.effects.hdr {
+                let lumBinding = Binding<Int>(
+                    get: { settings.rtxTrueHDRLuminance },
+                    set: { next in
+                        guard next != settings.rtxTrueHDRLuminance else { return }
+                        settings.rtxTrueHDRLuminance = next
+                        playbackRate = 1
+                        vm.startPlaybackForSettingsChange(scene: currentScene, settings: settings)
+                    }
+                )
+                let contrastBinding = Binding<Int>(
+                    get: { settings.rtxTrueHDRContrast },
+                    set: { next in
+                        guard next != settings.rtxTrueHDRContrast else { return }
+                        settings.rtxTrueHDRContrast = next
+                        playbackRate = 1
+                        vm.startPlaybackForSettingsChange(scene: currentScene, settings: settings)
+                    }
+                )
+                let satBinding = Binding<Int>(
+                    get: { settings.rtxTrueHDRSaturation },
+                    set: { next in
+                        guard next != settings.rtxTrueHDRSaturation else { return }
+                        settings.rtxTrueHDRSaturation = next
+                        playbackRate = 1
+                        vm.startPlaybackForSettingsChange(scene: currentScene, settings: settings)
+                    }
+                )
+                let debandBinding = Binding<Bool>(
+                    get: { settings.rtxTrueHDRDebanding },
+                    set: { next in
+                        guard next != settings.rtxTrueHDRDebanding else { return }
+                        settings.rtxTrueHDRDebanding = next
+                        playbackRate = 1
+                        vm.startPlaybackForSettingsChange(scene: currentScene, settings: settings)
+                    }
+                )
+                Text("峰值亮度 (nits)").font(.caption.weight(.medium)).foregroundColor(SFTheme.inkSoft)
+                Picker("峰值亮度", selection: lumBinding) {
+                    Text("650").tag(650)
+                    Text("1000").tag(1000)
+                    Text("1600").tag(1600)
+                }
+                .pickerStyle(.segmented)
+
+                Text("对比度 / 饱和度").font(.caption.weight(.medium)).foregroundColor(SFTheme.inkSoft)
+                HStack(spacing: 6) {
+                    Picker("对比度", selection: contrastBinding) {
+                        Text("柔和").tag(85)
+                        Text("标准").tag(100)
+                        Text("增强").tag(120)
+                    }
+                    .pickerStyle(.segmented)
+                    Picker("饱和度", selection: satBinding) {
+                        Text("自然").tag(85)
+                        Text("标准").tag(100)
+                        Text("鲜艳").tag(120)
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Toggle("AI 去色带 (DL-Debander)", isOn: debandBinding)
+                    .font(.caption.weight(.medium))
+                    .tint(settings.accentColor)
+            }
+
+            Divider()
             Text("AI 反交错").font(.subheadline.weight(.medium))
             Picker("AI 反交错", selection: selection.deinterlace) {
                 ForEach(DeinterlaceMode.allCases) { mode in
@@ -2505,6 +2586,7 @@ final class PlayerViewModel: ObservableObject {
         settings.rifeEnhanceMode = next.enhancement
         settings.rtxTrueHDR = next.hdr
         settings.rtxDeinterlaceMode = next.deinterlace
+        settings.rtxTemporalDenoiseMode = next.temporalDenoise
         startPlayback(at: currentTime, scene: scene, settings: settings, keepLastFrame: true, showStartBanner: true)
     }
 
@@ -2643,6 +2725,10 @@ final class PlayerViewModel: ObservableObject {
         let height = settings.rifeMaxHeight
         let bitrate = settings.rifeBitrateMbps
         let vsrQuality = settings.rtxVsrQuality
+        let hdrLuminance = settings.rtxTrueHDRLuminance
+        let hdrContrast = settings.rtxTrueHDRContrast
+        let hdrSaturation = settings.rtxTrueHDRSaturation
+        let hdrDebanding = settings.rtxTrueHDRDebanding
         activeTask = Task { [weak self] in
             await previousStart?.value
             guard !Task.isCancelled, self != nil else { return }
@@ -2655,7 +2741,11 @@ final class PlayerViewModel: ObservableObject {
                         baseURL: gatewayURL, sceneId: scene.id, streamUrl: rawStream,
                         startSec: startSec, effects: selection,
                         maxHeight: height, bitrateMbps: bitrate,
-                        vsrQuality: vsrQuality
+                        vsrQuality: vsrQuality,
+                        hdrLuminance: hdrLuminance,
+                        hdrContrast: hdrContrast,
+                        hdrSaturation: hdrSaturation,
+                        hdrDebanding: hdrDebanding
                     )
                 }
                 let res = try await request.value

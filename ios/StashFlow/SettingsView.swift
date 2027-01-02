@@ -98,7 +98,35 @@ struct SettingsView: View {
                     Text("Q2 流畅 (Medium)").tag(2)
                 }
 
+                Picker("时序 AI 去噪", selection: $settings.rtxTemporalDenoiseModeRaw) {
+                    ForEach(TemporalDenoiseMode.allCases) { mode in
+                        Text(mode.title).tag(mode.rawValue)
+                    }
+                }
+
                 Toggle("RTX TrueHDR (SDR → HDR10)", isOn: $settings.rtxTrueHDR)
+
+                if settings.rtxTrueHDR {
+                    Picker("TrueHDR 峰值亮度", selection: $settings.rtxTrueHDRLuminance) {
+                        Text("650 nits (标准 OLED)").tag(650)
+                        Text("1000 nits (XDR 推荐)").tag(1000)
+                        Text("1600 nits (XDR 峰值)").tag(1600)
+                    }
+
+                    Picker("TrueHDR 对比度", selection: $settings.rtxTrueHDRContrast) {
+                        Text("柔和 (85)").tag(85)
+                        Text("标准 (100)").tag(100)
+                        Text("增强 (120)").tag(120)
+                    }
+
+                    Picker("TrueHDR 饱和度", selection: $settings.rtxTrueHDRSaturation) {
+                        Text("自然 (85)").tag(85)
+                        Text("标准 (100)").tag(100)
+                        Text("鲜艳 (120)").tag(120)
+                    }
+
+                    Toggle("TrueHDR AI 去色带", isOn: $settings.rtxTrueHDRDebanding)
+                }
 
                 Picker("AI 反交错", selection: $settings.rtxDeinterlaceModeRaw) {
                     ForEach(DeinterlaceMode.allCases) { mode in

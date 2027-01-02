@@ -25,7 +25,12 @@ private struct StartSessionPayload: Encodable {
     let interpEngine: String?
     let vsrQuality: Int?
     let hdr: Bool
+    let hdrLuminance: Int
+    let hdrContrast: Int
+    let hdrSaturation: Int
+    let hdrDebanding: Bool
     let deinterlace: String
+    let temporalDenoise: String
 
     enum CodingKeys: String, CodingKey {
         case sceneId = "scene_id"
@@ -38,7 +43,12 @@ private struct StartSessionPayload: Encodable {
         case interpEngine = "interp_engine"
         case vsrQuality = "vsr_quality"
         case hdr
+        case hdrLuminance = "hdr_luminance"
+        case hdrContrast = "hdr_contrast"
+        case hdrSaturation = "hdr_saturation"
+        case hdrDebanding = "hdr_debanding"
         case deinterlace
+        case temporalDenoise = "temporal_denoise"
     }
 }
 
@@ -69,7 +79,11 @@ final class RifeGatewayClient {
         effects: PlaybackEffects,
         maxHeight: Int,
         bitrateMbps: Int,
-        vsrQuality: Int = 0
+        vsrQuality: Int = 0,
+        hdrLuminance: Int = 1000,
+        hdrContrast: Int = 100,
+        hdrSaturation: Int = 100,
+        hdrDebanding: Bool = true
     ) async throws -> GatewaySessionResponse {
         guard let url = StashAPI.endpointURL(baseURL: baseURL, path: "/api/sessions") else {
             throw GatewayError.invalidURL
@@ -90,7 +104,12 @@ final class RifeGatewayClient {
                 interpEngine: effects.interpolation.interpEngine,
                 vsrQuality: vsrQuality > 0 ? vsrQuality : nil,
                 hdr: effects.hdr,
-                deinterlace: effects.deinterlace.rawValue
+                hdrLuminance: hdrLuminance,
+                hdrContrast: hdrContrast,
+                hdrSaturation: hdrSaturation,
+                hdrDebanding: hdrDebanding,
+                deinterlace: effects.deinterlace.rawValue,
+                temporalDenoise: effects.temporalDenoise.rawValue
             )
         )
 
