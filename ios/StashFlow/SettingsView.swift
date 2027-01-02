@@ -135,6 +135,7 @@ struct SettingsView: View {
                 }
 
                 Picker("输出分辨率上限", selection: $settings.rifeMaxHeight) {
+                    Text("屏幕点对点 (\(DisplayNativeMetrics.resolutionLabel))").tag(-1)
                     Text("720p").tag(720)
                     Text("1080p (推荐)").tag(1080)
                     Text("1440p").tag(1440)

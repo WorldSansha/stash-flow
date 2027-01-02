@@ -252,6 +252,18 @@ def rewrite_to_local_stash(stream_url: str, local_stash_base: str) -> str:
     return stream_url
 
 
+def choose_multiplier_for_target_fps(effective_src_fps: float, target_fps: float) -> int:
+    """Pick the largest supported integer multiplier (1..5) that fits the display refresh rate."""
+    if effective_src_fps <= 0.0 or target_fps <= 0.0:
+        return 1
+    limit = target_fps * 1.05
+    best = 1
+    for mult in (2, 3, 4, 5):
+        if effective_src_fps * mult <= limit:
+            best = mult
+    return best
+
+
 class TranscodeSession:
     def __init__(
         self,
@@ -277,6 +289,9 @@ class TranscodeSession:
         deinterlace: DeinterlaceMode = "off",
         temporal_denoise: TemporalDenoiseMode = "off",
         output_ts_offset: float = 0.0,
+        target_fps: float | None = None,
+        target_width: int = 0,
+        target_height: int = 0,
     ) -> None:
         self.session_id = uuid.uuid4().hex[:12]
         self.stream_url = stream_url
@@ -285,10 +300,11 @@ class TranscodeSession:
         self.video_info = video_info
         self.start_sec = max(0.0, start_sec)
         self.output_ts_offset = max(0.0, output_ts_offset)
-        self.multiplier = multiplier
+        self.target_fps_requested = float(target_fps) if (target_fps is not None and target_fps > 0.0) else None
+        self.target_width = max(0, int(target_width))
+        self.target_height = max(0, int(target_height))
         self.max_height = max_height
         self.bitrate_mbps = bitrate_mbps
-        self.scale = 1.0 if multiplier == 1 else scale
         self.enhance = enhance
         self.hdr_requested = hdr
         self.hdr_luminance = max(400, min(2000, int(hdr_luminance)))
@@ -297,10 +313,10 @@ class TranscodeSession:
         self.hdr_debanding = bool(hdr_debanding)
         self.deinterlace_mode: DeinterlaceMode = deinterlace
         self.temporal_denoise_mode: TemporalDenoiseMode = temporal_denoise
-        self.interp_engine = interp_engine if multiplier > 1 else None
 
+        wants_interp = multiplier > 1 or self.target_fps_requested is not None
         self.cadence = Cadence()
-        if multiplier > 1 and auto_dedup and video_info.constant_rate:
+        if wants_interp and auto_dedup and video_info.constant_rate:
             cache_key = (stream_url, video_info.fps)
             use_cadence_cache = stream_url.startswith(("http://", "https://"))
             cached_cadence = None
@@ -320,6 +336,11 @@ class TranscodeSession:
                         while len(_CADENCE_CACHE) > _CACHE_MAX:
                             _CADENCE_CACHE.popitem(last=False)
         self.effective_src_fps = video_info.fps * self.cadence.ratio
+        if self.target_fps_requested is not None:
+            multiplier = choose_multiplier_for_target_fps(self.effective_src_fps, self.target_fps_requested)
+        self.multiplier = multiplier
+        self.scale = 1.0 if multiplier == 1 else scale
+        self.interp_engine = interp_engine if multiplier > 1 else None
         self.out_fps = round(self.effective_src_fps * multiplier, 3)
         self.gop = max(12, int(round(self.out_fps * 1.5)))
         # Scale encoder bitrate proportionally above 60 fps (e.g. 4x -> 120 fps)
@@ -330,6 +351,7 @@ class TranscodeSession:
         self.vfx_plan = plan_vfx_geometry(
             video_info.width, video_info.height, max_height, enhance,
             target_fps=self.out_fps, vsr_quality=vsr_quality,
+            target_width=self.target_width, target_height=self.target_height,
         )
         self.dec_w, self.dec_h = self.vfx_plan.dec_w, self.vfx_plan.dec_h
         self.out_w, self.out_h = self.vfx_plan.out_w, self.vfx_plan.out_h
@@ -701,10 +723,6 @@ class TranscodeSession:
             remaining = self.video_info.duration - self.start_sec
             encoder_cmd += ["-af", f"apad=whole_dur={remaining:.6f}" if remaining > 0 else "apad"]
             encoder_cmd += ["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-shortest"]
-
-        output_ts_offset = float(getattr(self, "output_ts_offset", 0.0) or 0.0)
-        if output_ts_offset > 0:
-            encoder_cmd += ["-output_ts_offset", f"{output_ts_offset:.3f}"]
 
         encoder_cmd += [
             "-f",

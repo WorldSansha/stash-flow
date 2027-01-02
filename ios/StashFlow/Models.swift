@@ -1,7 +1,43 @@
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
+
+enum DisplayNativeMetrics {
+    static var longEdge: Int {
+        #if canImport(UIKit)
+        let bounds = UIScreen.main.nativeBounds
+        return max(Int(bounds.width.rounded()), Int(bounds.height.rounded()))
+        #else
+        return 2560
+        #endif
+    }
+
+    static var shortEdge: Int {
+        #if canImport(UIKit)
+        let bounds = UIScreen.main.nativeBounds
+        return min(Int(bounds.width.rounded()), Int(bounds.height.rounded()))
+        #else
+        return 1440
+        #endif
+    }
+
+    static var maxRefreshHz: Int {
+        #if canImport(UIKit)
+        return max(30, UIScreen.main.maximumFramesPerSecond)
+        #else
+        return 120
+        #endif
+    }
+
+    static var resolutionLabel: String {
+        "\(longEdge)×\(shortEdge)"
+    }
+}
 
 enum PlaybackMode: String, CaseIterable, Identifiable {
     case original = "original"
+    case matchScreen = "screen"
     // Keep the stored multiplier when upgrading from the RIFE selector.
     case x2 = "rife2x"
     case x4 = "rife4x"
@@ -12,6 +48,7 @@ enum PlaybackMode: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .original: return "关闭"
+        case .matchScreen: return "\(DisplayNativeMetrics.maxRefreshHz)Hz"
         case .x2: return "2×"
         case .x4: return "4×"
         }
@@ -20,9 +57,14 @@ enum PlaybackMode: String, CaseIterable, Identifiable {
     var multiplier: Int {
         switch self {
         case .original: return 1
+        case .matchScreen: return 1
         case .x2: return 2
         case .x4: return 4
         }
+    }
+
+    var targetFps: Double? {
+        self == .matchScreen ? Double(DisplayNativeMetrics.maxRefreshHz) : nil
     }
 }
 

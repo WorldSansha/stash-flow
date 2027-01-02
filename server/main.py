@@ -23,7 +23,6 @@ from nvvfx_framegen import NV_BALANCED, InterpEngineMode, is_framegen_available
 from nvvfx_hdr import is_truehdr_available
 from pipeline import ProbeError, TranscodeSession, WarmEngineBundle, probe_video, rewrite_to_local_stash
 from rife.lite422 import MotionEngine
-from stash_proxy import StashProxyRuntime
 from wireless_debug import router as debug_router
 
 SERVER_DIR = Path(__file__).resolve().parent
@@ -60,10 +59,8 @@ async def lifespan(_app: FastAPI):
     for child in HLS_ROOT.iterdir():
         if child.is_dir():
             shutil.rmtree(child, ignore_errors=True)
-    stash_proxy.start_reaper()
 
     yield
-    stash_proxy.stop_reaper()
     with session_lock:
         _stop_active_session_locked()
 
@@ -82,8 +79,11 @@ class StartSessionRequest(BaseModel):
     scene_id: str
     stream_url: str | None = None
     start_sec: float = Field(default=0.0, ge=0.0)
-    multiplier: Literal[1, 2, 4] = 2
+    multiplier: Literal[1, 2, 3, 4, 5] = 2
+    target_fps: float | None = Field(default=None, ge=0.0, le=240.0)
     max_height: int = Field(default=1080, ge=0)
+    target_width: int = Field(default=0, ge=0, le=7680)
+    target_height: int = Field(default=0, ge=0, le=7680)
     bitrate_mbps: int = Field(default=16, ge=2, le=80)
     scale: float | None = Field(default=None)
     enhance: EnhanceMode = "off"
@@ -131,8 +131,10 @@ def start_session(req: StartSessionRequest, request: Request):
     global active_session, last_probe_error
     # The iOS start request times out after 30s, including probe and setup.
     deadline = time.perf_counter() + 25.0
+    wants_target_fps = req.target_fps is not None and req.target_fps > 0.0
     if (
         req.multiplier == 1
+        and not wants_target_fps
         and req.enhance == "off"
         and not req.hdr
         and req.deinterlace == "off"
@@ -147,7 +149,7 @@ def start_session(req: StartSessionRequest, request: Request):
         raise HTTPException(status_code=503, detail="AI 反交错不可用，请检查网关的 VFX SDK 1.3+")
     if req.temporal_denoise != "off" and not is_temporal_denoise_available():
         raise HTTPException(status_code=503, detail="时序 AI 去噪不可用，请检查网关的 VFX SDK 1.3+")
-    if req.multiplier > 1 and not is_framegen_available():
+    if (req.multiplier > 1 or wants_target_fps) and not is_framegen_available():
         raise HTTPException(status_code=503, detail="NV 均衡补帧不可用，请检查网关的 CUDA 和 VFX SDK 1.3+")
 
     raw_url = req.stream_url or f"{STASH_LOCAL_URL}/scene/{req.scene_id}/stream"
@@ -189,6 +191,9 @@ def start_session(req: StartSessionRequest, request: Request):
                 hdr_debanding=req.hdr_debanding,
                 deinterlace=req.deinterlace,
                 temporal_denoise=req.temporal_denoise,
+                target_fps=req.target_fps,
+                target_width=req.target_width,
+                target_height=req.target_height,
             )
             session.start()
         except (RuntimeError, ValueError, OSError) as exc:
@@ -230,7 +235,7 @@ def start_session(req: StartSessionRequest, request: Request):
         "rife_version": session.rife_version,
         "interp_engine": session.interp_engine,
         "start_sec": clamped_start,
-        "multiplier": req.multiplier,
+        "multiplier": session.multiplier,
         "enhance": session.enhance,
         "enhance_label": session.enhance_label,
         "hdr10": session.hdr10,
@@ -413,24 +418,3 @@ async function stopStream() {
 </script>
 </body>
 </html>"""
-
-
-def _get_active_session() -> TranscodeSession | None:
-    return active_session
-
-
-def _set_active_session(session: TranscodeSession | None) -> None:
-    global active_session
-    active_session = session
-
-
-stash_proxy = StashProxyRuntime(
-    stash_local_url=STASH_LOCAL_URL,
-    hls_root=HLS_ROOT,
-    session_lock=session_lock,
-    get_active_session=_get_active_session,
-    set_active_session=_set_active_session,
-    stop_active_session_locked=_stop_active_session_locked,
-)
-# Mount after all gateway endpoints so /health, /api/*, /hls/*, and /test take precedence.
-app.include_router(stash_proxy.build_router())

@@ -67,8 +67,8 @@ class RifeInterpolator:
         deinterlacer: NvVfxDeinterlacer | None = None,
         temporal_denoiser: NvVfxTemporalDenoiser | None = None,
     ) -> None:
-        if multiplier not in (1, 2, 4):
-            raise ValueError(f"Unsupported multiplier={multiplier}; expected 1, 2 or 4")
+        if multiplier not in (1, 2, 3, 4, 5):
+            raise ValueError(f"Unsupported multiplier={multiplier}; expected 1..5")
         if (
             multiplier == 1
             and enhancer is None

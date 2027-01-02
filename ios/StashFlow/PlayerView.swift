@@ -2729,6 +2729,8 @@ final class PlayerViewModel: ObservableObject {
         let hdrContrast = settings.rtxTrueHDRContrast
         let hdrSaturation = settings.rtxTrueHDRSaturation
         let hdrDebanding = settings.rtxTrueHDRDebanding
+        let targetWidth = height < 0 ? DisplayNativeMetrics.longEdge : 0
+        let targetHeight = height < 0 ? DisplayNativeMetrics.shortEdge : 0
         activeTask = Task { [weak self] in
             await previousStart?.value
             guard !Task.isCancelled, self != nil else { return }
@@ -2745,7 +2747,9 @@ final class PlayerViewModel: ObservableObject {
                         hdrLuminance: hdrLuminance,
                         hdrContrast: hdrContrast,
                         hdrSaturation: hdrSaturation,
-                        hdrDebanding: hdrDebanding
+                        hdrDebanding: hdrDebanding,
+                        targetWidth: targetWidth,
+                        targetHeight: targetHeight
                     )
                 }
                 let res = try await request.value

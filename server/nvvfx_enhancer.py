@@ -125,6 +125,20 @@ def _align(n: int, step: int) -> int:
     return max(step, (n // step) * step)
 
 
+def _fit_screen_bounds(src_w: int, src_h: int, target_w: int, target_h: int) -> tuple[int, int]:
+    """Fit source aspect ratio pixel-for-pixel inside the device screen (matching orientation)."""
+    scr_long = max(target_w, target_h)
+    scr_short = min(target_w, target_h)
+    if src_w >= src_h:
+        box_w, box_h = min(scr_long, 3840), min(scr_short, 2160)
+    else:
+        box_w, box_h = min(scr_short, 3840), min(scr_long, 2160)
+    scale = min(box_w / max(1, src_w), box_h / max(1, src_h))
+    out_w = _even(min(3840, int(round(src_w * scale))))
+    out_h = _even(min(2160, int(round(src_h * scale))))
+    return out_w, out_h
+
+
 def plan_vfx_geometry(
     src_w: int,
     src_h: int,
@@ -132,10 +146,18 @@ def plan_vfx_geometry(
     enhance: EnhanceMode,
     target_fps: float = 0.0,
     vsr_quality: int | None = None,
+    target_width: int = 0,
+    target_height: int = 0,
 ) -> VfxGeometryPlan:
     """Decide decoder resolution, VFX effect, and final output resolution."""
-    # Baseline output dimensions (downscale-only cap by max_height)
-    if max_height > 0 and src_h > max_height:
+    has_screen_target = target_width > 0 and target_height > 0
+    if has_screen_target:
+        fit_w, fit_h = _fit_screen_bounds(src_w, src_h, target_width, target_height)
+        if src_w > fit_w or src_h > fit_h:
+            base_w, base_h = fit_w, fit_h
+        else:
+            base_w, base_h = _even(src_w), _even(src_h)
+    elif max_height > 0 and src_h > max_height:
         base_h = _even(max_height)
         base_w = _even(int(round(src_w * (base_h / src_h))))
     else:
@@ -179,18 +201,23 @@ def plan_vfx_geometry(
         )
 
     # enhance == "superres"
-    # Cap upscaled height at max_height (or 2160p when max_height == 0).
-    cap_h = max_height if max_height > 0 else min(2160, src_h * 2)
+    # Cap upscaled height at screen fit (when point-to-point target is given) or max_height.
+    if has_screen_target:
+        cap_w, cap_h = _fit_screen_bounds(src_w, src_h, target_width, target_height)
+    else:
+        cap_h = max_height if max_height > 0 else min(2160, src_h * 2)
+        cap_w = _even(min(3840, int(round(src_w * (cap_h / max(1, src_h))))))
     sr_effect = "VideoSuperRes" if use_vsr else "SuperRes"
 
     # Modular VideoSuperRes (VFX 1.3+) supports arbitrary scale factors up to 4K,
     # removing the legacy 2x / 1.5x / 1.33x fixed-ratio restriction.
     if use_vsr:
         target_h = _even(min(cap_h, 2160))
-        if target_h > src_h:
+        target_w = _even(min(cap_w, 3840))
+        if target_h > src_h or target_w > src_w:
             dec_w, dec_h = _even(src_w), _even(src_h)
             out_h = target_h
-            out_w = _even(int(round(dec_w * (out_h / dec_h))))
+            out_w = target_w if has_screen_target else _even(int(round(dec_w * (out_h / dec_h))))
             sr_mode = _vsr_quality_level(out_h, target_fps, vsr_quality)
             factor = out_h / dec_h
             ratio_str = f"{factor:.0f}x" if abs(factor - round(factor)) < 0.05 else f"{factor:.2g}x"

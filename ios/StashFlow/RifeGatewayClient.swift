@@ -19,7 +19,10 @@ private struct StartSessionPayload: Encodable {
     let streamUrl: String?
     let startSec: Double
     let multiplier: Int
+    let targetFps: Double?
     let maxHeight: Int
+    let targetWidth: Int
+    let targetHeight: Int
     let bitrateMbps: Int
     let enhance: String
     let interpEngine: String?
@@ -37,7 +40,10 @@ private struct StartSessionPayload: Encodable {
         case streamUrl = "stream_url"
         case startSec = "start_sec"
         case multiplier
+        case targetFps = "target_fps"
         case maxHeight = "max_height"
+        case targetWidth = "target_width"
+        case targetHeight = "target_height"
         case bitrateMbps = "bitrate_mbps"
         case enhance
         case interpEngine = "interp_engine"
@@ -83,7 +89,9 @@ final class RifeGatewayClient {
         hdrLuminance: Int = 1000,
         hdrContrast: Int = 100,
         hdrSaturation: Int = 100,
-        hdrDebanding: Bool = true
+        hdrDebanding: Bool = true,
+        targetWidth: Int = 0,
+        targetHeight: Int = 0
     ) async throws -> GatewaySessionResponse {
         guard let url = StashAPI.endpointURL(baseURL: baseURL, path: "/api/sessions") else {
             throw GatewayError.invalidURL
@@ -92,13 +100,17 @@ final class RifeGatewayClient {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let screenNative = maxHeight < 0 && targetWidth > 0 && targetHeight > 0
         req.httpBody = try JSONEncoder().encode(
             StartSessionPayload(
                 sceneId: sceneId,
                 streamUrl: streamUrl,
                 startSec: max(0, startSec),
                 multiplier: effects.interpolation.multiplier,
-                maxHeight: maxHeight,
+                targetFps: effects.interpolation.targetFps,
+                maxHeight: screenNative ? 0 : max(0, maxHeight),
+                targetWidth: screenNative ? targetWidth : 0,
+                targetHeight: screenNative ? targetHeight : 0,
                 bitrateMbps: bitrateMbps,
                 enhance: effects.enhancement.rawValue,
                 interpEngine: effects.interpolation.interpEngine,
