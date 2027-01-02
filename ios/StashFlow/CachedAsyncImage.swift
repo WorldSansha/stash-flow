@@ -181,7 +181,7 @@ final class ImageCacheManager {
         var cost = recent.values.reduce(0) { $0 + $1.data.count }
         while recent.count > 64 || cost > recentLimit {
             guard let oldest = recent.min(by: { $0.value.time < $1.value.time }) else { break }
-            cost -= oldest.value.count
+            cost -= oldest.value.data.count
             recent.removeValue(forKey: oldest.key)
         }
     }
