@@ -16,8 +16,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
+from nvvfx_deinterlace import DeinterlaceMode, is_deinterlace_available
 from nvvfx_enhancer import EnhanceMode, is_nvvfx_available
 from nvvfx_framegen import NV_BALANCED, InterpEngineMode, is_framegen_available
+from nvvfx_hdr import is_truehdr_available
 from pipeline import ProbeError, TranscodeSession, WarmEngineBundle, probe_video, rewrite_to_local_stash
 from rife.lite422 import MotionEngine
 from wireless_debug import router as debug_router
@@ -82,6 +84,8 @@ class StartSessionRequest(BaseModel):
     scale: float | None = Field(default=None)
     enhance: EnhanceMode = "off"
     vsr_quality: int | None = Field(default=None)
+    hdr: bool = False
+    deinterlace: DeinterlaceMode = "off"
     # Old clients send a saved engine on every start and seek. Playback has a
     # single engine, so accept those values without forwarding the preference.
     interp_engine: InterpEngineMode = Field(
@@ -105,6 +109,8 @@ def health():
         "interp_engine": NV_BALANCED,
         "nvvfx_available": is_nvvfx_available(),
         "nvfg_available": is_framegen_available(),
+        "truehdr_available": is_truehdr_available(),
+        "deinterlace_available": is_deinterlace_available(),
         "last_probe_error": last_probe_error,
         "active_session": session.telemetry() if session else None,
     }
@@ -115,10 +121,14 @@ def start_session(req: StartSessionRequest, request: Request):
     global active_session, last_probe_error
     # The iOS start request times out after 30s, including probe and setup.
     deadline = time.perf_counter() + 25.0
-    if req.multiplier == 1 and req.enhance == "off":
-        raise HTTPException(status_code=422, detail="关闭补帧时请选择 RTX 画质增强，或直接播放原片")
+    if req.multiplier == 1 and req.enhance == "off" and not req.hdr and req.deinterlace == "off":
+        raise HTTPException(status_code=422, detail="关闭补帧时请选择 RTX 画质增强、TrueHDR 或反交错，或直接播放原片")
     if req.enhance != "off" and not is_nvvfx_available():
         raise HTTPException(status_code=503, detail="RTX 画质增强不可用，请检查网关的 NVIDIA Video Effects SDK")
+    if req.hdr and not is_truehdr_available():
+        raise HTTPException(status_code=503, detail="RTX TrueHDR 不可用，请检查网关的 VFX SDK 1.3+")
+    if req.deinterlace == "on" and not is_deinterlace_available():
+        raise HTTPException(status_code=503, detail="AI 反交错不可用，请检查网关的 VFX SDK 1.3+")
     if req.multiplier > 1 and not is_framegen_available():
         raise HTTPException(status_code=503, detail="NV 均衡补帧不可用，请检查网关的 CUDA 和 VFX SDK 1.3+")
 
@@ -154,6 +164,8 @@ def start_session(req: StartSessionRequest, request: Request):
                 auto_dedup=req.auto_dedup,
                 warm_bundle=warm_bundle,
                 vsr_quality=req.vsr_quality if req.vsr_quality in (1, 2, 3, 4, 21, 23) else None,
+                hdr=req.hdr,
+                deinterlace=req.deinterlace,
             )
             session.start()
         except (RuntimeError, ValueError, OSError) as exc:
@@ -197,7 +209,9 @@ def start_session(req: StartSessionRequest, request: Request):
         "start_sec": clamped_start,
         "multiplier": req.multiplier,
         "enhance": session.enhance,
-        "enhance_label": session.vfx_plan.label,
+        "enhance_label": session.enhance_label,
+        "hdr10": session.hdr10,
+        "deinterlaced": session.deinterlaced,
     }
 
 
@@ -244,6 +258,8 @@ def serve_hls(session_id: str, filename: str):
         raise HTTPException(status_code=404, detail="Segment not found")
     if filename.endswith(".ts"):
         return FileResponse(target, media_type="video/MP2T")
+    if filename.endswith((".m4s", ".mp4")):
+        return FileResponse(target, media_type="video/mp4")
     return FileResponse(target)
 
 

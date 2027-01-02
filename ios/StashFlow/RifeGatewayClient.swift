@@ -24,6 +24,8 @@ private struct StartSessionPayload: Encodable {
     let enhance: String
     let interpEngine: String?
     let vsrQuality: Int?
+    let hdr: Bool
+    let deinterlace: String
 
     enum CodingKeys: String, CodingKey {
         case sceneId = "scene_id"
@@ -35,6 +37,8 @@ private struct StartSessionPayload: Encodable {
         case enhance
         case interpEngine = "interp_engine"
         case vsrQuality = "vsr_quality"
+        case hdr
+        case deinterlace
     }
 }
 
@@ -84,7 +88,9 @@ final class RifeGatewayClient {
                 bitrateMbps: bitrateMbps,
                 enhance: effects.enhancement.rawValue,
                 interpEngine: effects.interpolation.interpEngine,
-                vsrQuality: vsrQuality > 0 ? vsrQuality : nil
+                vsrQuality: vsrQuality > 0 ? vsrQuality : nil,
+                hdr: effects.hdr,
+                deinterlace: effects.deinterlace.rawValue
             )
         )
 

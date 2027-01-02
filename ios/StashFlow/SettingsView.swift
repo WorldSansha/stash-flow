@@ -98,6 +98,14 @@ struct SettingsView: View {
                     Text("Q2 流畅 (Medium)").tag(2)
                 }
 
+                Toggle("RTX TrueHDR (SDR → HDR10)", isOn: $settings.rtxTrueHDR)
+
+                Picker("AI 反交错", selection: $settings.rtxDeinterlaceModeRaw) {
+                    ForEach(DeinterlaceMode.allCases) { mode in
+                        Text(mode.title).tag(mode.rawValue)
+                    }
+                }
+
                 Picker("输出分辨率上限", selection: $settings.rifeMaxHeight) {
                     Text("720p").tag(720)
                     Text("1080p (推荐)").tag(1080)

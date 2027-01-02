@@ -548,7 +548,9 @@ struct PlayerView: View {
             } else {
                 let effects = PlaybackEffects(
                     interpolation: initialMode ?? settings.defaultPlaybackMode,
-                    enhancement: initialMode == .original ? .off : settings.rifeEnhanceMode
+                    enhancement: initialMode == .original ? .off : settings.rifeEnhanceMode,
+                    hdr: initialMode == .original ? false : settings.rtxTrueHDR,
+                    deinterlace: initialMode == .original ? .off : settings.rtxDeinterlaceMode
                 )
                 startScene(currentScene, startAt: initialStartTime, effects: effects)
             }
@@ -1602,6 +1604,25 @@ struct PlayerView: View {
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
+
+            Divider()
+            Toggle(isOn: selection.hdr) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("RTX TrueHDR").font(.subheadline.weight(.medium))
+                    Text("SDR 实时转 10-bit PQ HDR10 (HEVC)").font(.caption2).foregroundColor(.secondary)
+                }
+            }
+            .tint(settings.accentColor)
+            .accessibilityIdentifier("player.rtx.hdr")
+
+            Text("AI 反交错").font(.subheadline.weight(.medium))
+            Picker("AI 反交错", selection: selection.deinterlace) {
+                ForEach(DeinterlaceMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("player.rtx.deinterlace")
         }
     }
 
@@ -2482,6 +2503,8 @@ final class PlayerViewModel: ObservableObject {
         effects = next
         settings.defaultPlaybackMode = next.interpolation
         settings.rifeEnhanceMode = next.enhancement
+        settings.rtxTrueHDR = next.hdr
+        settings.rtxDeinterlaceMode = next.deinterlace
         startPlayback(at: currentTime, scene: scene, settings: settings, keepLastFrame: true, showStartBanner: true)
     }
 

@@ -16,29 +16,45 @@ else:
 
 
 class _Plane:
-    def __init__(self, address: int, shape: tuple[int, int, int]) -> None:
+    def __init__(
+        self,
+        address: int,
+        shape: tuple[int, int, int],
+        *,
+        typestr: str = "|u1",
+        strides: tuple[int, int, int] | None = None,
+    ) -> None:
         self.__cuda_array_interface__ = {
             "shape": shape,
-            "strides": (shape[1] * shape[2], shape[2], 1),
-            "typestr": "|u1",
+            "strides": strides if strides is not None else (shape[1] * shape[2], shape[2], 1),
+            "typestr": typestr,
             "data": (address, False),
             "version": 3,
         }
 
 
 class PackedFrame:
-    """Own both the NV12 storage and its producer event across the writer queue."""
+    """Own both the NV12/P010 storage and its producer event across the writer queue."""
 
-    def __init__(self, surface: torch.Tensor, ready: torch.cuda.Event) -> None:
+    def __init__(self, surface: torch.Tensor, ready: torch.cuda.Event, *, p010: bool = False) -> None:
         self.surface = surface
         self.ready = ready
         address = surface.data_ptr()
         rows, width = surface.shape
         height = rows * 2 // 3
-        self._planes = [
-            _Plane(address, (height, width, 1)),
-            _Plane(address + height * width, (height // 2, width // 2, 2)),
-        ]
+        if p010:
+            # PyNvVideoCodec's P010 CUDA-array validator expects typestr="|u2"
+            # and strides=(width*2, 2, 1) on both Y and interleaved UV planes.
+            p010_strides = (width * 2, 2, 1)
+            self._planes = [
+                _Plane(address, (height, width, 1), typestr="|u2", strides=p010_strides),
+                _Plane(address + height * width * 2, (height // 2, width // 2, 2), typestr="|u2", strides=p010_strides),
+            ]
+        else:
+            self._planes = [
+                _Plane(address, (height, width, 1)),
+                _Plane(address + height * width, (height // 2, width // 2, 2)),
+            ]
 
     def cuda(self) -> list[_Plane]:
         return self._planes
@@ -48,11 +64,12 @@ class DirectEncoder:
     """Pack on the inference thread, write and drain on one writer, then close."""
 
     def __init__(self, device: torch.device, fps: float, bitrate_mbps: int, gop: int,
-                 *, width: int = 3840, height: int = 2160) -> None:
+                 *, width: int = 3840, height: int = 2160, hdr10: bool = False) -> None:
         import PyNvVideoCodec as nvc
 
         if device.type != "cuda":
             raise ValueError("Direct encoding requires CUDA")
+        self.hdr10 = hdr10
         self._driver = ct.WinDLL("nvcuda.dll")
         self._context = ct.c_void_p()
         self._pending: deque[PackedFrame] = deque()
@@ -67,7 +84,7 @@ class DirectEncoder:
             check(self._driver.cuCtxGetCurrent(ct.byref(self._context)), "cuCtxGetCurrent")
             if not self._context.value:
                 raise RuntimeError("Missing PyTorch CUDA context")
-            self._packer = Pack420(self._driver, self._device, width=width, height=height)
+            self._packer = None if hdr10 else Pack420(self._driver, self._device, width=width, height=height)
             try:
                 # Supplying CQ can silently clear both bitrate fields in the binding.
                 average = bitrate_mbps * 1_000_000
@@ -76,9 +93,11 @@ class DirectEncoder:
                 preset = "P2" if ((width >= 3840 or height >= 2160) and fps > 80.0) else "P3"
                 with torch.cuda.stream(self._stream):
                     self._encoder = nvc.CreateEncoder(
-                        width, height, "NV12", False, gpu_id=self._device.index,
+                        width, height, "P010" if hdr10 else "NV12", False, gpu_id=self._device.index,
                         cudacontext=self._context.value, cudastream=self._stream.cuda_stream,
-                        codec="h264", profile="high", preset=preset, tuning_info="low_latency",
+                        codec="hevc" if hdr10 else "h264",
+                        profile="main10" if hdr10 else "high",
+                        preset=preset, tuning_info="low_latency",
                         # Integer nominal rate for NVENC. FFmpeg assigns exact timestamps.
                         fps=round(fps), gop=gop, bf=0, rc="vbr", bitrate=average,
                         maxbitrate=peak, vbvbufsize=2 * average,
@@ -116,6 +135,14 @@ class DirectEncoder:
             surface.record_stream(stream)
             return PackedFrame(surface, stream.record_event())
 
+    def wrap_p010(self, surface: torch.Tensor) -> PackedFrame:
+        if self._finished:
+            raise RuntimeError("Encoder has been drained")
+        with self._bound():
+            stream = torch.cuda.current_stream(self._device)
+            surface.record_stream(stream)
+            return PackedFrame(surface, stream.record_event(), p010=True)
+
     def _emit(self, packets, raw_stdin: BinaryIO) -> None:
         for packet in packets:
             # No B frames. Each completed access unit releases one input in FIFO order.
@@ -142,12 +169,13 @@ class DirectEncoder:
 
     def close(self) -> None:
         """Release native resources after the producer and writer have exited."""
-        if self._packer is None:
+        if self._encoder is None and self._packer is None:
             return
         self._finished = True
         with self._bound():
             self._encoder = None
             self._pending.clear()
-            self._packer.close()
-            self._packer = None
+            if self._packer is not None:
+                self._packer.close()
+                self._packer = None
             self._stream = None

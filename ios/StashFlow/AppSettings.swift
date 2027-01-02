@@ -49,6 +49,8 @@ final class AppSettings: ObservableObject {
     @AppStorage("rifeBitrateMbps") var rifeBitrateMbps: Int = 16
     @AppStorage("rifeEnhanceMode") var rifeEnhanceModeRaw: String = EnhanceMode.off.rawValue
     @AppStorage("rtxVsrQuality") var rtxVsrQuality: Int = 0
+    @AppStorage("rtxTrueHDR") var rtxTrueHDR: Bool = false
+    @AppStorage("rtxDeinterlaceMode") var rtxDeinterlaceModeRaw: String = DeinterlaceMode.off.rawValue
     @AppStorage("defaultPlaybackMode") var defaultPlaybackModeRaw: String = PlaybackMode.original.rawValue
     @AppStorage("tapCardOpensDetail") var tapCardOpensDetail: Bool = true
     @AppStorage("accentPreset") var accentPresetRaw: String = AccentPreset.abyssWhite.rawValue
@@ -159,6 +161,11 @@ final class AppSettings: ObservableObject {
     var rifeEnhanceMode: EnhanceMode {
         get { EnhanceMode(rawValue: rifeEnhanceModeRaw) ?? .off }
         set { rifeEnhanceModeRaw = newValue.rawValue }
+    }
+
+    var rtxDeinterlaceMode: DeinterlaceMode {
+        get { DeinterlaceMode(rawValue: rtxDeinterlaceModeRaw) ?? .off }
+        set { rtxDeinterlaceModeRaw = newValue.rawValue }
     }
 
     nonisolated static func normalizeBaseURL(_ raw: String) -> String {

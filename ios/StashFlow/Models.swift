@@ -44,18 +44,48 @@ enum EnhanceMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum DeinterlaceMode: String, CaseIterable, Identifiable {
+    case off = "off"
+    case auto = "auto"
+    case on = "on"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: return "关闭"
+        case .auto: return "自动"
+        case .on: return "强制"
+        }
+    }
+}
+
 struct PlaybackEffects: Equatable {
     var interpolation: PlaybackMode
     var enhancement: EnhanceMode
+    var hdr: Bool = false
+    var deinterlace: DeinterlaceMode = .off
 
     static let direct = PlaybackEffects(interpolation: .original, enhancement: .off)
-    var usesGateway: Bool { interpolation != .original || enhancement != .off }
+    var usesGateway: Bool {
+        interpolation != .original || enhancement != .off || hdr || deinterlace != .off
+    }
 
     var title: String {
-        if interpolation == .original {
-            return enhancement == .off ? "原画直连" : "RTX \(enhancement.title)"
+        var parts: [String] = []
+        if interpolation != .original {
+            parts.append("NV 均衡 \(interpolation.title)")
         }
-        return "NV 均衡 \(interpolation.title)" + (enhancement == .off ? "" : " · RTX")
+        if enhancement != .off {
+            parts.append(interpolation == .original ? "RTX \(enhancement.title)" : "RTX")
+        }
+        if hdr {
+            parts.append("TrueHDR")
+        }
+        if deinterlace != .off {
+            parts.append("反交错")
+        }
+        return parts.isEmpty ? "原画直连" : parts.joined(separator: " · ")
     }
 }
 
