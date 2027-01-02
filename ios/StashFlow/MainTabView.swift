@@ -76,6 +76,7 @@ struct MainTabView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var columns: NavigationSplitViewVisibility = .detailOnly
     @State private var selection: SidebarDestination = .home
+    @State private var detailNavigationID = UUID()
     @State private var compactTab: Int = 0
     @State private var libraryPath: [SidebarDestination] = []
 
@@ -138,6 +139,11 @@ struct MainTabView: View {
             .labelStyle(.titleAndIcon)
         }
         .accessibilityIdentifier("sidebar.\(destination.id)")
+        .simultaneousGesture(TapGesture().onEnded {
+            guard selected else { return }
+            navigate(to: destination)
+            withAnimation { columns = .detailOnly }
+        })
     }
 
     private func toggleSidebar() {
@@ -185,9 +191,9 @@ struct MainTabView: View {
         } detail: {
             NavigationStack {
                 detailContent(for: selection)
-                    .id(selection)
                     .nativePageBars(isHome: selection == .home)
             }
+            .id(detailNavigationID)
             .environment(\.stashToggleSidebar, toggleSidebar)
             .background(SFTheme.canvas.ignoresSafeArea())
         }
@@ -199,6 +205,7 @@ struct MainTabView: View {
     private func navigate(to dest: SidebarDestination) {
         if sizeClass == .regular {
             selection = dest
+            detailNavigationID = UUID()
         } else {
             switch dest {
             case .home: compactTab = 0

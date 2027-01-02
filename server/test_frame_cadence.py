@@ -110,3 +110,28 @@ class CadenceTests(unittest.TestCase):
         self.assertEqual(self.interpolate([0, 0, 20, 20, 20, 40, 40, 60, 60, 60], 2,
                                           Cadence("3:2", 2)), [0, 10, 20, 30, 40, 50, 60, 60])
         self.assertEqual(self.interpolate([0, 0, 255, 255], 2, Cadence("2:2")), [0, 0, 255, 255])
+
+    def test_noisy_fake_50fps_and_slow_second_probe(self):
+        rng = np.random.default_rng(12)
+        frames = rng.integers(20, 230, (36, 112, 192), dtype=np.uint8)
+        pixels = np.repeat(frames, 2, axis=0).astype(np.int16)
+        # Simulate re-encoding / bob noise (~0.8 mean diff on duplicate frames).
+        noise = rng.integers(-1, 2, size=pixels[1::2].shape)
+        pixels[1::2] = np.clip(pixels[1::2] + noise, 0, 255)
+        raw = pixels.astype(np.uint8).tobytes()
+        self.assertEqual(classify_sample(raw, 50.0).pattern, "2:2")
+
+        with patch("frame_cadence.subprocess.run") as probe:
+            # Static intro at t=0, 2:2 at midpoint -> still detects 2:2.
+            probe.side_effect = [
+                Mock(returncode=0, stdout=sample([16] * 72)),
+                Mock(returncode=0, stdout=raw),
+            ]
+            self.assertEqual(detect_cadence("video", 0, 80, 50.0).pattern, "2:2")
+
+            # Confirmed 2:2 at start, timeout at midpoint -> keeps 2:2.
+            probe.side_effect = [
+                Mock(returncode=0, stdout=raw),
+                subprocess.TimeoutExpired("ffmpeg", 4),
+            ]
+            self.assertEqual(detect_cadence("video", 10, 80, 50.0).pattern, "2:2")

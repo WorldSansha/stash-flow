@@ -5,11 +5,12 @@ import logging
 import os
 import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
 import uuid
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
@@ -264,6 +265,132 @@ def choose_multiplier_for_target_fps(effective_src_fps: float, target_fps: float
     return best
 
 
+class _AudioRelay:
+    """In-memory loopback TCP relay so a single FFmpeg reader can feed both video and audio."""
+
+    _MAX_BUFFER_BYTES = 32 * 1024 * 1024  # ~22 minutes of 192 kbps AAC
+
+    def __init__(self, stop_event: threading.Event) -> None:
+        self._stop = stop_event
+        self._in_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._in_srv.bind(("127.0.0.1", 0))
+        self._in_srv.listen(1)
+        self._in_srv.settimeout(15.0)
+        self.in_port = self._in_srv.getsockname()[1]
+
+        self._out_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._out_srv.bind(("127.0.0.1", 0))
+        self._out_srv.listen(1)
+        self._out_srv.settimeout(15.0)
+        self.out_port = self._out_srv.getsockname()[1]
+
+        self._cond = threading.Condition()
+        self._chunks: deque[bytes] = deque()
+        self._buffered = 0
+        self._eof = False
+        self._closed = False
+        self._in_conn: socket.socket | None = None
+        self._out_conn: socket.socket | None = None
+
+        self._reader_t = threading.Thread(target=self._read_loop, daemon=True, name="audio-relay-in")
+        self._writer_t = threading.Thread(target=self._write_loop, daemon=True, name="audio-relay-out")
+        self._reader_t.start()
+        self._writer_t.start()
+
+    @property
+    def in_url(self) -> str:
+        return f"tcp://127.0.0.1:{self.in_port}"
+
+    @property
+    def out_url(self) -> str:
+        return f"tcp://127.0.0.1:{self.out_port}"
+
+    def _read_loop(self) -> None:
+        try:
+            conn, _ = self._in_srv.accept()
+            self._in_conn = conn
+            conn.settimeout(1.0)
+            while not self._stop.is_set() and not self._closed:
+                try:
+                    data = conn.recv(65536)
+                except socket.timeout:
+                    continue
+                if not data:
+                    break
+                with self._cond:
+                    while (
+                        self._buffered >= self._MAX_BUFFER_BYTES
+                        and not self._stop.is_set()
+                        and not self._closed
+                    ):
+                        self._cond.wait(timeout=0.2)
+                    if self._stop.is_set() or self._closed:
+                        break
+                    self._chunks.append(data)
+                    self._buffered += len(data)
+                    self._cond.notify_all()
+        except OSError:
+            pass
+        finally:
+            with self._cond:
+                self._eof = True
+                self._cond.notify_all()
+            if self._in_conn is not None:
+                try:
+                    self._in_conn.close()
+                except OSError:
+                    pass
+            try:
+                self._in_srv.close()
+            except OSError:
+                pass
+
+    def _write_loop(self) -> None:
+        try:
+            conn, _ = self._out_srv.accept()
+            self._out_conn = conn
+            while not self._stop.is_set() and not self._closed:
+                with self._cond:
+                    while not self._chunks and not self._eof and not self._stop.is_set() and not self._closed:
+                        self._cond.wait(timeout=0.2)
+                    if self._stop.is_set() or self._closed:
+                        break
+                    if not self._chunks:
+                        if self._eof:
+                            break
+                        continue
+                    chunk = self._chunks.popleft()
+                    self._buffered -= len(chunk)
+                    self._cond.notify_all()
+                conn.sendall(chunk)
+        except OSError:
+            pass
+        finally:
+            if self._out_conn is not None:
+                try:
+                    self._out_conn.close()
+                except OSError:
+                    pass
+            try:
+                self._out_srv.close()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        with self._cond:
+            self._closed = True
+            self._eof = True
+            self._chunks.clear()
+            self._buffered = 0
+            self._cond.notify_all()
+        for sock in (self._in_conn, self._out_conn, self._in_srv, self._out_srv):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+
 class TranscodeSession:
     def __init__(
         self,
@@ -329,7 +456,9 @@ class TranscodeSession:
                 self.cadence = cached_cadence
             else:
                 self.cadence = detect_cadence(stream_url, self.start_sec, video_info.duration, video_info.fps)
-                if use_cadence_cache:
+                # Only cache positive cadence detections so a transient timeout
+                # or static intro never permanently disables dedup for a video.
+                if use_cadence_cache and self.cadence.pattern != "none":
                     with _CACHE_LOCK:
                         _CADENCE_CACHE[cache_key] = self.cadence
                         _CADENCE_CACHE.move_to_end(cache_key)
@@ -430,6 +559,7 @@ class TranscodeSession:
             temporal_denoise if use_temporal_denoise else "off",
         )
         reused_warm = warm_bundle is not None and warm_bundle.key == self.warm_key
+        self.reused_warm = reused_warm
         if warm_bundle is not None and not reused_warm:
             warm_bundle.close()
             warm_bundle = None
@@ -599,6 +729,7 @@ class TranscodeSession:
         self._decoder_proc: subprocess.Popen | None = None
         self._timestamp_proc: subprocess.Popen | None = None
         self._encoder_proc: subprocess.Popen | None = None
+        self._audio_relay: _AudioRelay | None = None
         self._worker_thread: threading.Thread | None = None
         self._stderr_threads: list[threading.Thread] = []
 
@@ -624,9 +755,9 @@ class TranscodeSession:
         if rc not in (None, 0) and not self.stop_event.is_set() and lines:
             self._set_error(f"{label} exited ({rc}): {' | '.join(lines[-3:])}")
 
-    def _decoder_command(self) -> list[str]:
+    def _decoder_command(self, audio_in_url: str | None = None) -> list[str]:
         need_scale = not (self.nv12_decode and (self.dec_w, self.dec_h) == (self.video_info.width, self.video_info.height))
-        return [
+        cmd = [
             "ffmpeg",
             "-hide_banner",
             "-loglevel",
@@ -636,6 +767,8 @@ class TranscodeSession:
             f"{self.start_sec:.3f}",
             "-i",
             self.stream_url,
+            "-map",
+            "0:v:0",
             "-an",
             "-sn",
             "-dn",
@@ -649,8 +782,19 @@ class TranscodeSession:
             "rawvideo",
             "pipe:1",
         ]
+        if audio_in_url and self.video_info.has_audio:
+            remaining = self.video_info.duration - self.start_sec
+            cmd += [
+                "-map", "0:a:0?",
+                "-vn", "-sn", "-dn",
+                "-af", f"apad=whole_dur={remaining:.6f}" if remaining > 0 else "apad",
+                "-c:a", "aac", "-b:a", "192k", "-ac", "2",
+                "-f", "adts",
+                audio_in_url,
+            ]
+        return cmd
 
-    def _encoder_commands(self) -> tuple[list[str] | None, list[str]]:
+    def _encoder_commands(self, audio_out_url: str | None = None) -> tuple[list[str] | None, list[str]]:
         gop = self.gop
         hdr10 = bool(getattr(self, "hdr10", False))
         playlist_path = self.hls_dir / "index.m3u8"
@@ -690,16 +834,23 @@ class TranscodeSession:
                 "-r", f"{self.out_fps:.6f}", "-i", "pipe:0",
             ]
         if self.video_info.has_audio:
-            encoder_cmd += [
-                "-ss",
-                f"{self.start_sec:.3f}",
-                "-i",
-                self.stream_url,
-                "-map",
-                "0:v:0",
-                "-map",
-                "1:a:0?",
-            ]
+            if audio_out_url:
+                encoder_cmd += [
+                    "-probesize", "32768", "-analyzeduration", "0",
+                    "-f", "aac", "-i", audio_out_url,
+                    "-map", "0:v:0", "-map", "1:a:0?",
+                ]
+            else:
+                encoder_cmd += [
+                    "-ss",
+                    f"{self.start_sec:.3f}",
+                    "-i",
+                    self.stream_url,
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "1:a:0?",
+                ]
         else:
             encoder_cmd += ["-map", "0:v:0"]
 
@@ -718,11 +869,14 @@ class TranscodeSession:
                 "-g", str(gop), "-keyint_min", str(gop), "-forced-idr", "1",
             ]
         if self.video_info.has_audio:
-            # Let video EOF end the mux. A slightly shorter source audio
-            # track must not close the timestamp pipe under the encoder.
-            remaining = self.video_info.duration - self.start_sec
-            encoder_cmd += ["-af", f"apad=whole_dur={remaining:.6f}" if remaining > 0 else "apad"]
-            encoder_cmd += ["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-shortest"]
+            if audio_out_url:
+                encoder_cmd += ["-c:a", "copy", *(["-bsf:a", "aac_adtstoasc"] if hdr10 else []), "-shortest"]
+            else:
+                # Let video EOF end the mux. A slightly shorter source audio
+                # track must not close the timestamp pipe under the encoder.
+                remaining = self.video_info.duration - self.start_sec
+                encoder_cmd += ["-af", f"apad=whole_dur={remaining:.6f}" if remaining > 0 else "apad"]
+                encoder_cmd += ["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-shortest"]
 
         encoder_cmd += [
             "-f",
@@ -743,10 +897,16 @@ class TranscodeSession:
 
     def start(self) -> None:
         try:
+            audio_in_url = audio_out_url = None
+            if self.video_info.has_audio:
+                self._audio_relay = _AudioRelay(self.stop_event)
+                audio_in_url = self._audio_relay.in_url
+                audio_out_url = self._audio_relay.out_url
             self._decoder_proc = subprocess.Popen(
-                self._decoder_command(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=64 * 1024,
+                self._decoder_command(audio_in_url=audio_in_url),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=64 * 1024,
             )
-            timestamp_cmd, encoder_cmd = self._encoder_commands()
+            timestamp_cmd, encoder_cmd = self._encoder_commands(audio_out_url=audio_out_url)
             if timestamp_cmd:
                 self._timestamp_proc = subprocess.Popen(
                     timestamp_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -847,6 +1007,11 @@ class TranscodeSession:
             "temporal_denoised": self.temporal_denoised,
             "direct_nvenc": self.direct,
             "rtx_cuda_graph": self.rtx_graph,
+            "reused_warm": self.reused_warm,
+            "read_wait_ms": round(s.read_wait_ms, 2),
+            "gpu_ms": round(s.gpu_ms, 2),
+            "write_wait_ms": round(s.write_wait_ms, 2),
+            "encode_ms": round(s.encode_ms, 2),
         }
 
     def stop_and_extract_warm(self, cleanup_dir: bool = True) -> WarmEngineBundle | None:
@@ -875,6 +1040,9 @@ class TranscodeSession:
 
     def stop(self, cleanup_dir: bool = True) -> None:
         self.stop_event.set()
+        if self._audio_relay is not None:
+            self._audio_relay.close()
+            self._audio_relay = None
         for proc in (self._decoder_proc, self._timestamp_proc, self._encoder_proc):
             if proc is None:
                 continue

@@ -55,12 +55,14 @@ class FrameSelector:
         gap = self.index - self.last
         if self.previous is not None and ((film and pos == 2) or (not film and gap == 1)):
             diff = np.abs(sample - self.previous)
-            similar = diff.mean() < 0.7 and np.count_nonzero(diff > 12) < diff.size * 0.004
             if film:
+                similar = diff.mean() < 0.7 and np.count_nonzero(diff > 12) < diff.size * 0.004
                 if similar and (self.cadence.second == 3 or diff.mean() < 0.1):
                     return 0
-            elif similar:
-                return 0
+            else:
+                similar = diff.mean() < 1.2 and np.count_nonzero(diff > 16) < diff.size * 0.006
+                if similar:
+                    return 0
         self.previous = sample
         self.last = self.index
         # A genuine 60 fps passage in a doubled clip keeps both originals.
@@ -93,9 +95,20 @@ def classify_sample(pixels: bytes, fps: float) -> Cadence:
         for phase in range(period):
             slot = (index - phase) % period
             moving = (slot == 0) if period == 2 else ((slot == 0) | (slot == 2))
-            if change[moving].mean() < 0.7 or repeated[~moving].mean() < 0.95:
+            if change[moving].mean() < 0.7:
                 continue
-            if np.median(mean[moving]) < max(0.12, 5 * np.median(mean[~moving])):
+            med_move = float(np.median(mean[moving]))
+            med_dup = float(np.median(mean[~moving]))
+            if med_move < max(0.12, 5 * med_dup):
+                continue
+            strict_dup = repeated[~moving].mean() >= 0.95
+            noisy_22 = (
+                period == 2
+                and med_move >= 0.8
+                and med_dup < 1.8
+                and float(np.percentile(mean[~moving], 90)) < 0.35 * med_move
+            )
+            if not (strict_dup or noisy_22):
                 continue
             if period == 2:
                 return Cadence("2:2")
@@ -114,15 +127,27 @@ def classify_sample(pixels: bytes, fps: float) -> Cadence:
     return Cadence()
 
 
+def _sample_is_static(pixels: bytes) -> bool:
+    if len(pixels) < 36 * 192 * 112 or len(pixels) % (192 * 112):
+        return True
+    images = np.frombuffer(pixels, dtype=np.uint8).reshape(-1, 112, 192)
+    delta = np.abs(np.diff(images.astype(np.int16), axis=0))
+    return float(delta.mean()) < 0.25
+
+
 def detect_cadence(source: str, start: float, duration: float, fps: float) -> Cadence:
     if not 47 <= fps <= 61:
         return Cadence()
-    deadline = time.monotonic() + 2.5
+    deadline = time.monotonic() + 6.0
     times = [start]
     if duration - start > 5:
         times.append(start + (duration - start) / 2)
     first = Cadence()
+    saw_first = False
     for t in times:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.05:
+            return first if saw_first else Cadence()
         # Use the same seek and passthrough clock as the real decoder. Never
         # let optional detection hide a playable source behind an HTTP error.
         try:
@@ -132,12 +157,27 @@ def detect_cadence(source: str, start: float, duration: float, fps: float) -> Ca
                 "-vf", "scale=192:112:flags=area,format=gray", "-frames:v", "72",
                 "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1",
             ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                timeout=max(0.01, deadline - time.monotonic()))
+                timeout=min(4.0, max(0.01, remaining)))
         except (OSError, subprocess.TimeoutExpired):
+            # If the second probe times out on slow remote/cloud storage, keep
+            # a positive cadence already confirmed at the seek point.
+            return first if saw_first else Cadence()
+        if probe.returncode:
+            return first if saw_first else Cadence()
+        sample = classify_sample(probe.stdout, fps)
+        if not saw_first:
+            if sample.pattern != "none":
+                first = sample
+                saw_first = True
+                continue
+            # If the start point is a static/dark intro, still check the midpoint.
+            if _sample_is_static(probe.stdout) and len(times) > 1:
+                continue
             return Cadence()
-        sample = classify_sample(probe.stdout, fps) if not probe.returncode else Cadence()
-        if sample.pattern == "none" or first.pattern not in ("none", sample.pattern):
+        if sample.pattern == "none":
+            # Keep the first positive cadence if the midpoint happens to be static;
+            # reject it only when the midpoint shows genuine native-rate motion.
+            return first if _sample_is_static(probe.stdout) else Cadence()
+        if sample.pattern != first.pattern:
             return Cadence()
-        if t == start:
-            first = sample
     return first

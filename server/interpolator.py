@@ -33,6 +33,10 @@ class InterpStats:
     started_at: float = field(default_factory=time.perf_counter)
     last_fps_check: float = field(default_factory=time.perf_counter)
     current_out_fps: float = 0.0
+    read_wait_ms: float = 0.0
+    gpu_ms: float = 0.0
+    write_wait_ms: float = 0.0
+    encode_ms: float = 0.0
 
 
 @dataclass
@@ -297,14 +301,15 @@ class RifeInterpolator:
         stop_event: threading.Event,
         on_error=None,
     ) -> None:
-        read_q: queue.Queue[tuple[bytearray | torch.Tensor, torch.Tensor | None] | None] = queue.Queue(maxsize=16)
+        pool_size = 24 if self.in_frame_bytes <= 4 * 1024 * 1024 else 12
+        read_q: queue.Queue[tuple[bytearray | torch.Tensor, torch.Tensor | None] | None] = queue.Queue(maxsize=pool_size)
         write_q: queue.Queue[OutputFrame | None] = queue.Queue(maxsize=max(6, self.multiplier * 4))
         # Reuse a fixed pool of pinned host buffers to avoid per-frame cudaHostAlloc/Free driver locks.
         use_pool = self.stream is not None
         free_q: queue.Queue[torch.Tensor] | None = None
         if use_pool:
-            free_q = queue.Queue(maxsize=10)
-            for _ in range(10):
+            free_q = queue.Queue(maxsize=pool_size)
+            for _ in range(pool_size):
                 free_q.put(torch.empty(self.input_shape, dtype=torch.uint8, pin_memory=True))
         inflight: deque[tuple[torch.Tensor, torch.cuda.Event]] = deque()
 
@@ -373,10 +378,15 @@ class RifeInterpolator:
                     if isinstance(chunk, DownloadedFrame):
                         chunk.ready.synchronize()
                         chunk = chunk.data
+                    t_enc = time.perf_counter()
                     if isinstance(chunk, PackedFrame):
                         self.encoder.write(chunk, raw_stdin)
                     else:
                         raw_stdin.write(chunk)
+                    enc_ms = (time.perf_counter() - t_enc) * 1000.0
+                    self.stats.encode_ms = (
+                        enc_ms if self.stats.frames_out == 0 else self.stats.encode_ms * 0.9 + enc_ms * 0.1
+                    )
                     self.stats.frames_out += 1
                     now = time.perf_counter()
                     recent_times.append(now)
@@ -401,9 +411,13 @@ class RifeInterpolator:
                     pass
 
         def put_write(data: OutputFrame | None) -> bool:
+            t_w = time.perf_counter()
             while not stop_event.is_set() and writer_t.is_alive():
                 try:
                     write_q.put(data, timeout=0.1)
+                    if data is not None:
+                        w_ms = (time.perf_counter() - t_w) * 1000.0
+                        self.stats.write_wait_ms = self.stats.write_wait_ms * 0.9 + w_ms * 0.1
                     return True
                 except queue.Full:
                     continue
@@ -468,10 +482,20 @@ class RifeInterpolator:
                 release_input(prev_bytes)
 
                 while not stop_event.is_set():
-                    try:
-                        cur_item = read_q.get(timeout=0.1)
-                    except queue.Empty:
-                        continue
+                    t_r = time.perf_counter()
+                    cur_item = None
+                    got_item = False
+                    while not stop_event.is_set():
+                        try:
+                            cur_item = read_q.get(timeout=0.1)
+                            got_item = True
+                            break
+                        except queue.Empty:
+                            continue
+                    if not got_item:
+                        break
+                    r_ms = (time.perf_counter() - t_r) * 1000.0
+                    self.stats.read_wait_ms = self.stats.read_wait_ms * 0.85 + r_ms * 0.15
                     if cur_item is None:
                         break
                     cur_bytes, cur_thumb = cur_item
@@ -486,6 +510,7 @@ class RifeInterpolator:
                     if not put_write(prev_out_bytes):
                         break
 
+                    t_g = time.perf_counter()
                     i1, cur_out_bytes, m1 = self._bytes_to_gpu(cur_bytes)
                     release_input(cur_bytes)
                     if ticks == 1:
@@ -581,6 +606,8 @@ class RifeInterpolator:
                                 out_frame = self._gpu_to_bytes(mid)
                             if not put_write(out_frame):
                                 break
+                        g_ms = (time.perf_counter() - t_g) * 1000.0
+                        self.stats.gpu_ms = self.stats.gpu_ms * 0.85 + g_ms * 0.15
                         warmups += 1
 
                     prev_out_bytes = cur_out_bytes
