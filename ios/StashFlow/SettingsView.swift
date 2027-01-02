@@ -79,10 +79,16 @@ struct SettingsView: View {
             }
 
             Section {
-                Picker("NV 均衡补帧", selection: $settings.defaultPlaybackModeRaw) {
+                Picker("NV 补帧", selection: $settings.defaultPlaybackModeRaw) {
                     ForEach(PlaybackMode.allCases) { mode in
                         Text(mode.title).tag(mode.rawValue)
                     }
+                }
+
+                Picker("补帧画质", selection: $settings.frameGenQualityRaw) {
+                    Text("流畅 (性能优先)").tag(FrameGenQuality.low.rawValue)
+                    Text("均衡 (推荐)").tag(FrameGenQuality.medium.rawValue)
+                    Text("极致 (画质优先)").tag(FrameGenQuality.high.rawValue)
                 }
 
                 Picker("RTX 画质增强", selection: $settings.rifeEnhanceModeRaw) {

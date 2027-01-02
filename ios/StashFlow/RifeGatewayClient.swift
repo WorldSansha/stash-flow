@@ -113,7 +113,7 @@ final class RifeGatewayClient {
                 targetHeight: screenNative ? targetHeight : 0,
                 bitrateMbps: bitrateMbps,
                 enhance: effects.enhancement.rawValue,
-                interpEngine: effects.interpolation.interpEngine,
+                interpEngine: effects.requestedInterpEngine,
                 vsrQuality: vsrQuality > 0 ? vsrQuality : nil,
                 hdr: effects.hdr,
                 hdrLuminance: hdrLuminance,

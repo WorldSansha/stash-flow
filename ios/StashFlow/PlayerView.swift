@@ -549,6 +549,7 @@ struct PlayerView: View {
                 let effects = PlaybackEffects(
                     interpolation: initialMode ?? settings.defaultPlaybackMode,
                     enhancement: initialMode == .original ? .off : settings.rifeEnhanceMode,
+                    frameGenQuality: settings.frameGenQuality,
                     hdr: initialMode == .original ? false : settings.rtxTrueHDR,
                     deinterlace: initialMode == .original ? .off : settings.rtxDeinterlaceMode,
                     temporalDenoise: initialMode == .original ? .off : settings.rtxTemporalDenoiseMode
@@ -1545,13 +1546,24 @@ struct PlayerView: View {
             }
         )
         return drawerSection("播放画质") {
-            Text("NV 均衡补帧").font(.subheadline.weight(.medium))
-            Picker("NV 均衡补帧", selection: selection.interpolation) {
+            Text("NV 补帧").font(.subheadline.weight(.medium))
+            Picker("NV 补帧", selection: selection.interpolation) {
                 ForEach(PlaybackMode.allCases) { mode in
                     Text(mode.title).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
+
+            if vm.effects.interpolation != .original {
+                Text("补帧画质").font(.caption.weight(.medium)).foregroundColor(SFTheme.inkSoft)
+                Picker("补帧画质", selection: selection.frameGenQuality) {
+                    ForEach(FrameGenQuality.allCases) { quality in
+                        Text(quality.title).tag(quality)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("player.nvfg.quality")
+            }
 
             Divider()
             Text("RTX 画质增强").font(.subheadline.weight(.medium))
@@ -2583,6 +2595,7 @@ final class PlayerViewModel: ObservableObject {
         requestedRate = 1
         effects = next
         settings.defaultPlaybackMode = next.interpolation
+        settings.frameGenQuality = next.frameGenQuality
         settings.rifeEnhanceMode = next.enhancement
         settings.rtxTrueHDR = next.hdr
         settings.rtxDeinterlaceMode = next.deinterlace
@@ -2881,8 +2894,9 @@ final class PlayerViewModel: ObservableObject {
 
     private func outputSummary(height: Int, fps: Double, engine: String?, label: String?) -> String {
         var parts = ["\(height)p", String(format: "%.0f fps", fps)]
-        if let requested = effects.interpolation.interpEngine {
-            parts.append(engine == requested ? "NV 均衡 \(effects.interpolation.title)" : "网关未确认 NV 均衡")
+        if let requested = effects.requestedInterpEngine {
+            let tag = "\(effects.frameGenQuality.label) \(effects.interpolation.title)"
+            parts.append(engine == requested ? tag : "网关未确认 \(effects.frameGenQuality.label)")
         }
         // A gateway can deliver interpolated frames without the requested RTX effect.
         if let label, !label.isEmpty { parts.append(label) }

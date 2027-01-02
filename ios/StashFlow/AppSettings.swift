@@ -57,6 +57,7 @@ final class AppSettings: ObservableObject {
     @AppStorage("rtxDeinterlaceMode") var rtxDeinterlaceModeRaw: String = DeinterlaceMode.off.rawValue
     @AppStorage("rtxTemporalDenoiseMode") var rtxTemporalDenoiseModeRaw: String = TemporalDenoiseMode.off.rawValue
     @AppStorage("defaultPlaybackMode") var defaultPlaybackModeRaw: String = PlaybackMode.original.rawValue
+    @AppStorage("interpEngine") var frameGenQualityRaw: String = FrameGenQuality.medium.rawValue
     @AppStorage("tapCardOpensDetail") var tapCardOpensDetail: Bool = true
     @AppStorage("accentPreset") var accentPresetRaw: String = AccentPreset.abyssWhite.rawValue
     @AppStorage("cardDensity") var cardDensityRaw: String = CardDensity.standard.rawValue
@@ -161,6 +162,11 @@ final class AppSettings: ObservableObject {
     var defaultPlaybackMode: PlaybackMode {
         get { PlaybackMode(rawValue: defaultPlaybackModeRaw) ?? .original }
         set { defaultPlaybackModeRaw = newValue.rawValue }
+    }
+
+    var frameGenQuality: FrameGenQuality {
+        get { FrameGenQuality(rawValue: frameGenQualityRaw) ?? .medium }
+        set { frameGenQualityRaw = newValue.rawValue }
     }
 
     var rifeEnhanceMode: EnhanceMode {

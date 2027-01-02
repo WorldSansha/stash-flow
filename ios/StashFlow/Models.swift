@@ -118,9 +118,30 @@ enum TemporalDenoiseMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum FrameGenQuality: String, CaseIterable, Identifiable {
+    case low = "nvfg_low"
+    case medium = "nvfg_med"
+    case high = "nvfg_high"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .low: return "流畅"
+        case .medium: return "均衡"
+        case .high: return "极致"
+        }
+    }
+
+    var label: String {
+        "NV \(title)"
+    }
+}
+
 struct PlaybackEffects: Equatable {
     var interpolation: PlaybackMode
     var enhancement: EnhanceMode
+    var frameGenQuality: FrameGenQuality = .medium
     var hdr: Bool = false
     var deinterlace: DeinterlaceMode = .off
     var temporalDenoise: TemporalDenoiseMode = .off
@@ -130,10 +151,14 @@ struct PlaybackEffects: Equatable {
         interpolation != .original || enhancement != .off || hdr || deinterlace != .off || temporalDenoise != .off
     }
 
+    var requestedInterpEngine: String? {
+        interpolation == .original ? nil : frameGenQuality.rawValue
+    }
+
     var title: String {
         var parts: [String] = []
         if interpolation != .original {
-            parts.append("NV 均衡 \(interpolation.title)")
+            parts.append("\(frameGenQuality.label) \(interpolation.title)")
         }
         if enhancement != .off {
             parts.append(interpolation == .original ? "RTX \(enhancement.title)" : "RTX")

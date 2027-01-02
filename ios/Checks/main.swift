@@ -275,7 +275,12 @@ for (savedMode, expectedMultiplier) in [("original", 1), ("rife2x", 2), ("rife4x
         precondition(effects.usesGateway == (interpolation != .original || enhancement != .off))
         precondition(effects.interpolation.multiplier == expectedMultiplier)
         precondition(effects.interpolation.interpEngine == (expectedMultiplier == 1 ? nil : "nvfg_med"))
+        precondition(effects.requestedInterpEngine == (expectedMultiplier == 1 ? nil : "nvfg_med"))
     }
+}
+for quality in FrameGenQuality.allCases {
+    let fx = PlaybackEffects(interpolation: .x2, enhancement: .off, frameGenQuality: quality)
+    precondition(fx.requestedInterpEngine == quality.rawValue)
 }
 let nvHealth = try JSONDecoder().decode(GatewayHealthResponse.self, from: Data(
     #"{"ok":true,"cuda_available":true,"nvfg_available":true,"nvvfx_available":false}"#.utf8
